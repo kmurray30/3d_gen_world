@@ -10,11 +10,12 @@ import { fbm } from '../../shared/terrain/noise';
 import { injectTint, tinted } from './tint';
 
 const LIGHT_DIR = new THREE.Vector3(0.45, 0.8, 0.55).normalize();
-/** 1 in the cel look: the ground's slope shading becomes two flat tones with a hard edge (lit, or in the shade of
- *  the slope) instead of a soft gradient; 0 keeps the soft paper shading. Shared by every terrain. */
+/** 1 in the cel look: the ground's slope shading is flattened to a faint hint, so the ground reads as flat colour
+ *  behind the cel figures instead of soft dark smudges (two hard tones were tried: the terrain's big triangles
+ *  showed as straight-edged wedges); 0 keeps the soft paper shading. Shared by every terrain. */
 export const TERRAIN_CEL = { value: 0 };
-/** Cel ground tones (times the painted colour): sunny ground, and slopes turned away from the sun. */
-const CEL_GROUND_LIT = 0.96, CEL_GROUND_SHADE = 0.84, CEL_GROUND_EDGE = 0.8;
+/** Cel ground: flat ground's shade, and how much of the slope shading is kept around it. */
+const CEL_GROUND_FLAT = 0.94, CEL_GROUND_KEEP = 0.35;
 /** The painted map covers this square (metres either side of the centre); the hills beyond are plain rim green. */
 const PAINT_HALF_DEFAULT = 84;
 
@@ -136,8 +137,7 @@ export class TerrainView {
         shader.fragmentShader.replace(
           '#include <color_fragment>',
           `float tShade = vColor.r;
-          float tLit = clamp((tShade - ${CEL_GROUND_EDGE.toFixed(3)}) / max(fwidth(tShade), 1e-4) + 0.5, 0.0, 1.0);
-          diffuseColor.rgb *= mix(tShade, mix(${CEL_GROUND_SHADE.toFixed(3)}, ${CEL_GROUND_LIT.toFixed(3)}, tLit), uCel);`,
+          diffuseColor.rgb *= mix(tShade, ${CEL_GROUND_FLAT.toFixed(3)} + (tShade - ${CEL_GROUND_FLAT.toFixed(3)}) * ${CEL_GROUND_KEEP.toFixed(3)}, uCel);`,
         ).replace(
           '#include <map_fragment>',
           `#include <map_fragment>
