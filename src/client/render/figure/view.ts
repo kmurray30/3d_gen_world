@@ -36,10 +36,12 @@ export function figureSize(fig: Figure, scale = 1): number {
 }
 
 /** Beyond this distance a cel model shows its coarse version: once it is under about 36 pixels across (a person
- *  some 20 m away, a car 55 m, a cup at arm's length), never nearer than 6 m nor further than 60 m (what is bigger
- *  is a building or a ship, whose coarse version is square boxes much like its near one). */
+ *  some 20 m away, a car 55 m, a cup at arm's length), never nearer than 6 m. Past 60 m, where things far off pile
+ *  up by the hundred, it goes coarse a little sooner, under about 64 pixels; what looks bigger than that (an airship
+ *  or a balloon over the town, a clock tower) stays smooth however far off it is. */
 export function coarseFrom(sizeM: number): number {
-  return Math.min(60, Math.max(6, (sizeM * pxPerMetre) / 36));
+  const px = sizeM * pxPerMetre;
+  return Math.max(6, Math.min(px / 36, Math.max(60, px / 64)));
 }
 
 /** Beyond this distance the outline, the face and the tiny details go (under about 45 pixels across: a person
@@ -306,10 +308,12 @@ export class FigureView {
     this.shadow.rotation.y = along;
     this.shadow.scale.set(rw * k, 1, rd * k);
     this.shadow.material.opacity = 0.9 * k * alpha;
-    // a small thing far off (a cup on a shelf across the shop) or one up off the ground: its shadow is a speck, or
-    // lands on the floor under the shelf; either way a draw call nobody sees
+    // the shadow goes only where nobody would miss it: under something raised (a cup on a shelf, whose shadow
+    // would land on the floor under it) once it is past the outline distance, or under something a few pixels
+    // across. A cat or a bin on the ground keeps its contact shadow, or it would seem to float
     const size = figureSize(this.fig, s);
-    this.shadow.visible = this.camDistance <= inkFrom(size) || (size >= 1 && lift < 0.3);
+    const px = (size * pxPerMetre) / Math.max(0.01, this.camDistance);
+    this.shadow.visible = px >= 6 && !(lift > 0.3 && this.camDistance > inkFrom(size));
     this.shadowTilt.position.y = 0.03 - pos[1] + g;
     if (ground) {
       const [nx, ny, nz] = ground.normal(pos[0], pos[2]);
