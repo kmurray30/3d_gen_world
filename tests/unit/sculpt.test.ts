@@ -107,7 +107,7 @@ describe('sculpted models', () => {
     const skinIndex = new Uint16Array([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
     const skinWeight = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
     const owner = new Int32Array([0, 0, 1, 1]);
-    const dist = (v: number, part: number) => Math.abs(positions[v * 3] - (part === 0 ? -0.5 : 1));
+    const dist = (x: number, _y: number, _z: number, part: number) => Math.abs(x - (part === 0 ? -0.5 : 1));
     const out = cutSeams({ positions, normals, colors, skinIndex, skinWeight, indices: [0, 2, 1, 1, 2, 3] }, owner, dist, [[1, 0, 0], [0, 0, 1]]);
     const nv = out.positions.length / 3;
     // edges 0-2 and 1-2 cut (one shared by both triangles), 1-3 too: three points, each in red and blue
@@ -125,6 +125,28 @@ describe('sculpted models', () => {
       const ax = out.positions[a * 3], ay = out.positions[a * 3 + 1];
       const cross = (out.positions[b * 3] - ax) * (out.positions[c * 3 + 1] - ay) - (out.positions[b * 3 + 1] - ay) * (out.positions[c * 3] - ax);
       expect(cross).toBeGreaterThan(0);
+    }
+  });
+
+  it('far-away models snap seams to whole triangles (no new triangles), and the outline skips the seam copies', () => {
+    const f = getFigure('man')!;
+    const near = sculpt(f);
+    const far = sculpt(f, { detail: 0.38 });
+    const plain = sculpt(f, { detail: 0.38, seams: 'cut' });
+    // snapping adds no triangles: the far model has exactly the uncut skin's triangles
+    expect(far.indices.length).toBe(far.hull!.length);
+    expect(plain.indices.length).toBeGreaterThan(far.indices.length);
+    expect(far.positions.length).toBeLessThan(plain.positions.length);
+    // still one colour per triangle
+    for (let t = 0; t < far.indices.length; t += 3) {
+      const [a, b, c] = [far.indices[t], far.indices[t + 1], far.indices[t + 2]];
+      for (const k of [0, 1, 2]) expect(far.colors[a * 3 + k] === far.colors[b * 3 + k] && far.colors[a * 3 + k] === far.colors[c * 3 + k]).toBe(true);
+    }
+    // the outline's triangles use only the skin's own vertices (no seam copies)
+    for (const s of [near, far]) {
+      const n0 = s.hull!.reduce((m, v) => Math.max(m, v), 0) + 1;
+      expect(n0).toBeLessThan(s.positions.length / 3);
+      expect(s.hull!.length).toBeLessThan(s.indices.length + 1);
     }
   });
 });

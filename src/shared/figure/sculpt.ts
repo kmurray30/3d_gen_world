@@ -30,6 +30,9 @@ export interface Sculpt {
   skinIndex: Uint16Array;
   skinWeight: Float32Array;
   indices: Uint32Array;
+  /** The skin's triangles before its colour seams were cut (only the first vertices, no seam copies): the ink
+   *  outline needs no colours, so it is drawn from these and skins a third fewer vertices. */
+  hull?: Uint32Array;
   /** Part names, one bone per part, in figure order. */
   bones: string[];
   /** Parts drawn as their own pieces instead of melted into the skin. */
@@ -238,7 +241,14 @@ export interface SculptOptions {
   preview?: boolean;
   /** Preview only: sculpt in this pose (joint turns and moves, part sizes) instead of the bind pose. */
   pose?: { j?: Record<string, Vec3>; t?: Record<string, Vec3>; sc?: Record<string, number> };
+  /** How colours meet: 'cut' cuts triangles along the seam (a clean edge), 'snap' gives each triangle on a seam a
+   *  single colour (no new triangles; for coarse models seen a few pixels tall). Default: 'snap' for coarse
+   *  models (under SNAP_DETAIL of the default detail, the far-away versions), else 'cut'. */
+  seams?: 'cut' | 'snap';
 }
+
+/** At or under this share of the default detail a model is a far-away one: its seams are snapped, not cut. */
+export const SNAP_DETAIL = 0.42;
 
 /** A part kept as its own piece rather than melted into the skin: sharp-edged parts, pieces that come off, and
  *  parts that move on their own (a melted door would stretch the skin when it swings). */
@@ -499,9 +509,9 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
       skinWeight[v * 4 + slot] = w / sum;
     });
   }
-  // 5. hard colour seams: a triangle whose corners lie on different parts is cut where the parts are equally near
-  const cut = cutSeams({ positions, normals, colors, skinIndex, skinWeight, indices: tris }, owner, (v, g) => {
-    const x = positions[v * 3], y = positions[v * 3 + 1], z = positions[v * 3 + 2];
+  // 5. hard colour seams: specks of a colour one or two vertices big go to the colour round them, then each
+  // triangle that spans parts is cut where the parts are equally near (or, on coarse models, takes one colour)
+  const groupDist = (x: number, y: number, z: number, g: number): number => {
     let d = Infinity;
     for (const s2 of groups[g].parts) {
       // a solid is no nearer than its bounding box: skip the ones whose box is already further than the best
@@ -510,8 +520,112 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
       d = Math.min(d, local(s2, x, y, z));
     }
     return d;
-  }, groups.map((g) => g.rgb));
-  return { ...cut, bones, separate, cell };
+  };
+  dropSpecks(nv, tris, owner, (v, g) => groupDist(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2], g));
+  for (let v = 0; v < nv; v++) colors.set(groups[owner[v]].rgb, v * 3);
+  const mesh = { positions, normals, colors, skinIndex, skinWeight, indices: tris };
+  const rgb = groups.map((g) => g.rgb);
+  const snap = (opts.seams ?? ((opts.detail ?? 1) <= SNAP_DETAIL ? 'snap' : 'cut')) === 'snap';
+  const cut = snap ? snapSeams(mesh, owner, rgb) : cutSeams(mesh, owner, groupDist, rgb);
+  return { ...cut, hull: new Uint32Array(tris), bones, separate, cell };
+}
+
+/** Give each patch of a colour only one or two vertices big (a speck where two parts are about equally near) to
+ *  a colour beside it; `dist(v, c)` is vertex v's distance to colour c. Changes `owner` in place. */
+export function dropSpecks(nv: number, tris: ArrayLike<number>, owner: Int32Array, dist: (v: number, c: number) => number): void {
+  // neighbours of each vertex (compressed rows; an edge is listed once from each triangle beside it)
+  const deg = new Int32Array(nv + 1);
+  for (let t = 0; t < tris.length; t++) deg[tris[t] + 1] += 2;
+  for (let v = 0; v < nv; v++) deg[v + 1] += deg[v];
+  const fill = deg.slice(0, nv);
+  const adj = new Int32Array(deg[nv]);
+  for (let t = 0; t < tris.length; t += 3)
+    for (let e = 0; e < 3; e++) {
+      const a = tris[t + e], b = tris[t + ((e + 1) % 3)];
+      adj[fill[a]++] = b;
+      adj[fill[b]++] = a;
+    }
+  // (a search stops at three vertices, so it marks what it visited with its own stamp: a vertex seen by one
+  // search must not look like the edge of the next one's patch)
+  const stamp = new Int32Array(nv).fill(-1);
+  const patch: number[] = [];
+  for (let v = 0; v < nv; v++) {
+    // only vertices beside another colour can be in a speck
+    let edge = false;
+    for (let i = deg[v]; i < deg[v + 1] && !edge; i++) edge = owner[adj[i]] !== owner[v];
+    if (!edge) continue;
+    patch.length = 0;
+    patch.push(v);
+    stamp[v] = v;
+    for (let p = 0; p < patch.length && patch.length <= 2; p++)
+      for (let i = deg[patch[p]]; i < deg[patch[p] + 1]; i++) {
+        const u = adj[i];
+        if (stamp[u] !== v && owner[u] === owner[v]) (stamp[u] = v), patch.push(u);
+      }
+    if (patch.length > 2) continue;
+    // each goes to the nearest of the colours beside it (not the most common: then every other colour it borders
+    // is further than its own, and the cuts beside it fall where they should)
+    const was = owner[v];
+    for (const q of patch) {
+      let best = -1, bestD = Infinity;
+      for (let i = deg[q]; i < deg[q + 1]; i++) {
+        const c = owner[adj[i]];
+        if (c === was || c === best) continue;
+        const d = dist(q, c);
+        if (d < bestD) (bestD = d), (best = c);
+      }
+      if (best >= 0) owner[q] = best;
+    }
+  }
+}
+
+/**
+ * Coarse models: give every triangle on a seam a single colour instead of cutting it, so no triangles are added;
+ * a corner of another colour gets a copy in the triangle's colour. The triangle takes the colour of the smaller
+ * part (fewer vertices) among its corners: a thin belt or a hand stays visible, and along a seam only the bigger
+ * part's corners need copies, not the corners on both sides.
+ */
+export function snapSeams(m: Mesh, owner: Int32Array, rgb: Vec3[]): Omit<Sculpt, 'bones' | 'separate' | 'cell'> {
+  const nv0 = m.positions.length / 3;
+  const G = rgb.length;
+  const size = new Int32Array(G);
+  for (let v = 0; v < nv0; v++) size[owner[v]]++;
+  const extra: number[] = [];
+  const copies = new Map<number, number>();
+  const out = new Uint32Array(m.indices.length);
+  for (let t = 0; t < m.indices.length; t += 3) {
+    const v = [m.indices[t], m.indices[t + 1], m.indices[t + 2]];
+    const o = v.map((i) => owner[i]);
+    let g = o[0];
+    for (const c of o) if (size[c] < size[g] || (size[c] === size[g] && c < g)) g = c;
+    for (let k = 0; k < 3; k++) {
+      if (o[k] === g) {
+        out[t + k] = v[k];
+        continue;
+      }
+      const key = v[k] * G + g;
+      let c = copies.get(key);
+      if (c === undefined) {
+        c = nv0 + extra.length;
+        extra.push(v[k]);
+        copies.set(key, c);
+      }
+      out[t + k] = c;
+    }
+  }
+  const nv = nv0 + extra.length;
+  const positions = new Float32Array(nv * 3), normals = new Float32Array(nv * 3), colors = new Float32Array(nv * 3);
+  const skinIndex = new Uint16Array(nv * 4), skinWeight = new Float32Array(nv * 4);
+  positions.set(m.positions), normals.set(m.normals), colors.set(m.colors), skinIndex.set(m.skinIndex), skinWeight.set(m.skinWeight);
+  for (const [key, c] of copies) {
+    const v = Math.floor(key / G), g = key % G;
+    positions.set(m.positions.subarray(v * 3, v * 3 + 3), c * 3);
+    normals.set(m.normals.subarray(v * 3, v * 3 + 3), c * 3);
+    colors.set(rgb[g], c * 3);
+    skinIndex.set(m.skinIndex.subarray(v * 4, v * 4 + 4), c * 4);
+    skinWeight.set(m.skinWeight.subarray(v * 4, v * 4 + 4), c * 4);
+  }
+  return { positions, normals, colors, skinIndex, skinWeight, indices: out };
 }
 
 interface Mesh {
@@ -528,10 +642,10 @@ interface Mesh {
  * in a clean edge instead of fading across the triangle (vertex colours blend over a whole grid cell, which
  * smeared a green shirt into the skin and the trousers). Points on a cut are shared by the triangles on both
  * sides (one copy per colour, same position, normal and skin), so the surface stays closed and bends as before.
- * `owner[v]` is the colour (part, or group of same-coloured parts) vertex v lies on, `dist(v, c)` the distance
- * from vertex v to that colour's solids, and `rgb[c]` the colour.
+ * `owner[v]` is the colour (part, or group of same-coloured parts) vertex v lies on, `dist(x, y, z, c)` the
+ * distance from a point to that colour's solids, and `rgb[c]` the colour.
  */
-export function cutSeams(m: Mesh, owner: Int32Array, dist: (v: number, part: number) => number, rgb: Vec3[]): Omit<Sculpt, 'bones' | 'separate' | 'cell'> {
+export function cutSeams(m: Mesh, owner: Int32Array, dist: (x: number, y: number, z: number, part: number) => number, rgb: Vec3[]): Omit<Sculpt, 'bones' | 'separate' | 'cell'> {
   const nv0 = m.positions.length / 3;
   const G = rgb.length;
   const pos: number[] = [], nor: number[] = [], col: number[] = [], si: number[] = [], sw: number[] = [];
@@ -595,9 +709,27 @@ export function cutSeams(m: Mesh, owner: Int32Array, dist: (v: number, part: num
     const hit = pointOf.get(key);
     if (hit !== undefined) return hit;
     const A = owner[a], B = owner[b];
-    // g = (distance to A) - (distance to B): below zero at a, above at b
-    const ga = Math.min(0, dist(a, A) - dist(a, B)), gb = Math.max(0, dist(b, A) - dist(b, B));
-    const t = clamp(ga - gb === 0 ? 0.5 : ga / (ga - gb), 0.04, 0.96);
+    // g = (distance to A) - (distance to B): below zero at a, above at b. It is searched for along the edge
+    // rather than interpolated between the corners: where one part sits barely proud of another (a sash on a
+    // vest) g hardly changes on one side and climbs fast on the other, so interpolating put every cut beside
+    // the inner corners and the seam followed the grid in steps
+    const g = (t: number): number => {
+      const x = P[a * 3] + (P[b * 3] - P[a * 3]) * t, y = P[a * 3 + 1] + (P[b * 3 + 1] - P[a * 3 + 1]) * t, z = P[a * 3 + 2] + (P[b * 3 + 2] - P[a * 3 + 2]) * t;
+      return dist(x, y, z, A) - dist(x, y, z, B);
+    };
+    let lo = 0, hi = 1, glo = g(0), ghi = g(1);
+    // (a corner given to the colour round it as a speck can be nearer the other colour at both ends: then the
+    // cut hugs that corner)
+    let t = glo >= 0 ? 0 : 1;
+    if (glo < 0 && ghi > 0) {
+      for (let i = 0; i < 5; i++) {
+        const mid = (lo + hi) / 2, gm = g(mid);
+        if (gm < 0) (lo = mid), (glo = gm);
+        else (hi = mid), (ghi = gm);
+      }
+      t = lo + ((hi - lo) * glo) / (glo - ghi);
+    }
+    t = clamp(t, 0.04, 0.96);
     const lerp = (arr: Float32Array, k: number) => arr[a * 3 + k] + (arr[b * 3 + k] - arr[a * 3 + k]) * t;
     const pt = addPoint([lerp(P, 0), lerp(P, 1), lerp(P, 2)], [lerp(Nn, 0), lerp(Nn, 1), lerp(Nn, 2)], mixSkin([[skinOf(a), 1 - t], [skinOf(b), t]]));
     pointOf.set(key, pt);
@@ -616,10 +748,21 @@ export function cutSeams(m: Mesh, owner: Int32Array, dist: (v: number, part: num
     const v = [i0, i1, i2];
     const o = [owner[i0], owner[i1], owner[i2]];
     if (o[0] !== o[1] && o[1] !== o[2] && o[0] !== o[2]) {
-      // three parts meet: each corner keeps the quarter between its two cuts and the middle
+      // three parts meet: each corner keeps the quarter between its two cuts and the point where all three are
+      // equally near (found on a fine grid over the triangle; the middle of the cuts bent the seams into notches)
       const x = [crossing(v[0], v[1]), crossing(v[1], v[2]), crossing(v[2], v[0])];
-      const avg = (arr: number[], k: number) => (arr[x[0] * 3 + k] + arr[x[1] * 3 + k] + arr[x[2] * 3 + k]) / 3;
-      const mid = addPoint([avg(pp, 0), avg(pp, 1), avg(pp, 2)], [avg(pn, 0), avg(pn, 1), avg(pn, 2)], mixSkin(x.map((i) => [pskin[i], 1 / 3] as [number[], number])));
+      let bw = [1 / 3, 1 / 3, 1 / 3], spread = Infinity;
+      const N = 12;
+      for (let i = 1; i < N; i++)
+        for (let j = 1; i + j < N; j++) {
+          const w = [i / N, j / N, (N - i - j) / N];
+          const at = [0, 1, 2].map((k) => P[v[0] * 3 + k] * w[0] + P[v[1] * 3 + k] * w[1] + P[v[2] * 3 + k] * w[2]);
+          const d = o.map((c) => dist(at[0], at[1], at[2], c));
+          const sp = Math.max(d[0], d[1], d[2]) - Math.min(d[0], d[1], d[2]);
+          if (sp < spread) (spread = sp), (bw = w);
+        }
+      const bary = (arr: Float32Array, k: number) => arr[v[0] * 3 + k] * bw[0] + arr[v[1] * 3 + k] * bw[1] + arr[v[2] * 3 + k] * bw[2];
+      const mid = addPoint([bary(P, 0), bary(P, 1), bary(P, 2)], [bary(Nn, 0), bary(Nn, 1), bary(Nn, 2)], mixSkin(v.map((c, k) => [skinOf(c), bw[k]] as [number[], number])));
       for (let k = 0; k < 3; k++) fan([v[k], copy(x[k], o[k]), copy(mid, o[k]), copy(x[(k + 2) % 3], o[k])]);
       continue;
     }
