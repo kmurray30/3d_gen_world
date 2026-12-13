@@ -394,7 +394,7 @@ export class DriveController {
         this.traffic?.park(copy.id);
       } else if (copy && copy.state.traffic === true && !copy.parent && this.traffic && !this.traffic.adopt(copy)) {
         // a traffic car from before you took it, off the road: parked there, whoever sat in it still in it
-        this.traffic.seated.set(copy.id, ridersOf(copy, drivable(copy), w.children(copy.id)));
+        this.traffic.seated.set(copy.id, ridersOf(copy, figureFor(copy.word), w.children(copy.id)));
         this.traffic.park(copy.id);
       }
       this.opts.onChange?.(false);

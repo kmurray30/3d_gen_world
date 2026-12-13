@@ -16,8 +16,9 @@ import { figureFor } from '../shared/figure/items';
 import { restFacing } from '../shared/figure/pose';
 import { figureOfEntity, isSolidFigure } from '../shared/engine/transform';
 import { makeEntity } from '../shared/engine/make-entity';
-import { defaultSprite, renderHeight } from '../shared/engine/sizing';
+import { defaultSprite, footprintRadius, renderHeight } from '../shared/engine/sizing';
 import { structureRadius } from '../shared/structure/collide';
+import { supportAt } from '../shared/engine/place';
 import { makeRng } from '../shared/engine/math';
 
 /** Vehicle words and how often each turns up. */
@@ -171,6 +172,8 @@ export class Traffic {
   readonly parked = new Set<string>();
   /** The car the player drives now (set by the drive controller), or null. */
   driving: string | null = null;
+  /** Things that fell and landed since the last update (people out of a car a command removed). */
+  private landed: string[] = [];
   /** The riders of cars out of traffic (parked, or being driven), so they keep turning with the car next time. */
   readonly seated = new Map<string, Rider[]>();
   viewDistance: (e: Entity) => number;
@@ -243,6 +246,7 @@ export class Traffic {
     this.loads = engine.world.loads;
     this.off = engine.on((ev) => {
       if (ev.type === 'spawn' || ev.type === 'arrive' || ev.type === 'land' || ev.type === 'morph' || ev.type === 'attach' || ev.type === 'remove') this.touched(ev.id);
+      if (ev.type === 'land') this.landed.push(ev.id);
     });
   }
 
@@ -287,6 +291,28 @@ export class Traffic {
       this.loads = world.loads;
       this.reloaded();
     }
+    // the people of a car a command removed fall out: one that lands on something (the roof of the next car) gets
+    // down, and they all walk off
+    if (this.landed.length) {
+      for (const id of this.landed) {
+        const e = world.get(id);
+        if (!e || e.state.traffic !== true || !onFoot(e) || e.anchor?.startsWith('@')) continue;
+        const on = e.parent ? world.get(e.parent) : undefined;
+        if (on) {
+          world.detach(id);
+          // down to its side, clear of what it holds up (under it they would only land on it again)
+          const b = bodyOf(on);
+          const hx = Math.sin(b?.heading ?? 0),
+            hz = Math.cos(b?.heading ?? 0);
+          const dx = e.pos[0] - on.pos[0],
+            dz = e.pos[2] - on.pos[2];
+          const sd = (-dx * hz + dz * hx >= 0 ? 1 : -1) * (footprintRadius(on) + footprintRadius(e) + 0.15);
+          e.pos = [on.pos[0] - hz * sd, e.pos[1], on.pos[2] + hx * sd];
+        }
+        this.walkOff(e);
+      }
+      this.landed = [];
+    }
     if (this.clock - this.pedsAt > 1 || this.pedsAt < 0) {
       this.pedsAt = this.clock;
       this.peds.clear();
@@ -322,8 +348,11 @@ export class Traffic {
         continue;
       }
       // a command moves it (make the car fly): it waits, then rejoins its lane, or stays where it was put
-      if (this.engine.scheduler.isClaimed(c.id, 'xz')) c.claimed = true;
-      else if (c.claimed) {
+      if (this.engine.scheduler.isClaimed(c.id, 'xz')) {
+        c.claimed = true;
+        // (the command turns it: the people in the back row turn with it)
+        placeRiders(this.engine, c.e, c.fig, c.riders);
+      } else if (c.claimed) {
         c.claimed = false;
         if (!this.rejoin(c)) this.drop(c, i);
       }
@@ -398,8 +427,12 @@ export class Traffic {
       hz = Math.cos(c.heading);
     const along = dx * hx + dz * hz;
     const aside = Math.abs(-dx * hz + dz * hx);
-    if (aside <= 1.5 && along >= -2 && along <= 15) {
-      c.s = Math.max(0, c.s + along);
+    // (measured along the route, not straight on: pushed across a junction, it is not on the turn it meant to take)
+    const ns = Math.max(0, c.s + along);
+    const P = this.at(c, ns + c.wb / 2);
+    const keep = aside <= 1.5 && along >= -2 && along <= 15 && Math.hypot(P.x - P.dz * c.offset - e.pos[0], P.z + P.dx * c.offset - e.pos[2]) <= 1.5;
+    if (keep) {
+      c.s = ns;
       c.v = 0;
       while (c.route.length > 1 && c.s >= c.route[0].len) {
         c.s -= c.route[0].len;
@@ -413,11 +446,23 @@ export class Traffic {
     const ways = [c.heading];
     const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
     if (fig) ways.push((restFacing(e, fig) * Math.PI) / 180);
-    const spot = this.spotAt(c, e.pos[0], e.pos[2], ways, 1.5);
+    const [x, z] = [e.pos[0], e.pos[2]];
+    let spot = this.spotAt(c, x, z, ways, 1.5);
+    // left on the road all the same (pushed through a junction it meant to turn at, across the oncoming lane): rather
+    // than stand in the way for good, it carries on along the nearest lane, its own way if one is near
+    if (!spot && this.onAsphalt(x, z)) {
+      const h = c.heading;
+      spot = this.spotAt(c, x, z, [h], 3.5) ?? this.spotAt(c, x, z, [h, h + Math.PI / 2, h + Math.PI, h - Math.PI / 2], 3.5);
+    }
     if (!spot) return false;
     this.putOn(c, spot.path, spot.s, spot.off);
     c.v = 0;
     return true;
+  }
+
+  /** Whether (x, z) is on a street's asphalt (or in a junction), not on the pavement or in a lot. */
+  private onAsphalt(x: number, z: number): boolean {
+    return this.streets.some((st) => distToPolyline(x, z, st.pts) <= st.width / 2);
   }
 
   /**
@@ -459,8 +504,10 @@ export class Traffic {
     if (!fig || e.pos[1] - world.ground(e.pos[0], e.pos[2]) > 1) return false;
     const c = this.newCar(e, fig);
     c.heading = (restFacing(e, fig) * Math.PI) / 180;
-    // (swung out round something parked when the copy was made: up to a lane's width off its middle)
-    const spot = this.spotAt(c, e.pos[0], e.pos[2], [c.heading], 3);
+    // (swung out round something parked when the copy was made: up to a lane's width off its middle). The copy may
+    // be from partway through a command that turned it: then the nearest lane, whichever way it goes
+    const h = c.heading;
+    const spot = this.spotAt(c, e.pos[0], e.pos[2], [h], 3) ?? this.spotAt(c, e.pos[0], e.pos[2], [h, h + Math.PI / 2, h + Math.PI, h - Math.PI / 2], 3);
     if (!spot) return false;
     for (const k of world.children(e.id)) if (k.state.you === true) this.engine.removeEntity(k.id);
     c.riders = ridersOf(e, fig, world.children(e.id));
@@ -518,6 +565,17 @@ export class Traffic {
     this.sweepIn = 0;
   }
 
+  /** Someone out of a traffic car for good: their own size, on the ground, wandering the town like anyone. */
+  private walkOff(e: Entity): void {
+    standUp(e);
+    // hidden in the seat in the pictures look: out, they show
+    e.hidden = false;
+    delete e.state.traffic;
+    e.state.wander = true;
+    e.state.stay = true;
+    e.pos = [e.pos[0], this.engine.world.ground(e.pos[0], e.pos[2]), e.pos[2]];
+  }
+
   /** On the ground (or a step or two up), not flying over the street. */
   private grounded(e: Entity): boolean {
     return e.pos[1] - this.engine.world.ground(e.pos[0], e.pos[2]) < 1.5;
@@ -541,13 +599,9 @@ export class Traffic {
       }
       if (e.state.driven === true) continue;
       if (onFoot(e)) {
-        standUp(e);
-        // hidden in the seat in the pictures look: out, they show
-        e.hidden = false;
-        delete e.state.traffic;
-        e.state.wander = true;
-        e.state.stay = true;
-        e.pos = [e.pos[0], world.ground(e.pos[0], e.pos[2]), e.pos[2]];
+        // (falling out of a car a command removed, or about to: they walk off once they land)
+        const falling = this.engine.scheduler.isClaimed(e.id, 'y') || e.pos[1] > supportAt(world, e.pos[0], e.pos[2], new Set([e.id])).y + 0.3;
+        if (!falling) this.walkOff(e);
       } else if (!this.adopt(e)) stray.push(e);
     }
     for (const e of stray) {
@@ -1387,12 +1441,31 @@ export function ridersOf(e: Entity, fig: Figure | null, kids: Entity[]): Rider[]
   const k = e.scale || 1;
   const ca = Math.cos(a),
     sa = Math.sin(a);
+  // each to the nearest seat still free (they sit in the car's own seats: a turn the copy caught them out of step
+  // with puts them back)
+  const seats = fig ? seatSpots(fig) : [];
+  const used = new Set<number>();
   const out: Rider[] = [];
   for (const r of kids) {
     if (r.state.traffic !== true || !r.anchor?.startsWith('@')) continue;
+    const socket = r.anchor.slice(1);
     const [px, py, pz] = r.pos;
-    const delta: Vec3 = Math.hypot(px, py, pz) < 1e-6 ? [0, 0, 0] : [(px * ca - pz * sa) / k, py / k, (px * sa + pz * ca) / k];
-    out.push({ id: r.id, socket: r.anchor.slice(1), delta });
+    let delta: Vec3 = Math.hypot(px, py, pz) < 1e-6 ? [0, 0, 0] : [(px * ca - pz * sa) / k, py / k, (px * sa + pz * ca) / k];
+    let best = -1;
+    let bd = Infinity;
+    seats.forEach((st, i) => {
+      if (st.socket !== socket) return;
+      const d = Math.hypot(st.delta[0] - delta[0], st.delta[1] - delta[1], st.delta[2] - delta[2]) + (used.has(i) ? 100 : 0);
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    });
+    if (best >= 0) {
+      used.add(best);
+      delta = [...seats[best].delta];
+    }
+    out.push({ id: r.id, socket, delta });
   }
   return out;
 }

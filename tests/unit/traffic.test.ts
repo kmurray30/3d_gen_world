@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
 import { Engine, resolveFromFigure } from '../../src/shared/engine/index';
-import { distToPolyline } from '../../src/shared/city/roads';
+import { distToPolyline, type Turn } from '../../src/shared/city/roads';
 import { Traffic, seatSpots, type TrafficCar } from '../../src/client/traffic';
 import { DriveController } from '../../src/client/drive';
 import type { PathSpec } from '../../src/shared/terrain/field';
@@ -394,5 +394,127 @@ describe('traffic', () => {
         setFiguresDrawn(true, true);
       }
     }
+  });
+  it('puts a car back in its lane, its people in their own seats, from an undo saved while a command was turning it', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    engine.idle.enabled = false;
+    const tr = new Traffic(engine, GRID, { count: 6, seed: 12 });
+    tr.spawnAll([0, 0, 0]);
+    const run = (s: number) => {
+      for (let t = 0; t < s; t += 0.05) {
+        tr.update(0.05, [0, 0, 0]);
+        engine.update(0.05);
+      }
+    };
+    run(1);
+    const c = tr.cars.find((k) => k.riders.length >= 3 && 'turns' in k.route[0]) ?? tr.cars.find((k) => k.riders.length >= 2)!;
+    const kids = engine.world.children(c.id).map((k) => k.id).sort();
+    // pushed 9 m to the side, off the road: the snapshot of the next command catches it turned partway
+    const hx = Math.sin(c.heading), hz = Math.cos(c.heading);
+    const dest: [number, number, number] = [c.x - hz * 9, 0, c.z + hx * 9];
+    dest[1] = engine.world.ground(dest[0], dest[2]);
+    const yaw0 = c.e.yaw ?? 0;
+    engine.run([{ op: 'move', id: c.id, to: { rel: 'abs', pos: dest }, speed: 'walk', dest } as never], 'cmd_push');
+    for (let t = 0; t < 3 && Math.abs((c.e.yaw ?? 0) - yaw0) < 30; t += 0.05) run(0.05);
+    expect(engine.scheduler.isClaimed(c.id, 'xz')).toBe(true);
+    expect(Math.abs((c.e.yaw ?? 0) - yaw0)).toBeGreaterThanOrEqual(30);
+    const snap = engine.snapshot();
+    run(20);
+    expect(tr.parked.has(c.id)).toBe(true);
+    engine.cancelAll();
+    engine.world.load(snap);
+    run(0.1);
+    const back = tr.get(c.id)!;
+    expect(back?.e).toBe(engine.world.get(c.id));
+    expect(engine.world.children(c.id).map((k) => k.id).sort()).toEqual(kids);
+    // each in a seat of the car, no two in one
+    const seats = seatSpots(back.fig);
+    const taken = back.riders.map((r) => seats.findIndex((st) => st.socket === r.socket && Math.hypot(st.delta[0] - r.delta[0], st.delta[1] - r.delta[1], st.delta[2] - r.delta[2]) < 1e-6));
+    expect(taken.every((i) => i >= 0)).toBe(true);
+    expect(new Set(taken).size).toBe(taken.length);
+    // standing along its lane, not across it
+    run(1);
+    const lane = back.route.find((p) => 'turns' in p)!;
+    expect(Math.min(...GRID.map((st) => distToPolyline(back.x, back.z, st.pts) - st.width / 2))).toBeLessThan(0.2);
+    expect(lane).toBeTruthy();
+  });
+
+  it('keeps a car pushed straight across a junction it meant to turn at where it was put, and in traffic', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    engine.idle.enabled = false;
+    const tr = new Traffic(engine, GRID, { count: 8, seed: 7 });
+    tr.spawnAll([0, 0, 0]);
+    // each pushed car: whether the command still holds it, where it let go, and whether that was looked at
+    const pushed = new Map<TrafficCar, { held: boolean; at: [number, number] | null; seen: boolean }>();
+    for (let t = 0; t < 120; t += 0.05) {
+      tr.update(0.05, [0, 0, 0]);
+      for (const [c, p] of pushed)
+        if (p.at && !p.seen) {
+          // the frame after the command let go: traffic put it about where it was left
+          expect(Math.hypot(c.x - p.at[0], c.z - p.at[1])).toBeLessThan(2.5);
+          p.seen = true;
+        }
+      engine.update(0.05);
+      for (const [c, p] of pushed) {
+        const held = engine.scheduler.isClaimed(c.id, 'xz');
+        if (p.held && !held) p.at = [c.e.pos[0], c.e.pos[2]];
+        p.held = held;
+      }
+      if (pushed.size >= 4) {
+        if ([...pushed.values()].every((p) => p.seen)) break;
+        continue;
+      }
+      for (const c of tr.cars) {
+        const r0 = c.route[0], t1 = c.route[1] as Turn | undefined;
+        if (pushed.has(c) || engine.scheduler.isClaimed(c.id, 'xz') || !('turns' in r0) || !t1 || !('node' in t1)) continue;
+        if (Math.abs(t1.angle) < 60 || Math.abs(t1.angle) > 120 || r0.len - c.s > 8 || r0.len - c.s < 4) continue;
+        const hx = Math.sin(c.heading), hz = Math.cos(c.heading);
+        const dest: [number, number, number] = [c.x + hx * 12, 0, c.z + hz * 12];
+        engine.run([{ op: 'move', id: c.id, to: { rel: 'abs', pos: dest }, speed: 'run', dest } as never], `cmd_${c.id}`);
+        pushed.set(c, { held: true, at: null, seen: false });
+      }
+    }
+    expect(pushed.size).toBeGreaterThan(1);
+    for (const [c, p] of pushed) {
+      expect(p.seen).toBe(true);
+      expect(tr.parked.has(c.id)).toBe(false);
+      expect(tr.get(c.id)).toBe(c);
+    }
+  });
+
+  it('lets the people of a removed car that land on the next car get down and walk off', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    engine.idle.enabled = false;
+    const tr = new Traffic(engine, GRID, { count: 2, seed: 3 });
+    tr.spawnAll([0, 0, 0]);
+    const [a, b] = tr.cars;
+    const kid = engine.world.get(a.riders[0].id)!;
+    // car b waits (you stand in front of it), and a person of car a falls just over it
+    const hold = () => {
+      const hx = Math.sin(b.heading), hz = Math.cos(b.heading);
+      tr.player = { x: b.x + hx * (b.hl + 1.2), z: b.z + hz * (b.hl + 1.2), hw: 0.4, hl: 0.4, heading: 0 };
+    };
+    for (let t = 0; t < 2; t += 0.05) {
+      hold();
+      tr.update(0.05, [0, 0, 0]);
+      engine.update(0.05);
+    }
+    engine.removeEntity(a.id);
+    kid.pos = [b.e.pos[0], b.e.pos[1] + 3, b.e.pos[2]];
+    let landedOn: string | undefined;
+    const off = engine.on((ev) => {
+      if (ev.type === 'land' && ev.id === kid.id) landedOn ??= ev.on;
+    });
+    for (let t = 0; t < 3; t += 0.05) {
+      hold();
+      tr.update(0.05, [0, 0, 0]);
+      engine.update(0.05);
+    }
+    off();
+    expect(landedOn).toBe(b.id);
+    expect(kid.parent).toBeFalsy();
+    expect(kid.state.traffic).toBeUndefined();
+    expect(kid.state.wander).toBe(true);
+    expect(kid.pos[1]).toBeCloseTo(engine.world.ground(kid.pos[0], kid.pos[2]), 3);
   });
 });
