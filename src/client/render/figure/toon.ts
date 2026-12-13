@@ -14,7 +14,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { loftPower, loftSection, superCircle } from '../../../shared/figure/math';
 import type { Expr, Pose } from '../../../shared/figure/anim';
 import type { FigPart, Figure, Vec3 } from '../../../shared/figure/types';
-import { drawFace } from './face';
+import { drawFace, drawFlatFace } from './face';
 import { FACE_WRAP } from '../../../shared/figure/face-layout';
 import { chainShaderHook, tinted } from '../tint';
 import { labelFace } from './label';
@@ -258,6 +258,9 @@ function headTexture(fig: Figure, skin: string, expr: Expr, cache: Map<string, T
   return tex;
 }
 
+/** How much of the head's front outline the origami face sticker covers (it stays inside the folded head). */
+const STICKER = 0.92;
+
 /** The face alone on transparent paper, for the origami head's sticker. */
 function stickerTexture(fig: Figure, aspect: number, expr: Expr, cache: Map<string, THREE.Texture>): THREE.Texture {
   const key = `${fig.key}|${expr}|sticker`;
@@ -268,7 +271,8 @@ function stickerTexture(fig: Figure, aspect: number, expr: Expr, cache: Map<stri
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
-  if (fig.face) drawFace(canvas.getContext('2d')!, 0, 0, W, H, fig.face, expr);
+  // the sticker covers STICKER of the head's outline, centred on it
+  if (fig.face) drawFlatFace(canvas.getContext('2d')!, W / 2, H / 2, W / STICKER, H / STICKER, fig.face, expr);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   cache.set(key, tex);
@@ -332,7 +336,7 @@ export class ToonFigure {
         this.mats.push(mat);
         this.sticker = { mat, aspect };
         const mesh = new THREE.Mesh(PLANE, mat);
-        mesh.scale.set(p.size[0] * 0.92, p.size[1] * 0.92, 1);
+        mesh.scale.set(p.size[0] * STICKER, p.size[1] * STICKER, 1);
         mesh.position.z = p.size[2] * 0.44;
         mesh.renderOrder = 2;
         holder.add(mesh);

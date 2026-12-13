@@ -55,3 +55,17 @@ export function eyeSpots(size: Vec3, lift = FACE_LIFT): [{ at: Vec3; n: Vec3 }, 
 export function ellipsoidRadius(p: Vec3, r: Vec3): number {
   return Math.hypot(p[0] / r[0], p[1] / r[1], p[2] / r[2]);
 }
+
+/**
+ * Where to paint the face box on a flat face (the paper look's face cutout, the origami head's sticker) so that the
+ * features land where the solid looks put them seen from the front: the eyes and mouth on the front view of
+ * facePoint(), so the same glasses, moustache and clown nose fit every look. In fractions of the head's front
+ * outline (its width and height), from its centre, y down: the box's left, top, width and height.
+ */
+export function flatFaceBox(): { x: number; y: number; w: number; h: number } {
+  const eye = facePoint([1, 1, 1], FACE.eyeX, FACE.eyeY).at;
+  const mouth = facePoint([1, 1, 1], 0, FACE.mouthY).at;
+  const w = eye[0] / FACE.eyeX;
+  const h = (eye[1] - mouth[1]) / (FACE.mouthY - FACE.eyeY);
+  return { x: -w / 2, y: -eye[1] - FACE.eyeY * h, w, h };
+}

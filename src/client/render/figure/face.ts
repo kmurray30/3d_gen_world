@@ -6,7 +6,7 @@
 import type { Expr } from '../../../shared/figure/anim';
 import type { FaceSpec } from '../../../shared/figure/types';
 import { hexNum } from '../../../shared/figure/colors';
-import { FACE } from '../../../shared/figure/face-layout';
+import { FACE, flatFaceBox } from '../../../shared/figure/face-layout';
 
 const INK = '#2b2118';
 
@@ -210,6 +210,16 @@ export function drawFace(ctx: CanvasRenderingContext2D, x: number, y: number, w:
     }, lw * 0.9, f.glasses);
   }
   ctx.restore();
+}
+
+/**
+ * Draw a face on a flat head seen from the front (the paper cutout, the origami sticker): the head's outline is w x h
+ * centred on (cx, cy). The features go where the solid looks show them from the front (a little wider and lower than
+ * filling the outline), so the glasses, moustache and clown nose that fit the solid looks fit here too.
+ */
+export function drawFlatFace(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number, f: FaceSpec, expr: Expr): void {
+  const b = flatFaceBox();
+  drawFace(ctx, cx + b.x * w, cy + b.y * h, b.w * w, b.h * h, f, expr);
 }
 
 function hexA(hex: string, a: number): string {

@@ -9,7 +9,7 @@ import type { Expr, Pose } from '../../../shared/figure/anim';
 import type { FigPart, Figure, Vec3 } from '../../../shared/figure/types';
 import { apply, hull, mul, shapePoints, solve, viewMatrix, type M3 } from '../../../shared/figure/math';
 import { drawCrayonGrain } from '../crayon';
-import { drawFace } from './face';
+import { drawFlatFace } from './face';
 import { inkFor, printText } from './label';
 import { tinted } from '../tint';
 
@@ -33,7 +33,8 @@ interface Piece {
 /** Shared drawings per figure: the same dog drawn once for every dog. */
 interface Drawn {
   canvas: Record<string, HTMLCanvasElement>;
-  layout: Map<string, { a: Vec3; b: Vec3; cu: number; cv: number; w: number; h: number; centroid: Vec3; poly: Array<[number, number]> }>;
+  /** hole: a ring seen face on (a glasses frame) keeps its middle open, this fraction of its outline across. */
+  layout: Map<string, { a: Vec3; b: Vec3; cu: number; cv: number; w: number; h: number; centroid: Vec3; poly: Array<[number, number]>; hole?: number }>;
   ppm: number;
   ink: number;
   textures: Map<string, THREE.Texture>;
@@ -94,7 +95,9 @@ function layoutFigure(fig: Figure): Drawn {
     }
     const pad = ink * 0.75;
     const centroid: Vec3 = pts.reduce((s, q) => [s[0] + q[0] / pts.length, s[1] + q[1] / pts.length, s[2] + q[2] / pts.length], [0, 0, 0] as Vec3);
-    layout.set(p.name, { a, b, cu: (u0 + u1) / 2, cv: (v0 + v1) / 2, w: u1 - u0 + pad * 2, h: v1 - v0 + pad * 2, centroid, poly });
+    // a ring turned toward the paper (its own z mostly along the view): the outline is its rim, open in the middle
+    const hole = p.shape === 'torus' && Math.abs(VR[8]) > 0.7 ? 1 - 2 * (p.tube ?? 0.25) : undefined;
+    layout.set(p.name, { a, b, cu: (u0 + u1) / 2, cv: (v0 + v1) / 2, w: u1 - u0 + pad * 2, h: v1 - v0 + pad * 2, centroid, poly, hole });
   }
   const d: Drawn = { canvas: {}, layout, ppm, ink, textures: new Map() };
   drawnCache.set(fig.key, d);
@@ -135,8 +138,9 @@ function pieceTexture(fig: Figure, d: Drawn, p: FigPart, expr: Expr): THREE.Text
     ctx.closePath();
   };
   if (p.role === 'face' && fig.face) {
+    // the canvas is the face's outline (the head's, from the front) and a margin for the ink
     const pad = d.ink * 0.75 * k;
-    drawFace(ctx, pad, pad, cw - pad * 2, ch - pad * 2, fig.face, expr);
+    drawFlatFace(ctx, cw / 2, ch / 2, cw - pad * 2, ch - pad * 2, fig.face, expr);
   } else {
     ctx.save();
     path();
@@ -160,12 +164,33 @@ function pieceTexture(fig: Figure, d: Drawn, p: FigPart, expr: Expr): THREE.Text
     }
     ctx.restore();
     if (p.role === 'label' && p.text) printText(ctx, p.text, 0, 0, cw, ch, inkFor(p.color));
+    const inner = () => {
+      ctx.beginPath();
+      L.poly.forEach(([u, v], i) => {
+        const x = X(L.cu + (u - L.cu) * L.hole!), y = Y(L.cv + (v - L.cv) * L.hole!);
+        if (i) ctx.lineTo(x, y);
+        else ctx.moveTo(x, y);
+      });
+      ctx.closePath();
+    };
+    if (L.hole) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-out';
+      inner();
+      ctx.fill();
+      ctx.restore();
+    }
     if (!p.noInk) {
-      path();
       ctx.lineJoin = 'round';
-      ctx.lineWidth = d.ink * k * 1.5;
+      // a ring's rim is thin: ink no wider than a third of it, so the rim's colour still shows
+      ctx.lineWidth = Math.min(d.ink * k * 1.5, L.hole ? ((1 - L.hole) / 2) * Math.min(L.w, L.h) * k * 0.33 : Infinity);
       ctx.strokeStyle = INK;
+      path();
       ctx.stroke();
+      if (L.hole) {
+        inner();
+        ctx.stroke();
+      }
     }
   }
   const tex = new THREE.CanvasTexture(canvas);
