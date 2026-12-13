@@ -22,9 +22,29 @@ const DEG = Math.PI / 180;
 const SHADOW = new THREE.CircleGeometry(0.5, 28).rotateX(-Math.PI / 2);
 const UP = new THREE.Vector3(0, 1, 0);
 
-/** Beyond this distance a cel model shows its coarse version: 34 m for a person-sized thing, further for big ones. */
-export function coarseFrom(heightM: number): number {
-  return Math.max(34, 16 * heightM);
+/** Screen pixels a thing one metre across covers one metre away (the viewport's height over the view's angle);
+ *  the scene keeps it up to date. Detail goes by how big a thing looks, not how far it is. */
+let pxPerMetre = 450;
+export function setLodScale(px: number): void {
+  if (px > 0 && Number.isFinite(px)) pxPerMetre = px;
+}
+
+/** A figure's size for its level of detail: its height or its footprint, whichever is bigger, as drawn. */
+export function figureSize(fig: Figure, scale = 1): number {
+  return Math.max(fig.heightM, 2 * Math.max(fig.halfW, fig.halfD)) * scale;
+}
+
+/** Beyond this distance a cel model shows its coarse version: once it is under about 36 pixels across (a person
+ *  some 20 m away, a car 55 m, a cup at arm's length), never nearer than 6 m nor further than 60 m (what is bigger
+ *  is a building or a ship, whose coarse version is square boxes much like its near one). */
+export function coarseFrom(sizeM: number): number {
+  return Math.min(60, Math.max(6, (sizeM * pxPerMetre) / 36));
+}
+
+/** Beyond this distance the outline, the face and the tiny details go (under about 45 pixels across: a person
+ *  some 16 m away), never nearer than 8 m. */
+export function inkFrom(sizeM: number): number {
+  return Math.max(8, (sizeM * pxPerMetre) / 45);
 }
 
 export class FigureView {
@@ -42,6 +62,8 @@ export class FigureView {
   private celPending = false;
   /** Set by the scene each frame: nearer figures get their sculpted models first. */
   camDistance = 0;
+  /** Set by the scene each frame: how wanted its next model is (its distance, more when it is off screen). */
+  priority = 0;
   /** Set by the scene each frame: where the entity itself is, without the transient shakes and nudges of the
    *  rendered position. Walking is read from this, or a wobble would look like steps and turn the figure. */
   basePos: Vec3 | null = null;
@@ -96,11 +118,11 @@ export class FigureView {
         this.inner.add(this.paper2.group);
       }
     } else {
-      let coarse = style === 'cel' && distance > coarseFrom(fig.heightM * scale);
-      let s = style === 'cel' ? sculptFor(fig.key, distance, coarse) : null;
+      let coarse = style === 'cel' && distance > coarseFrom(figureSize(fig, scale));
+      let s = style === 'cel' ? sculptFor(fig.key, distance, coarse, true) : null;
       // near but only the coarse level ready yet: show that until the full one comes
       if (style === 'cel' && !s && !coarse) {
-        s = sculptFor(fig.key, distance, true);
+        s = sculptFor(fig.key, distance, true, true);
         if (s) coarse = true;
       }
       this.toon = s ? new CelFigure(fig, id, s, coarse) : new ToonFigure(fig, id, style === 'origami' ? 'origami' : 'toon');
@@ -231,11 +253,11 @@ export class FigureView {
         // near: the full model; beyond a distance that grows with its size: the coarse one (with a margin, so it
         // does not flick back and forth). The other level is asked for only when it is wanted, and swapped in
         // when it arrives; until then the one showing stays
-        const from = coarseFrom(this.fig.heightM * s);
+        const from = coarseFrom(figureSize(this.fig, s));
         const showing = this.toon instanceof CelFigure ? this.toon.coarse : null;
         const want = showing === null ? this.camDistance > from : showing ? this.camDistance > from * 0.85 : this.camDistance > from;
         if (showing !== want) {
-          const sc = sculptFor(this.fig.key, this.camDistance, want);
+          const sc = sculptFor(this.fig.key, this.priority, want, true);
           if (sc) {
             // the new level is built (and so held) before the old one lets go, which could evict it
             const next = new CelFigure(this.fig, this.id, sc, want);
@@ -249,7 +271,7 @@ export class FigureView {
         }
       }
       this.toon.update(pose, expr);
-      if (this.toon instanceof CelFigure) this.toon.setFar(this.camDistance > Math.max(16, 8 * this.fig.heightM * s));
+      if (this.toon instanceof CelFigure) this.toon.setFar(this.camDistance > inkFrom(figureSize(this.fig, s)));
       const moving = (this.walk === 'face' || !!orbit) && this.speed > 0.15 && this.dir;
       if (this.heldFacing !== null) this.wantFacing = this.heldFacing;
       else if (moving) this.wantFacing = Math.atan2(this.dir![0], this.dir![1]) / DEG;
@@ -282,6 +304,10 @@ export class FigureView {
     this.shadow.rotation.y = along;
     this.shadow.scale.set(rw * k, 1, rd * k);
     this.shadow.material.opacity = 0.9 * k * alpha;
+    // a small thing far off (a cup on a shelf across the shop) or one up off the ground: its shadow is a speck, or
+    // lands on the floor under the shelf; either way a draw call nobody sees
+    const size = figureSize(this.fig, s);
+    this.shadow.visible = this.camDistance <= inkFrom(size) || (size >= 1 && lift < 0.3);
     this.shadowTilt.position.y = 0.03 - pos[1] + g;
     if (ground) {
       const [nx, ny, nz] = ground.normal(pos[0], pos[2]);

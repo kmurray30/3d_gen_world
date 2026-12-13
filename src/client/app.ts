@@ -14,7 +14,7 @@ import { starterWorld } from '../shared/engine/presets';
 import { defaultSprite } from '../shared/engine/sizing';
 import { SceneView } from './render/scene';
 import * as THREE from 'three';
-import { setSculptDetail } from './render/figure/cel';
+import { setSculptDetail, sculptStats } from './render/figure/cel';
 import { NameTags } from './render/labels';
 import { DesktopInput } from './input/desktop';
 import { TouchInput } from './input/touch';
@@ -40,6 +40,8 @@ declare global {
       sounds: GameSounds;
       traffic: Traffic | null;
       drive: DriveController | null;
+      /** Sculpt jobs done, models loaded from the device's cache, worker time (for profiling). */
+      sculpt: typeof sculptStats;
     };
   }
 }
@@ -491,7 +493,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   };
   requestAnimationFrame(loop);
   void sounds.mixer.load().then(refreshViewLabels);
-  window.__game = { world, engine, scene, player, store, camera: rig, sounds, traffic, drive };
+  window.__game = { world, engine, scene, player, store, camera: rig, sounds, traffic, drive, sculpt: sculptStats };
 }
 
 /** Phones and tablets: coarse pointer, or touch points without hover. Touch laptops keep desktop controls. */

@@ -22,14 +22,23 @@ const DEG = Math.PI / 180;
 /* ----- the sculpt cache and its workers ----- */
 
 /**
- * Models are sculpted on demand by a couple of workers, nearest first (each view says how far away it is), and
- * kept in a small LRU: a model nobody is showing is dropped once the cache is over budget, so walking through the
- * thousands of things in the Atlas keeps memory flat.
+ * Models are sculpted on demand by a couple of workers, most wanted first (each asker says how far away it is,
+ * weighted by whether it is on screen), and kept in a small LRU: a model nobody is showing is dropped once the
+ * cache is over budget, so walking through the thousands of things in the Atlas keeps memory flat.
+ *
+ * The scene asks again every frame for what it still wants; an ask that is not renewed for a while lapses (the
+ * thing was walked past, culled or shut away indoors before its turn came), so nothing is sculpted for nobody.
  */
 const ready = new Map<string, Sculpt>();
 const lastUse = new Map<string, number>();
 const inUse = new Map<string, number>();
-const wanted = new Map<string, number>();
+/** Asks waiting for a worker: how wanted (lower first), the frame it was last asked for, and whether it lapses. */
+const wanted = new Map<string, { pri: number; frame: number; lapses: boolean }>();
+/** Frames (scene syncs) an ask that lapses lives without being renewed. */
+const LAPSE_FRAMES = 30;
+let frame = 0;
+/** What the sculptor has done, for the profile overlay and tests. */
+export const sculptStats = { jobs: 0, cacheHits: 0, workerMs: 0, lapsed: 0 };
 const inFlight = new Set<string>();
 const workers: Array<{ w: Worker; busy: boolean; key: string | null }> = [];
 /** Models that could not be sculpted at all (asked for again, they would be retried every frame). */
@@ -51,8 +60,10 @@ function startWorkers(): void {
     for (let i = 0; i < n; i++) {
       const w = new Worker(new URL('./sculpt-worker.ts', import.meta.url), { type: 'module' });
       const slot: { w: Worker; busy: boolean; key: string | null } = { w, busy: false, key: null };
-      w.onmessage = (ev: MessageEvent<{ key: string; sculpt?: Sculpt }>) => {
+      w.onmessage = (ev: MessageEvent<{ key: string; sculpt?: Sculpt; ms?: number; cached?: boolean }>) => {
         inFlight.delete(ev.data.key);
+        sculptStats.workerMs += ev.data.ms ?? 0;
+        if (ev.data.cached) sculptStats.cacheHits++;
         if (ev.data.sculpt) {
           ready.set(ev.data.key, ev.data.sculpt);
           lastUse.set(ev.data.key, clock);
@@ -90,13 +101,14 @@ function pump(): void {
     if (slot.busy) continue;
     let best: string | null = null;
     let bestD = Infinity;
-    for (const [k, d] of wanted) if (!inFlight.has(k) && d < bestD) (best = k), (bestD = d);
+    for (const [k, w] of wanted) if (!inFlight.has(k) && w.pri < bestD) (best = k), (bestD = w.pri);
     if (!best) return;
     wanted.delete(best);
     const far = best.endsWith(FAR);
     const fig = getFigure(far ? best.slice(0, -FAR.length) : best);
     if (!fig) continue;
     inFlight.add(best);
+    sculptStats.jobs++;
     slot.busy = true;
     slot.key = best;
     // the spec travels with the request, so the worker bundle needs no catalog of its own
@@ -115,12 +127,23 @@ function sculptHere(key: string): void {
 const FAR = '|far';
 const FAR_DETAIL = 0.38;
 const COARSE_LOD = 0.35;
+/** Something big (a clock tower, an airship) is seen large even far off: the pieces of its coarse version are
+ *  rounded more finely (a clock face stays round). */
+const BIG_COARSE_LOD = 0.6;
+const sizeOfFig = (fig: Figure) => Math.max(fig.heightM, 2 * Math.max(fig.halfW, fig.halfD));
+/** Boxes rounded by less than this share of the figure's size are drawn square (near and coarse versions). */
+const FLAT_NEAR = 0.004;
+const FLAT_COARSE = 0.02;
+/** Figures at least this big (metres) keep their outline in the coarse version. */
+const INK_COARSE_FROM = 5;
 
 /**
- * The sculpted model for a figure if it is ready; otherwise asks for it, `distance` away from the camera. `far`
- * asks for the coarse version used beyond the near range.
+ * The sculpted model for a figure if it is ready; otherwise asks for it with priority `distance` (metres from the
+ * camera, more for things off screen). `far` asks for the coarse version used beyond the near range. `lapses`:
+ * the ask is dropped unless it is made again within a few frames (the scene renews what it still wants each
+ * frame); otherwise it stands until the model is made or `unwantSculpt` withdraws it.
  */
-export function sculptFor(figKey: string, distance = 0, far = false): Sculpt | null {
+export function sculptFor(figKey: string, distance = 0, far = false, lapses = false): Sculpt | null {
   const key = far ? figKey + FAR : figKey;
   clock++;
   const hit = ready.get(key);
@@ -144,9 +167,29 @@ export function sculptFor(figKey: string, distance = 0, far = false): Sculpt | n
     }
     return null;
   }
-  if (!inFlight.has(key)) wanted.set(key, Math.min(distance, wanted.get(key) ?? Infinity));
+  if (!inFlight.has(key)) {
+    const w = wanted.get(key);
+    // several things showing one figure: the most wanted counts; a fresh frame starts the reckoning again (so a
+    // thing that went further away, or behind the camera, drops back)
+    if (!w) wanted.set(key, { pri: distance, frame, lapses });
+    else {
+      w.pri = w.frame === frame ? Math.min(w.pri, distance) : distance;
+      w.frame = frame;
+      w.lapses &&= lapses;
+    }
+  }
   pump();
   return null;
+}
+
+/** A new frame of asks: asks that lapse and were not renewed lately are dropped. Call once per scene sync. */
+export function sculptFrame(): void {
+  frame++;
+  for (const [k, w] of wanted)
+    if (w.lapses && frame - w.frame > LAPSE_FRAMES) {
+      wanted.delete(k);
+      sculptStats.lapsed++;
+    }
 }
 
 /** A view stopped wanting a model (it was culled before the model arrived). */
@@ -297,19 +340,42 @@ const CREASE = (35 * Math.PI) / 180;
  *  the crisp edges of sharp pieces. */
 function weldedNormals(geo: THREE.BufferGeometry): Float32Array {
   const pos = geo.attributes.position, nor = geo.attributes.normal;
-  const sum = new Map<string, [number, number, number]>();
-  const keyOf = (i: number) => `${Math.round(pos.getX(i) * 1e4)},${Math.round(pos.getY(i) * 1e4)},${Math.round(pos.getZ(i) * 1e4)}`;
-  for (let i = 0; i < pos.count; i++) {
-    const k = keyOf(i);
-    const a = sum.get(k) ?? [0, 0, 0];
-    a[0] += nor.getX(i), a[1] += nor.getY(i), a[2] += nor.getZ(i);
-    sum.set(k, a);
+  const n = pos.count;
+  // vertices at the same spot (to 0.1 mm) share a slot: found through a hash of their rounded position
+  const slot = new Int32Array(n);
+  const sums: number[] = [];
+  const keys: number[] = [];
+  const table = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) {
+    const x = Math.round(pos.getX(i) * 1e4), y = Math.round(pos.getY(i) * 1e4), z = Math.round(pos.getZ(i) * 1e4);
+    const h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) | 0;
+    let bucket = table.get(h);
+    let s = -1;
+    if (bucket) {
+      for (const c of bucket)
+        if (keys[c * 3] === x && keys[c * 3 + 1] === y && keys[c * 3 + 2] === z) {
+          s = c;
+          break;
+        }
+    } else table.set(h, (bucket = []));
+    if (s < 0) {
+      s = keys.length / 3;
+      keys.push(x, y, z);
+      sums.push(0, 0, 0);
+      bucket.push(s);
+    }
+    slot[i] = s;
+    sums[s * 3] += nor.getX(i);
+    sums[s * 3 + 1] += nor.getY(i);
+    sums[s * 3 + 2] += nor.getZ(i);
   }
-  const out = new Float32Array(pos.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const a = sum.get(keyOf(i))!;
-    const l = Math.hypot(a[0], a[1], a[2]) || 1;
-    out.set([a[0] / l, a[1] / l, a[2] / l], i * 3);
+  const out = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const s = slot[i] * 3;
+    const l = Math.hypot(sums[s], sums[s + 1], sums[s + 2]) || 1;
+    out[i * 3] = sums[s] / l;
+    out[i * 3 + 1] = sums[s + 1] / l;
+    out[i * 3 + 2] = sums[s + 2] / l;
   }
   return out;
 }
@@ -405,6 +471,9 @@ export class CelFigure {
     readonly coarse = false,
   ) {
     const H = fig.heightM;
+    const figSize = sizeOfFig(fig);
+    // the coarse version of something big (a building, a ship) keeps its outline: it is seen far off, but large
+    const inked = !coarse || figSize >= INK_COARSE_FROM;
     // about 1% of its height, at least 4 mm on anything bigger than a hand (a thin line stays visible), never
     // more than 4% of it (an ant would be an ink blob)
     const ink = Math.min(0.03, Math.max(Math.min(0.004, H * 0.04), H * 0.009));
@@ -439,7 +508,7 @@ export class CelFigure {
     // a fixed sphere round the whole figure (with room for its moving parts) so off-screen figures are culled
     const reach = Math.hypot(H / 2, Math.max(fig.halfW, fig.halfD)) * 1.35 + ink;
     const sphere = new THREE.Sphere(new THREE.Vector3(0, H / 2, 0), reach);
-    for (const m of coarse ? [skin] : [skin, line]) {
+    for (const m of inked ? [skin, line] : [skin]) {
       m.boundingSphere = sphere.clone();
       this.group.add(m);
     }
@@ -450,12 +519,12 @@ export class CelFigure {
     this.group.add(this.pick);
     skin.userData.entityId = entityId;
     this.solids.push(skin);
-    if (!coarse) this.nearOnly.push(line);
+    if (inked) this.nearOnly.push(line);
     this.group.updateMatrixWorld(true);
     const skeleton = new THREE.Skeleton(s.bones.map((n) => bones.get(n)!));
     this.skeletons.push(skeleton);
     skin.bind(skeleton);
-    if (!coarse) line.bind(skeleton);
+    if (inked) line.bind(skeleton);
 
     // details that were not melted in (thin parts, sharp parts, pieces and movers): all plain ones merged into
     // one rigidly skinned mesh with its outline (crisp creased normals on sharp parts), glowing ones into an unlit
@@ -491,7 +560,11 @@ export class CelFigure {
       const own = (p.role === 'label' && p.text) || p.mover?.kind === 'light';
       // merged pieces another copy of this figure already built need only their bones here
       const geoOf = (): THREE.BufferGeometry => {
-        const built = smoothGeometry(p, coarse ? COARSE_LOD : 1);
+        // a box rounded by less than a hair of the figure's size (the 5 mm edges on a building's windows) is drawn
+        // square: 12 triangles instead of 588, the same on screen
+        const round = p.shape === 'box' ? Math.min(...p.size) * 0.5 * Math.min(0.98, p.round ?? 0) : 0;
+        const square = round > 0 && round < (coarse ? FLAT_COARSE : FLAT_NEAR) * figSize;
+        const built = smoothGeometry(square ? { ...p, round: 0 } : p, coarse ? (figSize >= INK_COARSE_FROM ? BIG_COARSE_LOD : COARSE_LOD) : 1);
         let g = built.geo;
         g.scale(...built.scale);
         if ((p.edge ?? fig.edge) === 'sharp') {
@@ -543,7 +616,7 @@ export class CelFigure {
       this.skeletons.push(skeleton);
       let merged = cached;
       if (!merged) {
-        merged = { solid: mergePieces(plain, pieceBones, false), line: coarse ? null : mergePieces(plain, pieceBones, true), glow: mergePieces(glow, pieceBones, false), glass: mergePieces(glass, pieceBones, false) };
+        merged = { solid: mergePieces(plain, pieceBones, false), line: inked ? mergePieces(plain, pieceBones, true) : null, glow: mergePieces(glow, pieceBones, false), glass: mergePieces(glass, pieceBones, false) };
         for (const x of [...plain, ...glow, ...glass]) x.geo.dispose();
         pieceCache.set(cacheKey, merged);
       }

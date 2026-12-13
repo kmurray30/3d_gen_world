@@ -19,8 +19,9 @@ import { SkyView, haloTexture } from './sky';
 import { tinted } from './tint';
 import type { TerrainField } from '../../shared/terrain/field';
 import type { CameraPose } from '../app/camera';
-import { FigureView, coarseFrom } from './figure/view';
-import { sculptFor } from './figure/cel';
+import { FigureView, coarseFrom, figureSize, setLodScale } from './figure/view';
+import { sculptFor, sculptFrame } from './figure/cel';
+import { Interiors } from './interiors';
 import { figureFor } from '../../shared/figure/items';
 
 /** How things with a code-drawn figure are shown: the original sprite, layered paper, folded origami, or 3D. */
@@ -60,6 +61,23 @@ export class SceneView {
   private readonly sizeOf = new Map<string, { word: string; scale: number; size: number }>();
   /** Labels over the nearest things (the Atlas). */
   nameTags: NameTags | null = null;
+  /** Closed buildings: what is inside one is drawn only while the camera is in it or near it. */
+  readonly interiors = new Interiors();
+  /** Things left undrawn last frame because they were shut away inside a building. */
+  hiddenIndoors = 0;
+  private readonly frustum = new THREE.Frustum();
+  private readonly projView = new THREE.Matrix4();
+  private readonly probe = new THREE.Sphere();
+  private readonly buildingList: Entity[] = [];
+  /** Device pixels per CSS pixel: the screen's, capped at 1.5 (past that the eye cannot tell, the GPU can), times
+   *  `resScale`, which drops while frames are slow and comes back when they are quick again. */
+  private readonly basePixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+  resScale = 1;
+  /** Adaptive resolution: off for tests that measure frames. */
+  adaptive = true;
+  private slowFrames = 0;
+  private quickFrames = 0;
+  private frameMs = 16;
   private labelModel: WorldModel | null = null;
   /** The viewer's Look setting; entities with their own `look` ignore it. */
   look: Look = 'sprites';
@@ -96,7 +114,7 @@ export class SceneView {
       powerPreference: 'high-performance',
     });
     this.renderer.setClearColor(0x000000, 0);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(this.basePixelRatio);
     this.camera = new THREE.PerspectiveCamera(70, 1, 0.05, 400);
     this.camera.rotation.order = 'YXZ';
     this.scene.fog = new THREE.Fog(new THREE.Color(SKY_HORIZON), 30, 170);
@@ -141,6 +159,36 @@ export class SceneView {
     this.camera.updateProjectionMatrix();
     const pr = this.renderer.getPixelRatio();
     for (const s of this.structures.values()) s.setResolution(w * pr, h * pr);
+    setLodScale(h / (2 * Math.tan((this.camera.fov * Math.PI) / 360)));
+  }
+
+  /**
+   * Adaptive resolution: a run of slow frames (under ~30 a second) lowers the pixel ratio a step, a long run of
+   * quick ones raises it back, never below about 0.75 of a CSS pixel nor above the capped screen ratio.
+   */
+  private adapt(dt: number): void {
+    if (!this.adaptive || dt <= 0) return;
+    // a lone hitch (a model arriving, a texture upload) counts for little; a run of slow frames for a lot
+    this.frameMs += (Math.min(dt * 1000, Math.max(50, this.frameMs * 2)) - this.frameMs) * 0.1;
+    const floor = Math.min(1, 0.75 / this.basePixelRatio);
+    if (this.frameMs > 34 && this.resScale > floor) {
+      this.quickFrames = 0;
+      if (++this.slowFrames > 45) this.setResScale(Math.max(floor, this.resScale - 0.15));
+    } else if (this.frameMs < 20 && this.resScale < 1) {
+      this.slowFrames = 0;
+      if (++this.quickFrames > 240) this.setResScale(Math.min(1, this.resScale + 0.15));
+    } else {
+      this.slowFrames = Math.max(0, this.slowFrames - 1);
+      this.quickFrames = 0;
+    }
+  }
+
+  private setResScale(k: number): void {
+    this.slowFrames = this.quickFrames = 0;
+    if (Math.abs(k - this.resScale) < 1e-3) return;
+    this.resScale = k;
+    this.renderer.setPixelRatio(this.basePixelRatio * k);
+    this.resize();
   }
 
   /** Show this world's terrain (or the flat meadow when null). Cheap to call every frame: rebuilds only on change. */
@@ -203,7 +251,27 @@ export class SceneView {
     const h = this.canvas.clientHeight || window.innerHeight;
     const pr = this.renderer.getPixelRatio();
     const cull = this.cullRadius;
+    sculptFrame();
+    // closed buildings first: what is inside them is skipped below unless the camera is near
+    this.buildingList.length = 0;
+    for (const e of byId.values()) if (e.structure && !e.parent) this.buildingList.push(e);
+    this.interiors.setBuildings(this.buildingList);
+    this.interiors.update(cam.pos);
+    const indoors = this.interiors.count > 0;
+    let hiddenIndoors = 0;
+    // this frame's view, to put models on screen ahead of those behind the camera
+    this.camera.position.set(cam.pos[0], cam.pos[1], cam.pos[2]);
+    this.camera.rotation.set(cam.pitch, cam.yaw, 0, 'YXZ');
+    this.camera.updateMatrixWorld();
+    this.frustum.setFromProjectionMatrix(this.projView.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse));
     for (const e of byId.values()) {
+      // most of a crowded world is far away: drop it on its stored position before working out where it is drawn
+      // (a thing on its own stands where it is stored, give or take a wobble)
+      if (cull < Infinity && !e.parent) {
+        const dx = e.pos[0] - cam.pos[0], dz = e.pos[2] - cam.pos[2];
+        const lim = (e.structure ? this.cullStructures : Math.min(this.cullFar, cull + this.sizeFor(e) * this.cullPerMetre)) + 9;
+        if (dx * dx + dz * dz > lim * lim && !this.views.has(e.id) && !this.figures.has(e.id) && !this.structures.has(e.id)) continue;
+      }
       const pos = model.renderPos(e);
       let camDist = 0;
       if (cull < Infinity) {
@@ -214,6 +282,10 @@ export class SceneView {
         const lim = e.structure ? this.cullStructures : Math.min(this.cullFar, cull + this.sizeFor(e) * this.cullPerMetre);
         if (camDist > lim + 6) continue;
         if (camDist > lim && !this.views.has(e.id) && !this.figures.has(e.id) && !this.structures.has(e.id)) continue;
+      }
+      if (indoors && (e.structure ? this.interiors.hidesStructure(e, pos) : this.interiors.hides(pos, e.id))) {
+        hiddenIndoors++;
+        continue;
       }
       seen.add(e.id);
       if (e.structure) {
@@ -230,6 +302,8 @@ export class SceneView {
           this.scene.add(view.root);
           view.setResolution(w * pr, h * pr);
         }
+        // far off, a structure is drawn merged into a few meshes (it decides, with a margin, from its nearest side)
+        view.setDistance(cull < Infinity ? camDist : Math.hypot(pos[0] - cam.pos[0], pos[2] - cam.pos[2]));
         view.update(e, pos, dt, model.transient.get(e.id)?.gesture);
         continue;
       }
@@ -261,8 +335,9 @@ export class SceneView {
           // quick coarse one until the full one comes; far, the coarse one. Never the stand-in of separate parts
           // (a mesh and a draw call per part: a street of them at once halves the frame rate)
           if (style === 'cel') {
-            const far = camDist > coarseFrom(fig.heightM * e.scale);
-            if (!(far ? null : sculptFor(fig.key, camDist)) && !sculptFor(fig.key, camDist, true)) continue;
+            const far = camDist > coarseFrom(figureSize(fig, e.scale));
+            const pri = this.priorityOf(e, pos, camDist);
+            if (!(far ? null : sculptFor(fig.key, pri, false, true)) && !sculptFor(fig.key, pri, true, true)) continue;
           }
           fv = new FigureView(e.id, fig, style, this.shadowTex, camDist, e.scale);
           this.figures.set(e.id, fv);
@@ -282,6 +357,7 @@ export class SceneView {
           }
         }
         fv.camDistance = camDist;
+        fv.priority = this.priorityOf(e, pos, camDist);
         fv.basePos = model.worldPos(e);
         // in another thing's socket (bread in a toaster): turn with the owner
         fv.heldFacing = null;
@@ -330,6 +406,7 @@ export class SceneView {
       if (living && !e.parent && pos[1] - model.ground(pos[0], pos[2]) > 0.3) pos[1] += 0.08 * Math.sin(this.clock * 1.8 + phase);
       view.update(e, pos, cam.yaw, this.textures, this.resolveFlip(e, pos, byId, camState), sq, e.parent ? null : origamiKind(e.word), this.groundView, this.lifeOf(e, pos, model, dt, cam));
     }
+    this.hiddenIndoors = hiddenIndoors;
     this.terrain?.update(dt);
     this.effects.syncPersistent(model);
     this.effects.update(dt, (id) => shapeOfEntity(model, id), this.camera);
@@ -369,6 +446,14 @@ export class SceneView {
     const size = fig ? Math.max(fig.heightM, 2 * Math.max(fig.halfW, fig.halfD)) * e.scale : renderHeight(e);
     this.sizeOf.set(e.id, { word: e.word, scale: e.scale, size });
     return size;
+  }
+
+  /** How soon a thing's model should be sculpted (lower sooner): its distance, much later when it is off screen. */
+  private priorityOf(e: Entity, pos: Vec3, camDist: number): number {
+    const size = this.sizeFor(e);
+    this.probe.center.set(pos[0], pos[1] + size / 2, pos[2]);
+    this.probe.radius = size * 0.75 + 0.5;
+    return this.frustum.intersectsSphere(this.probe) ? camDist : camDist * 3 + 40;
   }
 
   updateAvatar(player: PlayerState, visible: boolean, moving: boolean, faceDir: [number, number] | null, cam: CameraPose, dt: number): void {
@@ -473,6 +558,7 @@ export class SceneView {
   }
 
   render(cam: CameraPose, dt = 0): void {
+    this.adapt(dt);
     const k = this.effects.shake;
     const sx = k ? (Math.random() - 0.5) * k * 0.14 : 0;
     const sy = k ? (Math.random() - 0.5) * k * 0.1 : 0;
