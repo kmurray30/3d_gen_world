@@ -80,7 +80,16 @@ interface Piece {
   target: number;
   /** Doors: swing amount 0..1, the rotation sign that opens inward, and the state key that opens it. */
   door?: { k: number; sign: number; key: string };
+  /** Built from this group, fixed to the structure (no joint, no hinge): drawn merged with its like when far. */
+  group?: MeshGroup;
+  /** A window that can still be opened (and cut into sashes): its state key. */
+  window?: string;
 }
+
+/** Beyond this distance from its nearest side a structure is drawn merged (a mesh per material instead of one
+ *  per part and decal): the same picture in a handful of draw calls. Back to separate pieces within `NEAR_M`. */
+const FAR_M = 40;
+const NEAR_M = 32;
 
 /** A moving piece: its parts' meshes and outline under a group placed at the joint. */
 interface JointView {
@@ -120,6 +129,12 @@ export class StructureView {
   private readonly windows: WindowView[] = [];
   /** Windows not cut yet: a window stays one quad until it first opens. */
   private readonly uncut = new Map<string, { g: MeshGroup; geo: THREE.BufferGeometry; n: number; mat: THREE.MeshBasicMaterial; hole: boolean }>();
+  /** Far away: the fixed pieces merged by material, while nothing fades, swings or comes apart. */
+  private merged: { meshes: THREE.Mesh[]; mats: THREE.MeshBasicMaterial[]; pieces: Piece[] } | null = null;
+  private wantFar = false;
+  private showingMerged = false;
+  /** Merging was tried and saves nothing (each material has a single piece). */
+  private mergeless = false;
   /** The exploded view while the "apart" gesture plays: every part on its own, floating out from the middle. */
   private apart: { group: THREE.Group; parts: Array<{ obj: THREE.Object3D; home: THREE.Vector3; dir: THREE.Vector3; spin: THREE.Vector3 }>; lines: LineSegments2[] } | null = null;
 
@@ -264,7 +279,7 @@ export class StructureView {
     (jv ? jv.group : this.root).add(mesh);
     const box = geo.boundingBox!.clone();
     if (at) box.translate(new THREE.Vector3(...at));
-    const piece: Piece = { mesh, mat, box, alpha: 1, target: 1 };
+    const piece: Piece = { mesh, mat, box, alpha: 1, target: 1, ...(jv ? {} : { group: g }) };
     if (jv) {
       jv.mats.push(mat);
       jv.colors?.push(mat.color.clone());
@@ -273,9 +288,11 @@ export class StructureView {
     if (door) {
       mesh.userData.piece = door.name;
       this.hingeDoor(piece, geo, door.key);
+      delete piece.group;
     }
     this.pieces.push(piece);
     if (n !== undefined) {
+      piece.window = `open_window_${n}`;
       mesh.userData.piece = `window_${n}`;
       this.uncut.set(`open_window_${n}`, { g, geo, n, mat, hole: !!g.decal?.hole });
     }
@@ -315,6 +332,8 @@ export class StructureView {
       return q;
     };
     const name = `window_${n}`;
+    // the merged far view drew this window shut: make it again without it
+    this.dropMerged();
     const add = (mesh: THREE.Mesh, mat: THREE.MeshBasicMaterial, parent: THREE.Object3D, offset: THREE.Vector3) => {
       mesh.userData.entityId = this.id;
       mesh.userData.piece = name;
@@ -439,6 +458,7 @@ export class StructureView {
       this.lineMat.transparent = true;
     }
     this.fadeAll = base;
+    this.showMerged(this.wantFar && !anyFaded && !this.apart && !this.pieces.some((p) => p.door && p.door.k > 0), base);
     if (this.beam) {
       const glow = LIGHT.glow.value;
       const on = this.beamJoint ? 1 - ease(Math.max(0, this.beamJoint.k)) : 1;
@@ -499,11 +519,128 @@ export class StructureView {
     }
   }
 
+  /** How far the camera is from the structure's nearest side (the scene calls this each frame). */
+  setDistance(d: number): void {
+    if (this.bounds.isEmpty()) return;
+    const side = d - Math.max(this.bounds.max.x - this.bounds.min.x, this.bounds.max.z - this.bounds.min.z) * (this.root.scale.x || 1) * 0.5;
+    this.wantFar = this.wantFar ? side > NEAR_M : side > FAR_M;
+  }
+
+  /** Whether the merged far view is the one drawn now. */
+  get isMerged(): boolean {
+    return this.showingMerged;
+  }
+
+  private showMerged(on: boolean, alpha: number): void {
+    if (on && !this.merged && !this.mergeless) this.buildMerged();
+    if (!this.merged) on = false;
+    if (on !== this.showingMerged) {
+      this.showingMerged = on;
+      for (const p of this.merged?.pieces ?? []) p.mesh.visible = !on;
+      for (const m of this.merged?.meshes ?? []) m.visible = on;
+    }
+    if (on && this.merged)
+      for (const m of this.merged.mats) {
+        const transparent = alpha < 1 || !!m.alphaTest;
+        if (m.transparent !== transparent) {
+          m.transparent = transparent;
+          m.needsUpdate = true;
+        }
+        m.opacity = alpha;
+        (m.userData.crayonUpdate as (() => void) | undefined)?.();
+      }
+  }
+
+  /** The fixed pieces (no joint, no door, no window already opened) merged into one mesh per material: tiles of
+   *  a kind together with their colours moved into the vertex colours, decals by picture. */
+  private buildMerged(): void {
+    const byKey = new Map<string, Piece[]>();
+    for (const p of this.pieces) {
+      const g = p.group;
+      if (!g || p.mesh.parent !== this.root || (p.window && !this.uncut.has(p.window))) continue;
+      const key = g.decal ? `d|${g.decal.text ?? ''}|${g.decal.text !== undefined ? g.color : ''}|${g.decal.sprite.file ?? ''}|${!!g.glow}` : `t|${g.mat}|${!!g.glow}`;
+      const list = byKey.get(key);
+      if (list) list.push(p);
+      else byKey.set(key, [p]);
+    }
+    // nothing to gain where every material has one piece anyway
+    if (byKey.size >= [...byKey.values()].reduce((n, l) => n + l.length, 0)) {
+      this.mergeless = true;
+      return;
+    }
+    const meshes: THREE.Mesh[] = [];
+    const mats: THREE.MeshBasicMaterial[] = [];
+    const pieces: Piece[] = [];
+    const tint = new THREE.Color();
+    for (const list of byKey.values()) {
+      const g0 = list[0].group!;
+      let nv = 0, ni = 0;
+      for (const p of list) {
+        nv += p.mesh.geometry.attributes.position.count;
+        ni += p.mesh.geometry.index?.count ?? 0;
+      }
+      const pos = new Float32Array(nv * 3), nrm = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), col = new Float32Array(nv * 3);
+      const idx = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+      let ov = 0, oi = 0;
+      for (const p of list) {
+        const geo = p.mesh.geometry;
+        const n = geo.attributes.position.count;
+        pos.set(geo.attributes.position.array as Float32Array, ov * 3);
+        nrm.set(geo.attributes.normal.array as Float32Array, ov * 3);
+        uv.set(geo.attributes.uv.array as Float32Array, ov * 2);
+        // a tile's colour lives in its material; merged, it rides in the vertex colours (linear, like the material's)
+        tint.set(g0.decal ? '#ffffff' : p.group!.color);
+        const c = geo.attributes.color.array as Float32Array;
+        for (let i = 0; i < n * 3; i += 3) {
+          col[ov * 3 + i] = c[i] * tint.r;
+          col[ov * 3 + i + 1] = c[i + 1] * tint.g;
+          col[ov * 3 + i + 2] = c[i + 2] * tint.b;
+        }
+        const index = geo.index;
+        if (index) for (let i = 0; i < index.count; i++) idx[oi++] = index.getX(i) + ov;
+        ov += n;
+        pieces.push(p);
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      geo.setIndex(new THREE.BufferAttribute(idx, 1));
+      geo.computeBoundingSphere();
+      const mat = this.material(g0.decal ? g0 : { ...g0, color: '#ffffff' });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.userData.entityId = this.id;
+      mesh.visible = false;
+      mesh.matrixAutoUpdate = false;
+      this.root.add(mesh);
+      meshes.push(mesh);
+      mats.push(mat);
+    }
+    this.merged = { meshes, mats, pieces };
+    this.showingMerged = false;
+  }
+
+  private dropMerged(): void {
+    this.mergeless = false;
+    const m = this.merged;
+    if (!m) return;
+    for (const mesh of m.meshes) {
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+    }
+    for (const mat of m.mats) mat.dispose();
+    if (this.showingMerged) for (const p of m.pieces) p.mesh.visible = true;
+    this.merged = null;
+    this.showingMerged = false;
+  }
+
   /** Build every part on its own, floating out from the middle by a little more than its size. */
   private explode(s: Structure): void {
     const group = new THREE.Group();
     const parts: NonNullable<StructureView['apart']>['parts'] = [];
     const lines: LineSegments2[] = [];
+    this.dropMerged();
     for (const child of this.root.children) child.visible = false;
     this.root.add(group);
     const centre = this.bounds.getCenter(new THREE.Vector3());
@@ -578,6 +715,7 @@ export class StructureView {
 
   private clear(): void {
     this.unexplode();
+    this.dropMerged();
     for (const p of this.pieces) {
       p.mesh.removeFromParent();
       p.mesh.geometry.dispose();
