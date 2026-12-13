@@ -227,6 +227,25 @@ export function makeShadowTexture(): THREE.Texture {
   return tex;
 }
 
+let celShadow: THREE.Texture | null = null;
+/** The cel look's ground shadow: a flat, hard-edged pool of shade (no soft fade), as in a cartoon. */
+export function celShadowTexture(): THREE.Texture {
+  if (celShadow) return celShadow;
+  const s = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = s;
+  canvas.height = s;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = 'rgba(28,36,64,0.3)';
+  ctx.beginPath();
+  ctx.arc(s / 2, s / 2, s * 0.36, 0, Math.PI * 2);
+  ctx.fill();
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  celShadow = tex;
+  return tex;
+}
+
 /** Ground texture: flat meadow green with faint paper speckle. */
 export function makeGroundTexture(): THREE.Texture {
   const s = 256;
