@@ -1,6 +1,6 @@
 import { figureOfEntity } from './transform';
 import { restFacing } from '../figure/pose';
-import type { Vec3 } from '../types';
+import type { Entity, Vec3 } from '../types';
 import { PLAYER_RADIUS } from '../types';
 import { blocksPlayer, footprintRadius } from './sizing';
 import type { WorldModel } from './world';
@@ -21,11 +21,12 @@ export const PLAYER_BODY_H = 1.5;
 /**
  * Circle-vs-circle in the ground plane. Big solid things push the player out along the contact normal, which
  * gives sliding for free; everything else is only reported so the rules layer can react. Structures are skipped
- * here and handled wall by wall in `resolvePlayerVsStructures`.
+ * here and handled wall by wall in `resolvePlayerVsStructures`. A car passes its own radius (one circle of its
+ * footprint) and the things near it.
  */
-export function resolvePlayerCollisions(world: WorldModel, pos: Vec3): Bump[] {
+export function resolvePlayerCollisions(world: WorldModel, pos: Vec3, radius = PLAYER_RADIUS, among: Iterable<Entity> = world.entities.values()): Bump[] {
   const bumps: Bump[] = [];
-  for (const e of world.entities.values()) {
+  for (const e of among) {
     if (e.hidden || e.parent || e.structure) continue;
     // things on the meadow only bump a player on the meadow; a player up on a roof walks over them
     if (Math.abs(e.pos[1] - pos[1]) > 0.5) continue;
@@ -33,7 +34,7 @@ export function resolvePlayerCollisions(world: WorldModel, pos: Vec3): Bump[] {
     const fig = figureOfEntity(e);
     if (fig) {
       const hx = fig.halfW * e.scale, hz = fig.halfD * e.scale;
-      if (Math.hypot(pos[0] - e.pos[0], pos[2] - e.pos[2]) > Math.hypot(hx, hz) + PLAYER_RADIUS) continue;
+      if (Math.hypot(pos[0] - e.pos[0], pos[2] - e.pos[2]) > Math.hypot(hx, hz) + radius) continue;
       const a = (restFacing(e, fig) * Math.PI) / 180;
       const c = Math.cos(a), s = Math.sin(a);
       const wx = pos[0] - e.pos[0], wz = pos[2] - e.pos[2];
@@ -45,14 +46,14 @@ export function resolvePlayerCollisions(world: WorldModel, pos: Vec3): Bump[] {
       if (d < 1e-6) {
         // inside: out along the nearer side
         const ox = hx - Math.abs(lx), oz = hz - Math.abs(lz);
-        if (ox < oz) [nx, nz, depth] = [Math.sign(lx) || 1, 0, ox + PLAYER_RADIUS];
-        else [nx, nz, depth] = [0, Math.sign(lz) || 1, oz + PLAYER_RADIUS];
+        if (ox < oz) [nx, nz, depth] = [Math.sign(lx) || 1, 0, ox + radius];
+        else [nx, nz, depth] = [0, Math.sign(lz) || 1, oz + radius];
         d = 0;
       } else {
-        if (d >= PLAYER_RADIUS) continue;
+        if (d >= radius) continue;
         nx /= d;
         nz /= d;
-        depth = PLAYER_RADIUS - d;
+        depth = radius - d;
       }
       // back to world axes
       const wnx = nx * c + nz * s, wnz = -nx * s + nz * c;
@@ -64,7 +65,7 @@ export function resolvePlayerCollisions(world: WorldModel, pos: Vec3): Bump[] {
       }
       continue;
     }
-    const r = footprintRadius(e) + PLAYER_RADIUS;
+    const r = footprintRadius(e) + radius;
     const dx = pos[0] - e.pos[0];
     const dz = pos[2] - e.pos[2];
     const d = Math.hypot(dx, dz);
@@ -82,14 +83,14 @@ export function resolvePlayerCollisions(world: WorldModel, pos: Vec3): Bump[] {
 }
 
 /** Walls push the player out; patios, stairs and roofs within a step become the ground under them. */
-export function resolvePlayerVsStructures(world: WorldModel, pos: Vec3, ground = 0): BodyContact {
+export function resolvePlayerVsStructures(world: WorldModel, pos: Vec3, ground = 0, radius = PLAYER_RADIUS, bodyH = PLAYER_BODY_H, among: Iterable<Entity> = world.entities.values()): BodyContact {
   let support = ground;
   let blocked = false;
-  for (const e of world.entities.values()) {
+  for (const e of among) {
     if (!e.structure || e.hidden) continue;
-    const reach = structureRadius(e.structure, e.scale) + PLAYER_RADIUS + 1;
+    const reach = structureRadius(e.structure, e.scale) + radius + 1;
     if (Math.hypot(pos[0] - e.pos[0], pos[2] - e.pos[2]) > reach) continue;
-    const c = resolveBodyVsStructure(e.structure, e, e.pos, pos, PLAYER_RADIUS, PLAYER_BODY_H, support);
+    const c = resolveBodyVsStructure(e.structure, e, e.pos, pos, radius, bodyH, support);
     support = c.support;
     blocked = blocked || c.blocked;
   }
