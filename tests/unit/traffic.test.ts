@@ -6,6 +6,7 @@ import { Traffic, seatSpots, type TrafficCar } from '../../src/client/traffic';
 import { DriveController } from '../../src/client/drive';
 import type { PathSpec } from '../../src/shared/terrain/field';
 import type { World } from '../../src/shared/types';
+import { setFiguresDrawn } from '../../src/shared/engine/transform';
 
 // a small town: two avenues crossing and four side streets round them
 const GRID: PathSpec[] = [
@@ -256,5 +257,142 @@ describe('traffic', () => {
     drive.exit();
     expect(drive.enter(c.id)).toBe(true);
     expect(drive.car!.riders.map((r) => r.id).sort()).toEqual(passengers.filter((id) => engine.world.get(id)?.parent === c.id).sort());
+  });
+  it('puts a car back in traffic, its people in their seats, when an undo takes back the command that took it', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    engine.idle.enabled = false;
+    const tr = new Traffic(engine, GRID, { count: 4, seed: 6 });
+    tr.spawnAll([0, 0, 0]);
+    const run = (s: number) => {
+      for (let t = 0; t < s; t += 0.05) {
+        tr.update(0.05, [0, 0, 0]);
+        engine.update(0.05);
+      }
+    };
+    run(1);
+    const c = tr.cars.find((k) => k.riders.length >= 2) ?? tr.cars[0];
+    const kids = engine.world.children(c.id).map((k) => k.id).sort();
+    const snap = engine.snapshot();
+    // a command takes it off the road, into the middle of a block: it is parked there, out of traffic
+    const dest: [number, number, number] = [15, engine.world.ground(15, 15), 15];
+    engine.run([{ op: 'move', id: c.id, to: { rel: 'abs', pos: dest }, speed: 'walk', dest } as never], 'cmd_move');
+    run(25);
+    expect(tr.get(c.id)).toBeUndefined();
+    expect(tr.parked.has(c.id)).toBe(true);
+    // undo: it drives on from where it was, with the same people in it
+    engine.cancelAll();
+    engine.world.load(snap);
+    run(0.1);
+    const back = tr.get(c.id)!;
+    expect(back).toBeTruthy();
+    expect(engine.world.get(c.id)).toBe(back.e);
+    expect(tr.parked.has(c.id)).toBe(false);
+    expect(engine.world.children(c.id).map((k) => k.id).sort()).toEqual(kids);
+    expect(back.riders.map((r) => r.id).sort()).toEqual(kids);
+    // (it may wait at the junction ahead first)
+    let odo = 0;
+    for (let t = 0; t < 10; t += 0.05) {
+      const [x, z] = [back.x, back.z];
+      run(0.05);
+      odo += Math.hypot(back.x - x, back.z - z);
+    }
+    expect(odo).toBeGreaterThan(3);
+    // a car a command removed comes back too
+    const d = tr.cars.find((k) => k !== back)!;
+    const snap2 = engine.snapshot();
+    engine.removeEntity(d.id);
+    run(1);
+    expect(tr.get(d.id)).toBeUndefined();
+    engine.world.load(snap2);
+    run(2.5);
+    expect(tr.get(d.id)?.e).toBe(engine.world.get(d.id));
+  });
+
+  it('gives a car you took back to traffic when an undo goes back to before you got in', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    const tr = new Traffic(engine, GRID, { count: 4, seed: 9 });
+    tr.spawnAll([0, 0, 0]);
+    const drive = new DriveController(engine, tr, { avatarWord: 'you' });
+    const c = tr.cars.find((k) => k.riders.length >= 2) ?? tr.cars[0];
+    const kids = engine.world.children(c.id).map((k) => k.id).sort();
+    const snap = engine.snapshot();
+    expect(drive.enter(c.id)).toBe(true);
+    expect(tr.driving).toBe(c.id);
+    drive.update(0.05, { throttle: 1, steer: 0, handbrake: false });
+    engine.world.load(snap);
+    drive.update(0.05, { throttle: 1, steer: 0, handbrake: false });
+    tr.update(0.05, [0, 0, 0]);
+    expect(drive.active).toBe(false);
+    expect(tr.driving).toBe(null);
+    const back = tr.get(c.id)!;
+    expect(back?.e).toBe(engine.world.get(c.id));
+    expect(tr.parked.has(c.id)).toBe(false);
+    // its driver at the wheel again, and nobody standing in for you
+    expect(engine.world.children(c.id).map((k) => k.id).sort()).toEqual(kids);
+    expect(back.riders.length).toBe(kids.length);
+  });
+
+  it('parks a car you drove, then a command removed, when an undo brings it back: without you in it', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    const tr = new Traffic(engine, GRID, { count: 4, seed: 9 });
+    tr.spawnAll([0, 0, 0]);
+    const drive = new DriveController(engine, tr, { avatarWord: 'you' });
+    const c = tr.cars.find((k) => k.riders.length >= 2) ?? tr.cars[0];
+    expect(drive.enter(c.id)).toBe(true);
+    const snap = engine.snapshot();
+    engine.removeEntity(c.id);
+    drive.update(0.05, { throttle: 1, steer: 0, handbrake: false });
+    expect(drive.active).toBe(false);
+    tr.update(0.05, [0, 0, 0]);
+    engine.world.load(snap);
+    tr.update(0.05, [0, 0, 0]);
+    const e = engine.world.get(c.id)!;
+    expect(e.state.parked).toBe(true);
+    expect(e.state.driven).toBeUndefined();
+    expect(tr.parked.has(c.id)).toBe(true);
+    expect(engine.world.children(c.id).some((k) => k.state.you === true)).toBe(false);
+    // its passengers keep their seats for next time
+    const passengers = engine.world.children(c.id).map((k) => k.id).sort();
+    expect(passengers.length).toBeGreaterThan(0);
+    expect(drive.enter(c.id)).toBe(true);
+    expect(drive.car!.riders.map((r) => r.id).sort()).toEqual(passengers);
+  });
+
+  it('keeps a car in traffic that a command nudges along in a junction, or along its lane in any look', () => {
+    for (const solid of [true, false]) {
+      setFiguresDrawn(true, solid);
+      try {
+        const engine = new Engine(emptyWorld(), 1);
+        engine.idle.enabled = false;
+        const tr = new Traffic(engine, GRID, { count: 8, seed: 5 });
+        tr.spawnAll([0, 0, 0]);
+        const step = () => {
+          tr.update(0.05, [0, 0, 0]);
+          engine.update(0.05);
+        };
+        const nudged = new Set<TrafficCar>();
+        let inTurn = 0;
+        for (let t = 0; t < 60 && nudged.size < 6; t += 0.05) {
+          step();
+          for (const c of tr.cars) {
+            if (nudged.has(c) || engine.scheduler.isClaimed(c.id, 'xz') || c.s < 1 || c.route[0].len - c.s < (('node' in c.route[0]) ? 3 : 12)) continue;
+            if ('node' in c.route[0]) inTurn++;
+            else if (nudged.size - inTurn >= 3) continue;
+            const hx = Math.sin(c.heading), hz = Math.cos(c.heading);
+            const dest: [number, number, number] = [c.x + hx * 2, 0, c.z + hz * 2];
+            engine.run([{ op: 'move', id: c.id, to: { rel: 'abs', pos: dest }, speed: 'slow', dest } as never], `cmd_${c.id}`);
+            nudged.add(c);
+          }
+        }
+        expect(inTurn).toBeGreaterThan(0);
+        for (let t = 0; t < 8; t += 0.05) step();
+        for (const c of nudged) {
+          expect(tr.parked.has(c.id)).toBe(false);
+          expect(tr.get(c.id)).toBe(c);
+        }
+      } finally {
+        setFiguresDrawn(true, true);
+      }
+    }
   });
 });

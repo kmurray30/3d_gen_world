@@ -14,7 +14,7 @@ import type { FigPart, Figure } from '../shared/figure/types';
 import { buildRoadGraph, distToPolyline, pathAt, type Lane, type P2, type RoadGraph, type RoadPath, type Turn } from '../shared/city/roads';
 import { figureFor } from '../shared/figure/items';
 import { restFacing } from '../shared/figure/pose';
-import { figureOfEntity } from '../shared/engine/transform';
+import { figureOfEntity, isSolidFigure } from '../shared/engine/transform';
 import { makeEntity } from '../shared/engine/make-entity';
 import { defaultSprite, renderHeight } from '../shared/engine/sizing';
 import { structureRadius } from '../shared/structure/collide';
@@ -167,8 +167,10 @@ export class Traffic {
   count: number;
   /** What the cars keep clear of besides each other: you, or the car you drive. Set every frame. */
   player: Body | null = null;
-  /** Cars the player drove and left: obstacles like anything parked. */
+  /** Cars out of traffic (the player drove and left them, or a command took them): obstacles like anything parked. */
   readonly parked = new Set<string>();
+  /** The car the player drives now (set by the drive controller), or null. */
+  driving: string | null = null;
   /** The riders of cars out of traffic (parked, or being driven), so they keep turning with the car next time. */
   readonly seated = new Map<string, Rider[]>();
   viewDistance: (e: Entity) => number;
@@ -202,6 +204,7 @@ export class Traffic {
   private clock = 0;
   private recycleIn = 0;
   private serial = 0;
+  private uids = 0;
   private focus: Vec3 = [0, 0, 0];
   private readonly sweep = new Float64Array(SWEEP * 4);
   private readonly pr = { x: 0, z: 0, dx: 0, dz: 1 };
@@ -380,46 +383,115 @@ export class Traffic {
   }
 
   /**
-   * A command moved the car and let it go: back on its route if it is still on it (nudged along or a little aside),
-   * else false (it was put somewhere else).
+   * A command moved the car and let it go: back on its route if it is still on it (nudged along or a little aside,
+   * in a junction or swung out round something parked), else on whatever lane it ends on going its way (backed up,
+   * or pushed onto another street). False when there is none (it was put somewhere else, or up in the air).
    */
   private rejoin(c: TrafficCar): boolean {
     const e = c.e;
-    if (Math.hypot(e.pos[0] - c.x, e.pos[2] - c.z) < 0.3) return true;
+    const dx = e.pos[0] - c.x,
+      dz = e.pos[2] - c.z;
+    if (Math.hypot(dx, dz) < 0.3) return true;
     if (e.pos[1] - this.engine.world.ground(e.pos[0], e.pos[2]) > 1) return false;
-    // the way it points now (the command may have turned it round)
-    const a = ((e.yaw ?? 0) - (c.fig.view === 'side' ? 90 : 0)) * (Math.PI / 180);
-    const hx = Math.sin(a),
-      hz = Math.cos(a);
-    // on a lane going that way (its own, further along or back, or another street's): it drives on from there
-    let best: { lane: Lane; s: number } | null = null;
-    let bd = 1.5;
-    const P = { x: 0, z: 0, dx: 0, dz: 1 };
-    for (const lane of this.graph.lanes) {
-      if (!this.fits(c, lane)) continue;
-      const pr = project(lane, e.pos[0], e.pos[2]);
-      if (pr.d >= bd) continue;
-      pathAt(lane, pr.s, P);
-      if (P.dx * hx + P.dz * hz < 0.7) continue;
-      bd = pr.d;
-      best = { lane, s: pr.s };
+    // on its own route still: it drives on from there, as swung out as it was, through the junction it was in
+    const hx = Math.sin(c.heading),
+      hz = Math.cos(c.heading);
+    const along = dx * hx + dz * hz;
+    const aside = Math.abs(-dx * hz + dz * hx);
+    if (aside <= 1.5 && along >= -2 && along <= 15) {
+      c.s = Math.max(0, c.s + along);
+      c.v = 0;
+      while (c.route.length > 1 && c.s >= c.route[0].len) {
+        c.s -= c.route[0].len;
+        c.route.shift();
+        this.extend(c);
+      }
+      return true;
     }
-    if (!best) return false;
-    this.putOn(c, best.lane, best.s);
+    // the way it points: as it was going, or the way the command turned it (a solid model faces where it went; a
+    // paper cutout or a picture turns to the viewer, so only its old heading counts)
+    const ways = [c.heading];
+    const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
+    if (fig) ways.push((restFacing(e, fig) * Math.PI) / 180);
+    const spot = this.spotAt(c, e.pos[0], e.pos[2], ways, 1.5);
+    if (!spot) return false;
+    this.putOn(c, spot.path, spot.s, spot.off);
     c.v = 0;
     return true;
   }
 
   /**
+   * The nearest lane or turn a car fits, going one of the `ways` (headings), whose middle is within `tol` of (x, z):
+   * how far along it, and how far right of its middle. Null when there is none.
+   */
+  private spotAt(c: TrafficCar, x: number, z: number, ways: number[], tol: number): { path: RoadPath; s: number; off: number } | null {
+    let best: { path: RoadPath; s: number; off: number } | null = null;
+    let bd = tol;
+    const P = { x: 0, z: 0, dx: 0, dz: 1 };
+    const L = this.laneBox;
+    const look = (path: RoadPath) => {
+      const pr = project(path, x, z);
+      if (pr.d >= bd) return;
+      pathAt(path, pr.s, P);
+      if (!ways.some((a) => P.dx * Math.sin(a) + P.dz * Math.cos(a) >= 0.7)) return;
+      bd = pr.d;
+      best = { path, s: pr.s, off: -(x - P.x) * P.dz + (z - P.z) * P.dx };
+    };
+    for (const lane of this.graph.lanes) {
+      const k = lane.id * 4;
+      if (x < L[k] - tol || x > L[k + 1] + tol || z < L[k + 2] - tol || z > L[k + 3] + tol) continue;
+      if (this.fits(c, lane)) look(lane);
+    }
+    // in a junction (the car went in with it, so it may go on through: it holds it as one already in it)
+    for (const t of this.graph.turns) if (this.fits(c, this.graph.lanes[t.to])) look(t);
+    return best;
+  }
+
+  /**
+   * A traffic car that is a plain one again: an undo brought back its copy from before it left traffic (before a
+   * command took it, or you got in). Back in traffic where it stands, with whoever sits in it, or false when it is
+   * not on a lane (then it stays parked where it is).
+   */
+  adopt(e: Entity): boolean {
+    const world = this.engine.world;
+    if (e.parent || e.state.traffic !== true || world.get(e.id) !== e || this.cars.some((c) => c.id === e.id)) return false;
+    const fig = figureFor(e.word);
+    if (!fig || e.pos[1] - world.ground(e.pos[0], e.pos[2]) > 1) return false;
+    const c = this.newCar(e, fig);
+    c.heading = (restFacing(e, fig) * Math.PI) / 180;
+    // (swung out round something parked when the copy was made: up to a lane's width off its middle)
+    const spot = this.spotAt(c, e.pos[0], e.pos[2], [c.heading], 3);
+    if (!spot) return false;
+    for (const k of world.children(e.id)) if (k.state.you === true) this.engine.removeEntity(k.id);
+    c.riders = ridersOf(e, fig, world.children(e.id));
+    delete e.state.parked;
+    delete e.state.driven;
+    this.parked.delete(e.id);
+    this.seated.delete(e.id);
+    this.cars.push(c);
+    this.putOn(c, spot.path, spot.s, spot.off);
+    c.v = 0;
+    this.refreshProfiles(e.pos[0], e.pos[2], 20);
+    return true;
+  }
+
+  /**
    * An undo replaced every entity with its copy from before: look again at everything (what stands by the lanes,
-   * who is on foot), and square the cars you left with how they were then.
+   * who is on foot), and square the cars out of traffic with how they were then.
    */
   private reloaded(): void {
     const world = this.engine.world;
     for (const id of [...this.parked]) {
       const e = world.get(id);
+      if (e && e.state.parked !== true && e.state.driven !== true && e.state.traffic === true && !e.parent) {
+        // a traffic car from before it left traffic: it drives on from where it was then, or (off the road) is parked there
+        if (this.adopt(e)) continue;
+        e.state.parked = true;
+        this.seated.set(id, ridersOf(e, figureFor(e.word), world.children(id)));
+        continue;
+      }
       if (!e || (e.state.parked !== true && e.state.driven !== true)) {
-        // from before you left it (back in traffic, or at its kerb): no longer one of yours
+        // gone, or a town vehicle from before you took it (at its kerb again): no longer one of these
         this.parked.delete(id);
         this.seated.delete(id);
         continue;
@@ -428,6 +500,17 @@ export class Traffic {
       e.state.parked = true;
       delete e.state.driven;
       for (const k of world.children(id)) if (k.state.you === true) this.engine.removeEntity(k.id);
+    }
+    // driven when the copy was made, and taken away since (a command removed it): parked where you were, its riders in
+    // their seats for next time, without the stand-in of you
+    for (const e of world.entities.values()) {
+      if (e.parent || e.state.driven !== true || e.state.parked === true || e.id === this.driving) continue;
+      for (const k of world.children(e.id)) if (k.state.you === true) this.engine.removeEntity(k.id);
+      e.state.parked = true;
+      delete e.state.driven;
+      this.parked.add(e.id);
+      const riders = ridersOf(e, figureFor(e.word), world.children(e.id));
+      if (riders.length) this.seated.set(e.id, riders);
     }
     this.refreshProfiles();
     this.dirty = [];
@@ -441,16 +524,18 @@ export class Traffic {
   }
 
   /**
-   * Traffic things no car owns any more: an undo brings back cars as they were (some long gone from traffic), and
-   * the people from a car a command removed are left standing in the road. Cars go; people walk off.
+   * Traffic things no car owns any more: an undo brings back cars as they were (one a command removed since drives
+   * on), and the people from a car a command removed are left standing in the road. Cars off the road go; people
+   * walk off.
    */
   private sweepStrays(): void {
     const world = this.engine.world;
     const mine = new Set(this.cars.map((c) => c.id));
     const stray: Entity[] = [];
-    for (const e of world.entities.values()) {
+    for (const e of [...world.entities.values()]) {
       if (e.state.traffic !== true || e.parent || mine.has(e.id)) continue;
-      if (this.parked.has(e.id)) {
+      if (this.parked.has(e.id) || e.state.parked === true) {
+        this.parked.add(e.id);
         e.state.parked = true;
         continue;
       }
@@ -463,7 +548,7 @@ export class Traffic {
         e.state.wander = true;
         e.state.stay = true;
         e.pos = [e.pos[0], world.ground(e.pos[0], e.pos[2]), e.pos[2]];
-      } else stray.push(e);
+      } else if (!this.adopt(e)) stray.push(e);
     }
     for (const e of stray) {
       for (const k of world.children(e.id)) if (k.state.traffic === true || k.state.you === true) this.engine.removeEntity(k.id);
@@ -1036,12 +1121,13 @@ export class Traffic {
     return null;
   }
 
-  private putOn(c: TrafficCar, lane: Lane, s: number): void {
+  /** On a lane (or a turn) with its middle `s` along it, `offset` right of the lane's middle (it eases back in). */
+  private putOn(c: TrafficCar, lane: RoadPath, s: number, offset = 0): void {
     this.unhold(c);
     c.route = [lane];
     c.s = Math.max(0, s - c.wb / 2);
     c.v = lane.speed * c.factor * 0.6;
-    c.offset = 0;
+    c.offset = offset;
     c.waited = 0;
     c.stuck = 0;
     this.extend(c);
@@ -1067,9 +1153,22 @@ export class Traffic {
     const id = eng.uniqueId(`traffic_${this.serial++}`);
     const e = makeEntity({ id, word, kind: 'object', heightM: fig.heightM, pos: [0, 0, 0] }, (w, k) => this.sprite(w, k) ?? defaultSprite(k), eng.time);
     e.state = { traffic: true, stay: true };
-    const c: TrafficCar = {
-      id,
-      uid: this.serial,
+    const c = this.newCar(e, fig);
+    const vd = this.viewDistance(e);
+    const spot = start ? (this.findSpot(c, 8, vd + 100) ?? this.findSpot(c, 0, Infinity)) : this.findSpot(c, vd + 10, vd + 110);
+    if (!spot || !eng.world.add(e)) return null;
+    this.cars.push(c);
+    this.putOn(c, spot.lane, spot.s);
+    this.seatRiders(c);
+    this.place(c, 0);
+    return c;
+  }
+
+  /** A car for an entity (made new, or brought back by an undo), not on any lane yet. */
+  private newCar(e: Entity, fig: Figure): TrafficCar {
+    return {
+      id: e.id,
+      uid: ++this.uids,
       e,
       fig,
       hw: fig.halfW * e.scale,
@@ -1080,8 +1179,8 @@ export class Traffic {
       v: 0,
       factor: 0.85 + this.rng() * 0.35,
       offset: 0,
-      x: 0,
-      z: 0,
+      x: e.pos[0],
+      z: e.pos[2],
       heading: 0,
       holds: [],
       wants: null,
@@ -1103,14 +1202,6 @@ export class Traffic {
       spinning: false,
       owed: 0,
     };
-    const vd = this.viewDistance(e);
-    const spot = start ? (this.findSpot(c, 8, vd + 100) ?? this.findSpot(c, 0, Infinity)) : this.findSpot(c, vd + 10, vd + 110);
-    if (!spot || !eng.world.add(e)) return null;
-    this.cars.push(c);
-    this.putOn(c, spot.lane, spot.s);
-    this.seatRiders(c);
-    this.place(c, 0);
-    return c;
   }
 
   /** One to four people in its seats, the driver first. */
@@ -1285,6 +1376,25 @@ export function standUp(e: Entity): void {
   const f = figureFor(e.word);
   if (f) e.heightM = f.heightM;
   e.scale = 1;
+}
+
+/**
+ * Who sits in a traffic car, read back from its children (a copy an undo brought back): each in its seat, and where
+ * in it (placeRiders turned a back-row rider's offset the way the car faces: turned back here).
+ */
+export function ridersOf(e: Entity, fig: Figure | null, kids: Entity[]): Rider[] {
+  const a = fig ? (restFacing(e, fig) * Math.PI) / 180 : 0;
+  const k = e.scale || 1;
+  const ca = Math.cos(a),
+    sa = Math.sin(a);
+  const out: Rider[] = [];
+  for (const r of kids) {
+    if (r.state.traffic !== true || !r.anchor?.startsWith('@')) continue;
+    const [px, py, pz] = r.pos;
+    const delta: Vec3 = Math.hypot(px, py, pz) < 1e-6 ? [0, 0, 0] : [(px * ca - pz * sa) / k, py / k, (px * sa + pz * ca) / k];
+    out.push({ id: r.id, socket: r.anchor.slice(1), delta });
+  }
+  return out;
 }
 
 /**

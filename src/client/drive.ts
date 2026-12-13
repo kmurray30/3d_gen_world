@@ -18,7 +18,7 @@ import { resolvePlayerCollisions, resolvePlayerVsStructures, type Bump } from '.
 import { structureRadius } from '../shared/structure/collide';
 import { makeEntity } from '../shared/engine/make-entity';
 import { defaultSprite } from '../shared/engine/sizing';
-import { placeRiders, seatSpots, standUp, type Body, type Rider, type Traffic } from './traffic';
+import { placeRiders, ridersOf, seatSpots, standUp, type Body, type Rider, type Traffic } from './traffic';
 
 const TOP_SPEED = 25;
 const REVERSE = 8;
@@ -231,6 +231,7 @@ export class DriveController {
       else w.remove(you.id);
     }
     this.car = car;
+    if (this.traffic) this.traffic.driving = id;
     this.cam.reset();
     this.near = null;
     this.opts.onChange?.(true);
@@ -242,6 +243,7 @@ export class DriveController {
     const c = this.car;
     if (!c) return;
     this.car = null;
+    if (this.traffic) this.traffic.driving = null;
     const w = this.engine.world;
     if (c.you) this.engine.removeEntity(c.you);
     const p = w.player;
@@ -383,12 +385,17 @@ export class DriveController {
       this.car = null;
       if (c.you) this.engine.removeEntity(c.you);
       // still here (hung on something by a command), or a copy from while you drove it or after you left it: parked,
-      // its riders keeping their seats for next time. A copy from before you took it is just as it was then (a
-      // traffic car goes back to traffic's care)
+      // its riders keeping their seats for next time. A copy from before you took it is just as it was then: a
+      // traffic car drives on with its people, a town vehicle stands at its kerb
       const copy = w.get(c.e.id);
+      if (this.traffic) this.traffic.driving = null;
       if (copy && (copy.state.driven === true || copy.state.parked === true)) {
         if (c.riders.length) this.traffic?.seated.set(copy.id, c.riders);
         this.traffic?.park(copy.id);
+      } else if (copy && copy.state.traffic === true && !copy.parent && this.traffic && !this.traffic.adopt(copy)) {
+        // a traffic car from before you took it, off the road: parked there, whoever sat in it still in it
+        this.traffic.seated.set(copy.id, ridersOf(copy, drivable(copy), w.children(copy.id)));
+        this.traffic.park(copy.id);
       }
       this.opts.onChange?.(false);
       return;
