@@ -6,15 +6,17 @@
 import type { Expr } from '../../../shared/figure/anim';
 import type { FaceSpec } from '../../../shared/figure/types';
 import { hexNum } from '../../../shared/figure/colors';
+import { FACE } from '../../../shared/figure/face-layout';
 
 const INK = '#2b2118';
 
 /** Draw a face filling the box (x, y, w, h): the box is the head seen from the front. */
 export function drawFace(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, f: FaceSpec, expr: Expr): void {
   const cx = x + w / 2;
-  const eyeY = y + h * 0.56;
-  const eyeDX = w * 0.19;
-  const er = w * 0.062;
+  // the layout is shared with the accessories that sit on the features (glasses, a moustache, a clown nose)
+  const eyeY = y + h * FACE.eyeY;
+  const eyeDX = w * FACE.eyeX;
+  const er = w * FACE.eyeR;
   const lw = Math.max(1.5, w * 0.032);
   ctx.save();
   ctx.lineCap = 'round';
@@ -93,7 +95,7 @@ export function drawFace(ctx: CanvasRenderingContext2D, x: number, y: number, w:
       }, lw * 1.25, color);
     }
   };
-  const mouthY = y + h * 0.78;
+  const mouthY = y + h * FACE.mouthY;
   const smile = (wd: number, curve: number) => stroke(() => {
     ctx.moveTo(cx - wd * w, mouthY);
     ctx.quadraticCurveTo(cx, mouthY + curve * h, cx + wd * w, mouthY);
@@ -198,7 +200,7 @@ export function drawFace(ctx: CanvasRenderingContext2D, x: number, y: number, w:
   }
   // a small nose: a soft curve
   ctx.globalAlpha = 0.55;
-  stroke(() => ctx.arc(cx, y + h * 0.66, w * 0.03, Math.PI * 0.15, Math.PI * 0.85), lw * 0.8, '#8a5a40');
+  stroke(() => ctx.arc(cx, y + h * FACE.noseY, w * 0.03, Math.PI * 0.15, Math.PI * 0.85), lw * 0.8, '#8a5a40');
   ctx.globalAlpha = 1;
   if (f.glasses) {
     for (const s of [-1, 1]) stroke(() => ctx.ellipse(cx + s * eyeDX, eyeY, er * 1.8, er * 1.7, 0, 0, Math.PI * 2), lw * 0.9, f.glasses);

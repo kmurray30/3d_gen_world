@@ -13,6 +13,7 @@ import { getFigure } from '../../../shared/figure/items';
 import { bindPose, sculpt, type Sculpt } from '../../../shared/figure/sculpt';
 import { chainShaderHook, tinted } from '../tint';
 import { drawFace } from './face';
+import { FACE_LIFT, FACE_WRAP } from '../../../shared/figure/face-layout';
 import { smoothGeometry } from './toon';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { labelFace } from './label';
@@ -299,8 +300,8 @@ function faceOverlay(fig: Figure, expr: Expr): THREE.Texture {
   canvas.height = H;
   // the face wraps 144 degrees round the big chibi head and runs from the brow to the chin, so the features read
   // at a glance (drawn flat-paper size they huddled in a small patch in the middle)
-  const fw = W * 0.4, fh = H * 0.74;
-  if (fig.face) drawFace(canvas.getContext('2d')!, W * 0.25 - fw / 2, H * 0.152, fw, fh, { ...fig.face, blush: fig.face.blush }, expr);
+  const fw = W * FACE_WRAP.uw, fh = H * FACE_WRAP.vh;
+  if (fig.face) drawFace(canvas.getContext('2d')!, W * FACE_WRAP.u - fw / 2, H * FACE_WRAP.v0, fw, fh, { ...fig.face, blush: fig.face.blush }, expr);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -554,7 +555,7 @@ export class CelFigure {
         const ball = new THREE.SphereGeometry(0.5, 40, 24);
         this.geos.push(ball);
         const mesh = new THREE.Mesh(ball, mat);
-        mesh.scale.set(p.size[0] * 1.035, p.size[1] * 1.035, p.size[2] * 1.035);
+        mesh.scale.set(p.size[0] * FACE_LIFT, p.size[1] * FACE_LIFT, p.size[2] * FACE_LIFT);
         mesh.renderOrder = 2;
         this.nearOnly.push(mesh);
         const holder = new THREE.Object3D();

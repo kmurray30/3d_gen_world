@@ -3,7 +3,8 @@
  *   who('pirate', { top: 'white', bottom: 'black', beard: 'black', acc: [hat('pirate'), face('eyepatch'), held('sword')] })
  * Every helper returns an Extra: a function that adds parts to a person (or animal) in its own joint frames.
  */
-import { measure } from './math';
+import { apply, euler, measure } from './math';
+import { FACE, FACE_ASPECT, FACE_LIFT, ellipsoidRadius, facePoint } from './face-layout';
 import type { Figure, Vec3 } from './types';
 import { Parts, person, quadruped, type HairStyle, type PersonDims, type PersonOpts, type QuadOpts } from './kit';
 import { col } from './colors';
@@ -170,44 +171,236 @@ export function hat(kind: HatKind, color?: string): Extra {
 
 export type FaceKind = 'beard' | 'mustache' | 'glasses' | 'sunglasses' | 'eyepatch' | 'mask' | 'clownnose' | 'goggles' | 'monocle' | 'longbeard' | 'snorkel';
 
+const TO_DEG = 180 / Math.PI;
+const vsub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const vadd = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const vmul = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
+const vunit = (a: Vec3): Vec3 => vmul(a, 1 / (Math.hypot(...a) || 1));
+/** Shape turn (degrees) that points a part's own +z along unit `n` (no roll). */
+const turnToward = (n: Vec3): Vec3 => [Math.atan2(-n[1], n[2]) * TO_DEG, Math.asin(Math.max(-1, Math.min(1, n[0]))) * TO_DEG, 0];
+/** Shape turn that lays a part's own +y along unit `d`. */
+const turnAlong = (d: Vec3): Vec3 => [Math.atan2(d[2], d[1]) * TO_DEG, 0, Math.asin(Math.max(-1, Math.min(1, -d[0]))) * TO_DEG];
+
+/** The face of a person built by the kit, in the head joint's frame: the ball the face is drawn on (centre and
+ *  radii) and where the features are on it. Read from the parts themselves, so a bigger or reshaped head still
+ *  gets its glasses on its eyes. */
+export interface FaceFrame {
+  /** Centre of the face ball. */
+  c: Vec3;
+  /** Radii of the face ball (the drawn face's surface). */
+  r: Vec3;
+  /** The spot at face-box fractions (see face-layout), relative to the head joint, and the outward normal. */
+  spot(fx: number, fy: number): { at: Vec3; n: Vec3 };
+  /** Push a point out of the face ball until it is `k` radii from the centre (points already further stay). */
+  shell(q: Vec3, k: number): Vec3;
+  /** Top of the ear on side s (+1 = +x), a little behind it, where glasses arms rest. */
+  ear(s: 1 | -1): Vec3;
+}
+
+export function faceFrame(p: Parts, d: PersonDims): FaceFrame {
+  const fp = p.list.find((q) => q.role === 'face' && q.parent === 'head');
+  const size: Vec3 = fp ? fp.size : [d.headW, d.headH, d.headD];
+  const c: Vec3 = fp?.off ? [...fp.off] : [0, d.headY, 0];
+  const r = vmul(size, FACE_LIFT / 2);
+  const ear = p.list.find((q) => q.name === 'earL');
+  return {
+    c,
+    r,
+    spot(fx, fy) {
+      const s = facePoint(size, fx, fy);
+      return { at: vadd(c, s.at), n: s.n };
+    },
+    shell(q, k) {
+      const v = vsub(q, c);
+      const e = ellipsoidRadius(v, r);
+      return e >= k ? q : vadd(c, vmul(v, k / Math.max(e, 1e-6)));
+    },
+    ear(s) {
+      const at: Vec3 = ear ? [ear.at[0], ear.at[1] + ear.size[1] * 0.4, ear.at[2] - ear.size[2] * 0.3] : [d.headW * 0.47, d.headY + d.headH * 0.05, -d.headD * 0.05];
+      return [at[0] * s, at[1], at[2]];
+    },
+  };
+}
+
+/** Rim points of a flat oval (radii rx, ry in its own x-y plane, half thickness t) centred at c with turn R. */
+function rimPoints(c: Vec3, R: number[], rx: number, ry: number, t: number): Vec3[] {
+  const out: Vec3[] = [];
+  for (const k of [1, 0.55]) {
+    for (let i = 0; i < 24; i++) {
+      const a = (i / 24) * Math.PI * 2;
+      out.push(vadd(c, apply(R, [Math.cos(a) * rx * k, Math.sin(a) * ry * k, -t])));
+    }
+  }
+  out.push(vadd(c, apply(R, [0, 0, -t])));
+  return out;
+}
+
+/**
+ * A lens (ring or disc of outer radii rx, ry, half thickness t) over a spot on the face: centred on the spot's normal
+ * line, turned `wrap` of the way toward the normal (1 = flush with the face, 0 = facing straight ahead), and moved
+ * out along the normal just far enough that its whole back clears the face ball by `clear` of its radius.
+ */
+export function lensOver(f: FaceFrame, spot: { at: Vec3; n: Vec3 }, rx: number, ry: number, t: number, wrap: number, clear = 0.02): { at: Vec3; srot: Vec3; R: number[] } {
+  const full = turnToward(spot.n);
+  const srot: Vec3 = [full[0] * wrap, full[1] * wrap, 0];
+  const R = euler(srot);
+  const fits = (at: Vec3) => rimPoints(at, R, rx, ry, t).every((q) => ellipsoidRadius(vsub(q, f.c), f.r) >= 1 + clear);
+  const step = Math.max(rx, ry) * 0.01;
+  let gap = t;
+  while (gap < Math.max(rx, ry) * 3 && !fits(vadd(spot.at, vmul(spot.n, gap)))) gap += step;
+  return { at: vadd(spot.at, vmul(spot.n, gap)), srot, R };
+}
+
 export function face(kind: FaceKind, color?: string): Extra {
   return (p, d) => {
-    const W = d.headW, Hh = d.headH, D = d.headD, y = d.headY;
-    const add = (shape: Parameters<Parts['add']>[0]['shape'], size: Vec3, at: Vec3, o: Partial<Parameters<Parts['add']>[0]> = {}) =>
-      p.add({ name: nm(`face_${kind}`), parent: 'head', at, shape, size, color: col(color, '#3a2a20'), layer: 5, ...o });
+    const W = d.headW, Hh = d.headH;
+    const f = faceFrame(p, d);
+    const add = (shape: Parameters<Parts['add']>[0]['shape'], size: Vec3, at: Vec3, o: Partial<Parameters<Parts['add']>[0]> = {}, tag = '') =>
+      p.add({ name: nm(`face_${kind}${tag}`), parent: 'head', at, shape, size, color: col(color, '#3a2a20'), layer: 5, ...o });
+    /** A rod through these points: a capsule per stretch, round ends overlapping at the bends. */
+    const rod = (pts: Vec3[], th: number, o: Partial<Parameters<Parts['add']>[0]> = {}) => {
+      for (let i = 1; i < pts.length; i++) {
+        const a = pts[i - 1], b = pts[i];
+        const len = Math.hypot(...vsub(b, a));
+        if (len < 1e-5) continue;
+        add('capsule', [th, len + th, th], vmul(vadd(a, b), 0.5), { srot: turnAlong(vunit(vsub(b, a))), ...o });
+      }
+    };
+    /** Points from a to b, the ones between pushed out to `k` face radii so the rod hugs the head. */
+    const hug = (a: Vec3, b: Vec3, n: number, k: number): Vec3[] =>
+      Array.from({ length: n + 1 }, (_, i) => {
+        const q = vadd(a, vmul(vsub(b, a), i / n));
+        return i === 0 ? q : f.shell(q, k);
+      });
+    /** The skin of a cap on the face ball: a ball `k` times the face that bulges `bulge` face radii out, centred on
+     *  the direction of face-box spot (0, fyMid) and reaching up the face to (0, fyTop). Stretch it sideways by sx and
+     *  down (keeping its top) by sy. */
+    const cap = (fyTop: number, fyMid: number, bulge: number, sx = 1, sy = 1): { at: Vec3; size: Vec3 } => {
+      const top = vunit(vsub(f.spot(0, fyTop).at, f.c).map((v, i) => v / f.r[i]) as Vec3);
+      const mid = vunit(vsub(f.spot(0, fyMid).at, f.c).map((v, i) => v / f.r[i]) as Vec3);
+      const cosA = top[0] * mid[0] + top[1] * mid[1] + top[2] * mid[2];
+      const e = 1 + bulge;
+      const o = (e * e - 1) / (2 * (e - cosA));
+      const k = e - o;
+      const at = vadd(f.c, mid.map((v, i) => v * o * f.r[i]) as Vec3);
+      return { at: [at[0], at[1] - k * f.r[1] * (sy - 1), at[2]], size: [2 * k * f.r[0] * sx, 2 * k * f.r[1] * sy, 2 * k * f.r[2]] };
+    };
+    // the eyes as drawn ([+x, -x])
+    const eyes = [f.spot(FACE.eyeX, FACE.eyeY), f.spot(-FACE.eyeX, FACE.eyeY)];
+    // just under a smiling mouth: a beard frames the mouth rather than hiding it
+    const chinTop = FACE.mouthY + 0.06;
     switch (kind) {
-      case 'beard':
-        add('ball', [W * 0.8, Hh * 0.45, D * 0.5], [0, y - Hh * 0.32, D * 0.25]);
+      case 'beard': {
+        // the jaw and chin under the mouth, bushy
+        const b = cap(chinTop, 0.96, 0.34, 1.2, 1.5);
+        add('ball', b.size, b.at);
         break;
-      case 'longbeard':
-        add('capsule', [W * 0.7, Hh * 0.95, D * 0.35], [0, y - Hh * 0.55, D * 0.28], { color: col(color ?? 'white') });
+      }
+      case 'longbeard': {
+        const b = cap(chinTop, 1.0, 0.18, 1.1, 1.3);
+        add('ball', b.size, b.at, { color: col(color ?? 'white') });
+        const chin = f.spot(0, 1.02);
+        add('capsule', [W * 0.62, Hh * 0.85, f.r[2] * 0.7], [0, chin.at[1] - Hh * 0.32, chin.at[2] + f.r[2] * 0.12], { color: col(color ?? 'white') });
         break;
+      }
       case 'mustache':
-        for (const s of [1, -1]) add('ball', [W * 0.26, Hh * 0.08, D * 0.1], [s * W * 0.12, y - Hh * 0.14, D * 0.47], { srot: [0, 0, s * 12] });
+        // on the upper lip, between the nose and the mouth
+        for (const s of [1, -1] as const) {
+          const sp = f.spot(s * 0.075, FACE.mouthY - 0.05);
+          const t = turnToward(sp.n);
+          add('ball', [W * 0.26, Hh * 0.08, W * 0.1], vadd(sp.at, vmul(sp.n, W * 0.015)), { srot: [t[0], t[1], s * 12] });
+        }
         break;
       case 'glasses':
       case 'sunglasses':
       case 'goggles':
-        for (const s of [1, -1])
-          add(kind === 'sunglasses' ? 'ball' : 'torus', kind === 'sunglasses' ? [W * 0.28, Hh * 0.16, W * 0.05] : [W * 0.3, W * 0.3, W * 0.05], [s * W * 0.2, y + Hh * 0.04, D * 0.48], { color: col(color ?? (kind === 'goggles' ? 'teal' : 'black')), tube: 0.2, noInk: kind !== 'goggles' });
-        add('capsule', [W * 0.03, W * 0.14, W * 0.03], [0, y + Hh * 0.05, D * 0.5], { srot: [0, 0, 90], color: col(color ?? 'black') });
+      case 'monocle': {
+        const frame = col(color ?? (kind === 'goggles' ? 'teal' : kind === 'monocle' ? 'gold' : 'black'));
+        const sun = kind === 'sunglasses';
+        // lens outer radii: round frames a little bigger than the drawn eye, dark lenses that cover it
+        const rx = W * (kind === 'goggles' ? 0.18 : sun ? 0.17 : 0.165);
+        const ry = sun ? Hh * 0.135 : kind === 'goggles' ? W * 0.17 : rx;
+        const tube = kind === 'goggles' ? 0.24 : 0.15;
+        const t = sun ? W * 0.025 : kind === 'goggles' ? W * 0.04 : rx * tube;
+        const wrap = kind === 'monocle' ? 1 : 0.8;
+        const sides = kind === 'monocle' ? [0] : [0, 1];
+        const lenses = sides.map((i) => lensOver(f, eyes[i], rx, ry, t, wrap));
+        sides.forEach((i, j) => {
+          const L = lenses[j];
+          if (sun) add('ball', [rx * 2, ry * 2, t * 2], L.at, { srot: L.srot, color: frame, noInk: true }, '_lens');
+          else add('torus', [rx * 2, ry * 2, t * 2], L.at, { srot: L.srot, color: frame, tube, noInk: kind !== 'goggles' }, '_lens');
+        });
+        if (kind === 'monocle') break;
+        // where the frame meets the bridge and the arms: on the rim, a little above the middle
+        const rimAt = (j: number, out: 1 | -1, up: number): Vec3 => {
+          const L = lenses[j];
+          const s = j === 0 ? 1 : -1;
+          const along = sun ? 0.92 : 1 - tube * 0.5;
+          return vadd(L.at, apply(L.R, [out * s * rx * along * Math.cos(up), ry * along * Math.sin(up), 0]));
+        };
+        const bar = sun ? W * 0.035 : W * 0.03;
+        // the bridge over the nose, arched out clear of it
+        const inL = rimAt(0, -1, 0.35), inR = rimAt(1, -1, 0.35);
+        const mid = f.shell(vmul(vadd(inL, inR), 0.5), 1 + 0.02 + bar / f.r[2]);
+        rod([inL, mid, inR], bar, { color: frame, noInk: true });
+        if (kind === 'goggles') {
+          // a strap from each frame round the back of the head
+          for (const j of [0, 1]) {
+            const s = j === 0 ? 1 : -1;
+            const hinge = rimAt(j, 1, 0);
+            const pts: Vec3[] = [hinge];
+            // round the head from the hinge's bearing to the back, rising a little
+            const a0 = Math.atan2(Math.abs(hinge[0] - f.c[0]) / f.r[0], (hinge[2] - f.c[2]) / f.r[2]);
+            for (let i = 1; i <= 4; i++) {
+              const a = a0 + (Math.PI - a0) * (i / 4);
+              const q: Vec3 = [f.c[0] + s * Math.sin(a) * f.r[0] * 0.5, hinge[1] + (f.c[1] + Hh * 0.08 - hinge[1]) * (i / 4), f.c[2] + Math.cos(a) * f.r[2] * 0.5];
+              pts.push(f.shell(q, 1.06));
+            }
+            rod(pts, W * 0.07, { color: frame, noInk: true });
+          }
+        } else {
+          // arms from the hinges back over the ears
+          for (const j of [0, 1]) {
+            const s = j === 0 ? 1 : -1;
+            const hinge = rimAt(j, 1, 0.2);
+            rod(hug(hinge, f.shell(f.ear(s as 1 | -1), 1.04), 2, 1.04), W * 0.025, { color: frame, noInk: true });
+          }
+        }
         break;
-      case 'monocle':
-        add('torus', [W * 0.3, W * 0.3, W * 0.04], [W * 0.2, y + Hh * 0.04, D * 0.48], { color: col(color ?? 'gold'), tube: 0.18 });
+      }
+      case 'eyepatch': {
+        const R = lensOver(f, eyes[1], W * 0.14, Hh * 0.13, W * 0.025, 1, 0.01);
+        add('ball', [W * 0.28, Hh * 0.26, W * 0.05], R.at, { srot: R.srot, color: col(color ?? 'black'), noInk: true }, '_lens');
+        // the strap: from the patch's outer edge round the side, and from its inner top across the brow
+        const edge = (a: number): Vec3 => vadd(R.at, apply(R.R, [Math.cos(a) * W * 0.13, Math.sin(a) * Hh * 0.12, 0]));
+        const back: Vec3 = [0, f.c[1] + Hh * 0.12, f.c[2] - f.r[2]];
+        const strap = { color: col(color ?? 'black'), noInk: true };
+        rod(hug(edge(Math.PI * 1.05), f.shell(back, 1.03), 5, 1.03), W * 0.03, strap);
+        const brow = f.shell([W * 0.2, f.c[1] + Hh * 0.18, f.c[2] + f.r[2]], 1.03);
+        rod([...hug(edge(Math.PI * 0.2), brow, 2, 1.03), ...hug(brow, f.shell([W * 0.5, f.c[1] + Hh * 0.22, f.c[2]], 1.03), 2, 1.03).slice(1), ...hug(f.shell([W * 0.5, f.c[1] + Hh * 0.22, f.c[2]], 1.03), f.shell(back, 1.03), 3, 1.03).slice(1)], W * 0.03, strap);
         break;
-      case 'eyepatch':
-        add('ball', [W * 0.25, Hh * 0.22, W * 0.06], [-W * 0.2, y + Hh * 0.05, D * 0.47], { color: col(color ?? 'black'), noInk: true });
-        add('torus', [W * 1.05, D * 1.0, Hh * 0.04], [0, y + Hh * 0.15, 0], { srot: [90, 0, 12], tube: 0.04, color: col(color ?? 'black') });
+      }
+      case 'mask': {
+        // over the nose and the mouth, from just under the eyes to under the chin
+        const eyeBottom = FACE.eyeY + FACE.eyeR * 1.25 * FACE_ASPECT;
+        const m = cap(eyeBottom + 0.035, 0.95, 0.07, 1.05);
+        add('ball', m.size, m.at, { color: col(color ?? 'skyblue') });
         break;
-      case 'mask':
-        add('ball', [W * 0.75, Hh * 0.38, D * 0.25], [0, y - Hh * 0.18, D * 0.42], { color: col(color ?? 'skyblue') });
+      }
+      case 'clownnose': {
+        const sp = f.spot(0, FACE.noseY + 0.015);
+        add('ball', [W * 0.2, W * 0.2, W * 0.2], vadd(sp.at, vmul(sp.n, W * 0.06)), { color: col(color ?? 'red') });
         break;
-      case 'clownnose':
-        add('ball', [W * 0.2, W * 0.2, W * 0.2], [0, y - Hh * 0.05, D * 0.52], { color: col(color ?? 'red') });
+      }
+      case 'snorkel': {
+        // a mouthpiece in the corner of the mouth, then the tube up the side of the head past the top
+        const mouth = f.spot(0.07, FACE.mouthY + 0.02);
+        const m0 = vadd(mouth.at, vmul(mouth.n, W * 0.03));
+        const side = f.shell([f.r[0] * 0.8, m0[1], f.c[2] + f.r[2] * 0.35], 1.12);
+        const top: Vec3 = [side[0] * 1.02, f.c[1] + Hh * 0.85, side[2] - f.r[2] * 0.15];
+        rod([m0, side, top], W * 0.08, { color: col(color ?? 'orange') });
         break;
-      case 'snorkel':
-        add('capsule', [W * 0.08, Hh * 0.9, W * 0.08], [W * 0.45, y + Hh * 0.3, D * 0.1], { color: col(color ?? 'orange') });
-        break;
+      }
     }
   };
 }
