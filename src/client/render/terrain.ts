@@ -12,7 +12,8 @@ import { injectTint, tinted } from './tint';
 const LIGHT_DIR = new THREE.Vector3(0.45, 0.8, 0.55).normalize();
 /** 1 in the cel look: the ground's slope shading is flattened to a faint hint, so the ground reads as flat colour
  *  behind the cel figures instead of soft dark smudges (two hard tones were tried: the terrain's big triangles
- *  showed as straight-edged wedges); 0 keeps the soft paper shading. Shared by every terrain. */
+ *  showed as straight-edged wedges); its colours are painted in flat patches with clean edges and drawn crisp up
+ *  close, without the crayon grain; 0 keeps the soft paper shading. Shared by every terrain. */
 export const TERRAIN_CEL = { value: 0 };
 /** Cel ground: flat ground's shade, and how much of the slope shading is kept around it. */
 const CEL_GROUND_FLAT = 0.94, CEL_GROUND_KEEP = 0.35;
@@ -44,6 +45,11 @@ export class TerrainView {
   private readonly disposables: Array<{ dispose(): void }> = [];
   /** How far from the centre the ground is painted (a town paints all of itself). */
   private readonly paintHalf: number;
+  /** The ground's material and the size of its painted map, and which look the map was painted for (the cel
+   *  look has its own: flat patches, no scribbles; it is painted again when the look changes). */
+  private groundMat: THREE.MeshBasicMaterial | null = null;
+  private paintSize = 0;
+  private paintedCel = 0;
 
   constructor(
     readonly field: TerrainField,
@@ -146,10 +152,13 @@ export class TerrainView {
 
     // a big town needs more pixels to keep its streets and markings crisp
     const big = this.paintHalf > 120;
-    const paint = this.paint(coarse ? (big ? 2048 : 1024) : big ? 4096 : 2048);
+    this.paintSize = coarse ? (big ? 2048 : 1024) : big ? 4096 : 2048;
+    this.paintedCel = TERRAIN_CEL.value;
+    const paint = this.paint(this.paintSize, this.paintedCel > 0.5);
     const detail = detailTile();
-    this.disposables.push(paint, detail);
+    this.disposables.push(detail);
     const mat = new THREE.MeshBasicMaterial({ map: paint, vertexColors: true });
+    this.groundMat = mat;
     const water = f.waterLevel;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uDetail = { value: detail };
@@ -165,10 +174,55 @@ export class TerrainView {
           diffuseColor.rgb *= mix(tShade, ${CEL_GROUND_FLAT.toFixed(3)} + (tShade - ${CEL_GROUND_FLAT.toFixed(3)}) * ${CEL_GROUND_KEEP.toFixed(3)}, uCel);`,
         ).replace(
           '#include <map_fragment>',
-          `#include <map_fragment>
+          // cel: where the map is magnified (a big town's map has a third of a metre per texel, and plain
+          // filtering smears every edge across it) each pixel takes one of the two most different colours of the
+          // texels round it, whichever its filtered colour is nearer: edges come out clean and smooth, where the
+          // painted edge was (anti-aliased texels place it within the texel), a pixel wide. Minified, the plain
+          // filtered map (no shimmer). No crayon grain.
+          `vec4 tc = texture2D(map, vMapUv);
+          if (uCel > 0.5) {
+            vec2 tSize = vec2(textureSize(map, 0));
+            vec2 tp = vMapUv * tSize - 0.5;
+            vec2 fw = fwidth(tp);
+            float px = max(fw.x, fw.y);
+            if (px < 1.0) {
+              vec2 fl = floor(tp);
+              vec2 f = tp - fl;
+              ivec2 rc = ivec2(floor(tp + 0.5));
+              ivec2 top = ivec2(tSize) - 1;
+              vec3 t9[9];
+              for (int j = 0; j < 3; j++)
+                for (int i = 0; i < 3; i++) t9[j * 3 + i] = texelFetch(map, clamp(rc + ivec2(i - 1, j - 1), ivec2(0), top), 0).rgb;
+              ivec2 o = ivec2(fl) - rc + 1;
+              int o0 = o.y * 3 + o.x;
+              vec3 c = mix(mix(t9[o0], t9[o0 + 1], f.x), mix(t9[o0 + 3], t9[o0 + 4], f.x), f.y);
+              vec3 ca = c;
+              float m = -1.0;
+              for (int k = 0; k < 9; k++) {
+                vec3 d = t9[k] - c;
+                float q = dot(d, d);
+                if (q > m) { m = q; ca = t9[k]; }
+              }
+              vec3 cb = ca;
+              m = -1.0;
+              for (int k = 0; k < 9; k++) {
+                vec3 d = t9[k] - ca;
+                float q = dot(d, d);
+                if (q > m) { m = q; cb = t9[k]; }
+              }
+              vec3 ab = cb - ca;
+              float dd = dot(ab, ab);
+              if (dd > 1e-5) {
+                float t = clamp(dot(c - ca, ab) / dd, 0.0, 1.0);
+                float w = clamp(px * 0.8, 0.03, 0.5);
+                tc.rgb = mix(mix(ca, cb, smoothstep(0.5 - w, 0.5 + w, t)), tc.rgb, smoothstep(0.55, 1.0, px));
+              }
+            }
+          }
+          diffuseColor *= tc;
           float outside = smoothstep(${(this.paintHalf - 3).toFixed(1)}, ${this.paintHalf.toFixed(1)}, max(abs(vWPos.x), abs(vWPos.z)));
           diffuseColor.rgb = mix(diffuseColor.rgb, uRim, outside);
-          diffuseColor.rgb *= texture2D(uDetail, vWPos.xz / 3.2).rgb;
+          diffuseColor.rgb *= mix(texture2D(uDetail, vWPos.xz / 3.2).rgb, vec3(1.0), uCel);
           float shore = 1.0 - smoothstep(0.02, 0.07, abs(vWPos.y - uWater));
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.17, 0.17, 0.17), shore * 0.9);`,
         );
@@ -181,41 +235,83 @@ export class TerrainView {
     return { mesh, geos, mat };
   }
 
-  /** The colour map: ground colours per pixel at low resolution, then roads and paths drawn crisp on top. */
-  private paint(size: number): THREE.CanvasTexture {
+  /** The colour map: ground colours per pixel at low resolution, then roads and paths drawn crisp on top. `cel`:
+   *  the ground colours are flat patches with clean edges (two grass tones, sand, the rim), and the scribbles,
+   *  tile joints and cobbles are left off. */
+  private paint(size: number, cel = false): THREE.CanvasTexture {
     const f = this.field;
     const spec = f.spec;
     const low = 320;
     const half = this.paintHalf;
-    const lowCanvas = document.createElement('canvas');
-    lowCanvas.width = lowCanvas.height = low;
-    const lctx = lowCanvas.getContext('2d')!;
-    const img = lctx.createImageData(low, low);
+    // the ground's fields on a coarse grid (grass variation, height above the water, distance from the centre)
+    const grassAt = new Float32Array(low * low), aboveAt = new Float32Array(low * low);
     for (let py = 0; py < low; py++) {
       for (let px = 0; px < low; px++) {
         const x = -half + ((px + 0.5) / low) * 2 * half;
         const z = -half + ((py + 0.5) / low) * 2 * half;
-        const h = f.height(x, z);
-        const above = h - f.waterLevel;
-        const v = fbm(x / 9, z / 9, spec.seed + 3, 3);
-        let c = v > 0 ? mix(GRASS, GRASS_LIGHT, v * 1.6) : mix(GRASS, GRASS_DARK, -v * 1.6);
-        const r = Math.hypot(x, z);
-        c = mix(c, RIM, (r - spec.rimFrom) / 25);
-        if (above < 0.75) c = mix(c, SAND, (0.75 - above) / 0.35);
-        if (above < 0) c = mix(SAND, BED, -above / 0.9);
-        const o = (py * low + px) * 4;
-        img.data[o] = c[0];
-        img.data[o + 1] = c[1];
-        img.data[o + 2] = c[2];
-        img.data[o + 3] = 255;
+        grassAt[py * low + px] = fbm(x / 9, z / 9, spec.seed + 3, 3);
+        aboveAt[py * low + px] = f.height(x, z) - f.waterLevel;
       }
     }
-    lctx.putImageData(img, 0, 0);
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = size;
     const ctx = canvas.getContext('2d')!;
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(lowCanvas, 0, 0, size, size);
+    if (!cel) {
+      const lowCanvas = document.createElement('canvas');
+      lowCanvas.width = lowCanvas.height = low;
+      const lctx = lowCanvas.getContext('2d')!;
+      const img = lctx.createImageData(low, low);
+      for (let py = 0; py < low; py++) {
+        for (let px = 0; px < low; px++) {
+          const x = -half + ((px + 0.5) / low) * 2 * half;
+          const z = -half + ((py + 0.5) / low) * 2 * half;
+          const above = aboveAt[py * low + px];
+          const v = grassAt[py * low + px];
+          let c = v > 0 ? mix(GRASS, GRASS_LIGHT, v * 1.6) : mix(GRASS, GRASS_DARK, -v * 1.6);
+          const r = Math.hypot(x, z);
+          c = mix(c, RIM, (r - spec.rimFrom) / 25);
+          if (above < 0.75) c = mix(c, SAND, (0.75 - above) / 0.35);
+          if (above < 0) c = mix(SAND, BED, -above / 0.9);
+          const o = (py * low + px) * 4;
+          img.data[o] = c[0];
+          img.data[o + 1] = c[1];
+          img.data[o + 2] = c[2];
+          img.data[o + 3] = 255;
+        }
+      }
+      lctx.putImageData(img, 0, 0);
+      ctx.drawImage(lowCanvas, 0, 0, size, size);
+    } else {
+      // cel: flat patches with clean edges, each filled as one shape at the map's full size where its field
+      // crosses a level (the edge runs smoothly between the grid points): grass, lighter and darker grass, the
+      // rim, sand and the bed under the water. One fill per patch colour, so the edges are anti-aliased once,
+      // a pixel wide, which the shader sharpens into clean curves.
+      const k = size / low;
+      ctx.fillStyle = `rgb(${GRASS.join(',')})`;
+      ctx.fillRect(0, 0, size, size);
+      const patches = (field: Float32Array, level: number, sign: number, color: number[]) => {
+        ctx.beginPath();
+        for (const ring of contours(field, low, level, sign)) {
+          ctx.moveTo((ring[0] + 0.5) * k, (ring[1] + 0.5) * k);
+          for (let q = 2; q < ring.length; q += 2) ctx.lineTo((ring[q] + 0.5) * k, (ring[q + 1] + 0.5) * k);
+          ctx.closePath();
+        }
+        ctx.fillStyle = `rgb(${color.map((x) => Math.round(x)).join(',')})`;
+        ctx.fill('nonzero');
+      };
+      // (the grass variation smoothed first: fewer, broader patches, calmer than every little ripple of it)
+      const broad = blurGrid(blurGrid(grassAt, low, 2), low, 2);
+      patches(broad, 0.12, 1, mix(GRASS, GRASS_LIGHT, 0.5));
+      patches(broad, -0.12, -1, mix(GRASS, GRASS_DARK, 0.5));
+      ctx.fillStyle = `rgb(${RIM.join(',')})`;
+      ctx.beginPath();
+      ctx.rect(0, 0, size, size);
+      ctx.arc(size / 2, size / 2, ((spec.rimFrom + 12) / (2 * half)) * size, 0, Math.PI * 2, true);
+      ctx.fill('nonzero');
+      patches(aboveAt, 0.55, -1, SAND);
+      patches(aboveAt, -0.45, -1, BED);
+    }
     const m = size / (2 * half); // pixels per metre
     const P = (x: number, z: number): [number, number] => [(x + half) * m, (z + half) * m];
     const r = rng(spec.seed + 11);
@@ -233,6 +329,7 @@ export class TerrainView {
       ctx.stroke();
     };
     const scribble = (pts: Array<readonly number[]>, width: number, color: string, count: number) => {
+      if (cel) return;
       ctx.strokeStyle = color;
       ctx.lineCap = 'round';
       for (let i = 0; i + 1 < pts.length; i++) {
@@ -302,7 +399,7 @@ export class TerrainView {
         }
         ctx.stroke();
         ctx.setLineDash([]);
-      } else if (sf.marks === 'tiles') {
+      } else if (sf.marks === 'tiles' && !cel) {
         ctx.strokeStyle = 'rgba(0,0,0,0.12)';
         ctx.lineWidth = Math.max(1, 0.05 * m);
         for (let x = -w / 2; x <= w / 2; x += m) {
@@ -334,7 +431,8 @@ export class TerrainView {
     for (const st of spec.streets ?? []) stroke(st.pts, st.width + 0.3, '#8e8a82');
     for (const st of spec.streets ?? []) stroke(st.pts, st.width, '#5d5f63');
     ctx.setLineDash([2.5 * m, 2.5 * m]);
-    for (const st of spec.streets ?? []) if (st.width >= 7) stroke(st.pts, 0.18, '#f2d45c');
+    // (cel: a little wider, so the dashes still read as solid paint a third of a metre per texel)
+    for (const st of spec.streets ?? []) if (st.width >= 7) stroke(st.pts, cel ? 0.3 : 0.18, '#f2d45c');
     ctx.setLineDash([]);
     for (const road of spec.roads) {
       if (road.bare) continue;
@@ -361,7 +459,7 @@ export class TerrainView {
       ctx.fill();
       ctx.strokeStyle = 'rgba(90,75,55,0.45)';
       ctx.lineWidth = Math.max(1, m * 0.06);
-      for (let i = 0; i < plaza.r * plaza.r * 3; i++) {
+      for (let i = 0; i < (cel ? 0 : plaza.r * plaza.r * 3); i++) {
         const a = r() * Math.PI * 2;
         const d = Math.sqrt(r()) * plaza.r * 0.95;
         const [sx, sy] = P(plaza.x + Math.cos(a) * d, plaza.z + Math.sin(a) * d);
@@ -381,6 +479,12 @@ export class TerrainView {
   }
 
   update(dt: number): void {
+    // the look changed to or from cel: paint the ground's map for it
+    if (this.groundMat && TERRAIN_CEL.value !== this.paintedCel) {
+      this.paintedCel = TERRAIN_CEL.value;
+      this.groundMat.map?.dispose();
+      this.groundMat.map = this.paint(this.paintSize, this.paintedCel > 0.5);
+    }
     const map = this.water.material.map;
     if (map) {
       map.offset.x = (map.offset.x + dt * 0.012) % 1;
@@ -389,8 +493,89 @@ export class TerrainView {
   }
 
   dispose(): void {
+    this.groundMat?.map?.dispose();
     for (const d of this.disposables) d.dispose();
   }
+}
+
+/** A field on an n x n grid averaged over a (2r + 1)-wide square round each sample (the border repeated). */
+function blurGrid(f: Float32Array, n: number, r: number): Float32Array {
+  const tmp = new Float32Array(n * n), out = new Float32Array(n * n);
+  const w = 2 * r + 1;
+  for (let j = 0; j < n; j++)
+    for (let i = 0; i < n; i++) {
+      let s = 0;
+      for (let d = -r; d <= r; d++) s += f[j * n + Math.max(0, Math.min(n - 1, i + d))];
+      tmp[j * n + i] = s / w;
+    }
+  for (let j = 0; j < n; j++)
+    for (let i = 0; i < n; i++) {
+      let s = 0;
+      for (let d = -r; d <= r; d++) s += tmp[Math.max(0, Math.min(n - 1, j + d)) * n + i];
+      out[j * n + i] = s / w;
+    }
+  return out;
+}
+
+/**
+ * The outlines of where a field sampled on an n x n grid is above `level` (below it, with `sign` -1), as closed
+ * rings of grid coordinates, going clockwise round what is inside (counter-clockwise round holes), so filling
+ * them all at once with the nonzero rule fills the inside. Each edge crosses a grid side where the field crosses
+ * the level, found by interpolating along the side (marching squares); outside the grid the field carries on as
+ * at its border, and the rings close a little beyond it.
+ */
+export function contours(field: ArrayLike<number>, n: number, level: number, sign = 1): number[][] {
+  // the grid padded by two samples each side: the border sample repeated, then outside
+  const W = n + 4;
+  const pad = new Float32Array(W * W).fill(-1);
+  for (let j = -1; j <= n; j++)
+    for (let i = -1; i <= n; i++) pad[(j + 2) * W + i + 2] = (field[Math.max(0, Math.min(n - 1, j)) * n + Math.max(0, Math.min(n - 1, i))] - level) * sign;
+  // a crossing point on each grid side the edge crosses, by side id: 2 * (padded sample) for the side along x
+  // from it, + 1 for the side along y
+  const point = new Map<number, [number, number]>();
+  const next = new Map<number, number>();
+  const cross = (i0: number, j0: number, i1: number, j1: number, v0: number, v1: number): number => {
+    const id = 2 * ((Math.min(j0, j1) + 2) * W + Math.min(i0, i1) + 2) + (i0 === i1 ? 1 : 0);
+    if (!point.has(id)) {
+      const t = v0 / (v0 - v1);
+      point.set(id, [i0 + (i1 - i0) * t, j0 + (j1 - j0) * t]);
+    }
+    return id;
+  };
+  const ci = [0, 1, 1, 0], cj = [0, 0, 1, 1];
+  const v = [0, 0, 0, 0];
+  const marks: number[] = [], leaves: boolean[] = [];
+  for (let j = -2; j <= n; j++)
+    for (let i = -2; i <= n; i++) {
+      const o = (j + 2) * W + i + 2;
+      v[0] = pad[o], v[1] = pad[o + 1], v[2] = pad[o + W + 1], v[3] = pad[o + W];
+      const inside = (v[0] > 0 ? 1 : 0) + (v[1] > 0 ? 1 : 0) + (v[2] > 0 ? 1 : 0) + (v[3] > 0 ? 1 : 0);
+      if (inside === 0 || inside === 4) continue;
+      // walking the corners clockwise, the edge runs from each side where it leaves the inside to the next side
+      // where it comes back in
+      marks.length = leaves.length = 0;
+      for (let q = 0; q < 4; q++) {
+        const r = (q + 1) % 4;
+        if (v[q] > 0 !== v[r] > 0) {
+          marks.push(cross(i + ci[q], j + cj[q], i + ci[r], j + cj[r], v[q], v[r]));
+          leaves.push(v[q] > 0);
+        }
+      }
+      for (let q = 0; q < marks.length; q++) if (leaves[q]) next.set(marks[q], marks[(q + 1) % marks.length]);
+    }
+  const rings: number[][] = [];
+  const done = new Set<number>();
+  for (const start of next.keys()) {
+    if (done.has(start)) continue;
+    const ring: number[] = [];
+    for (let id: number | undefined = start; id !== undefined && !done.has(id); id = next.get(id)) {
+      done.add(id);
+      const p = point.get(id)!;
+      ring.push(p[0], p[1]);
+    }
+    if (ring.length >= 6) rings.push(ring);
+  }
+  return rings;
 }
 
 /** Light crayon scribble on white, multiplied over the painted map so grass looks drawn up close. */
