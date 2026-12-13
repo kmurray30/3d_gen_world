@@ -5,6 +5,7 @@
  */
 import * as THREE from 'three';
 import { chainShaderHook } from './tint';
+import { TERRAIN_CEL } from './terrain';
 
 export const CRAYON_METRES = 2;
 const SIZE = 512;
@@ -80,9 +81,14 @@ export function crayonTexture(): THREE.Texture {
   return tex;
 }
 
+/** In the cel look the grain all but goes (walls and floors read as flat colour, like the cel figures); this much
+ *  of it is left. The tile's own light scribbles are flattened out too. */
+const CEL_GRAIN = 0.12;
+
 /**
  * Multiply a material's colour by the crayon grain, sampled from the metre-based UVs at CRAYON_METRES, divided by
- * `scaleOf()` (the object's current uniform scale) so a scaled-up thing keeps the same grain size.
+ * `scaleOf()` (the object's current uniform scale) so a scaled-up thing keeps the same grain size. In the cel look
+ * (the shared TERRAIN_CEL uniform, set by the scene each frame) the grain is faded almost away.
  */
 export function applyCrayon(mat: THREE.MeshBasicMaterial, scaleOf: () => number, mix = 1): void {
   const uScale = { value: 1 / CRAYON_METRES };
@@ -91,9 +97,21 @@ export function applyCrayon(mat: THREE.MeshBasicMaterial, scaleOf: () => number,
     shader.uniforms.uCrayon = { value: crayonTexture() };
     shader.uniforms.uCrayonScale = uScale;
     shader.uniforms.uCrayonMix = uMix;
+    shader.uniforms.uCrayonCel = TERRAIN_CEL;
     shader.fragmentShader = shader.fragmentShader
-      .replace('#include <map_pars_fragment>', '#include <map_pars_fragment>\nuniform sampler2D uCrayon;\nuniform float uCrayonScale;\nuniform float uCrayonMix;')
-      .replace('#include <map_fragment>', '#include <map_fragment>\n{\n  vec3 grain = texture2D(uCrayon, vMapUv * uCrayonScale).rgb;\n  diffuseColor.rgb *= mix(vec3(1.0), grain, uCrayonMix);\n}');
+      .replace('#include <map_pars_fragment>', '#include <map_pars_fragment>\nuniform sampler2D uCrayon;\nuniform float uCrayonScale;\nuniform float uCrayonMix;\nuniform float uCrayonCel;')
+      .replace('#include <map_fragment>', `#include <map_fragment>
+{
+  vec3 grain = texture2D(uCrayon, vMapUv * uCrayonScale).rgb;
+  diffuseColor.rgb *= mix(vec3(1.0), grain, uCrayonMix * mix(1.0, ${CEL_GRAIN.toFixed(2)}, uCrayonCel));
+  if (uCrayonCel > 0.0) {
+    // cel: the tile's light scribbles and paper flecks go to plain white; its dark pattern lines (bricks, planks)
+    // stay, with their soft edges trimmed
+    vec3 tl = sampledDiffuseColor.rgb;
+    vec3 flatTile = mix(tl, vec3(1.0), smoothstep(0.5, 0.78, dot(tl, vec3(0.3333))));
+    diffuseColor.rgb *= mix(vec3(1.0), flatTile / max(tl, vec3(0.02)), uCrayonCel);
+  }
+}`);
   });
   mat.userData.crayonUpdate = () => {
     uScale.value = scaleOf() / CRAYON_METRES;

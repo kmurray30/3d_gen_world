@@ -228,10 +228,12 @@ export function makeShadowTexture(): THREE.Texture {
 }
 
 let celShadow: THREE.Texture | null = null;
-/** The cel look's ground shadow: a flat, hard-edged pool of shade (no soft fade), as in a cartoon. */
+/** The cel look's ground shadow: a flat, hard-edged pool of shade (no soft fade), as in a cartoon. Drawn big: the
+ *  oval is stretched to the footprint, and at 128 px a car's or a bus's shadow had an edge a texel (10 cm) wide,
+ *  magnified into a soft dark smear on the road round it; at 1024 the edge stays a pixel or two up close. */
 export function celShadowTexture(): THREE.Texture {
   if (celShadow) return celShadow;
-  const s = 128;
+  const s = 1024;
   const canvas = document.createElement('canvas');
   canvas.width = s;
   canvas.height = s;
@@ -242,6 +244,7 @@ export function celShadowTexture(): THREE.Texture {
   ctx.fill();
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   celShadow = tex;
   return tex;
 }
