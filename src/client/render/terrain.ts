@@ -44,9 +44,9 @@ export class TerrainView {
     coarse: boolean,
   ) {
     this.paintHalf = field.spec.paintHalf ?? PAINT_HALF_DEFAULT;
-    const { mesh, geo } = this.buildMesh(coarse);
+    const { mesh, geos, mat } = this.buildMesh(coarse);
     this.group.add(mesh);
-    this.disposables.push(geo, mesh.material as THREE.Material);
+    this.disposables.push(...geos, mat);
     // the plateau beyond the grid, out to the fog (always wider than the grid: a ring whose outer edge is inside
     // its inner one turns into a ceiling over a big town)
     const far = new THREE.Mesh(new THREE.RingGeometry(field.size - 12, Math.max(420, field.size + 300), 96, 1).rotateX(-Math.PI / 2), tinted(new THREE.MeshBasicMaterial({ color: new THREE.Color(`rgb(${RIM.join(',')})`).multiplyScalar(0.95) })));
@@ -65,7 +65,7 @@ export class TerrainView {
     this.disposables.push(this.water.geometry, wmat, wtex);
   }
 
-  private buildMesh(coarse: boolean): { mesh: THREE.Mesh; geo: THREE.BufferGeometry } {
+  private buildMesh(coarse: boolean): { mesh: THREE.Object3D; geos: THREE.BufferGeometry[]; mat: THREE.Material } {
     const f = this.field;
     const n = f.n;
     const pos = new Float32Array(n * n * 3);
@@ -89,29 +89,54 @@ export class TerrainView {
         col[k * 3] = col[k * 3 + 1] = col[k * 3 + 2] = shade;
       }
     }
-    const idx = new Uint32Array((n - 1) * (n - 1) * 6);
-    let p = 0;
-    for (let j = 0; j < n - 1; j++) {
-      for (let i = 0; i < n - 1; i++) {
-        const a = j * n + i;
-        const b = a + 1;
-        const c = a + n;
-        const d = c + 1;
-        // same split as TerrainField.height: (a, b, c) and (b, d, c), wound to face up
-        idx[p++] = a;
-        idx[p++] = c;
-        idx[p++] = b;
-        idx[p++] = b;
-        idx[p++] = c;
-        idx[p++] = d;
+    // tiles of the grid sharing one set of vertices, each with its own bounds: the camera only draws the tiles in
+    // view (a big town's ground is hundreds of thousands of triangles, most of them behind you)
+    const position = new THREE.BufferAttribute(pos, 3);
+    const uvAttr = new THREE.BufferAttribute(uv, 2);
+    const color = new THREE.BufferAttribute(col, 3);
+    const tiles = Math.max(1, Math.min(8, Math.round((n - 1) / 40)));
+    const per = Math.ceil((n - 1) / tiles);
+    const geos: THREE.BufferGeometry[] = [];
+    const lo = new THREE.Vector3(), hi = new THREE.Vector3(), v = new THREE.Vector3();
+    for (let tj = 0; tj < tiles; tj++)
+      for (let ti = 0; ti < tiles; ti++) {
+        const i0 = ti * per, i1 = Math.min(n - 1, i0 + per), j0 = tj * per, j1 = Math.min(n - 1, j0 + per);
+        if (i1 <= i0 || j1 <= j0) continue;
+        const idx = new Uint32Array((i1 - i0) * (j1 - j0) * 6);
+        let p = 0;
+        lo.set(Infinity, Infinity, Infinity);
+        hi.set(-Infinity, -Infinity, -Infinity);
+        for (let j = j0; j < j1; j++) {
+          for (let i = i0; i < i1; i++) {
+            const a = j * n + i;
+            const b = a + 1;
+            const c = a + n;
+            const d = c + 1;
+            // same split as TerrainField.height: (a, b, c) and (b, d, c), wound to face up
+            idx[p++] = a;
+            idx[p++] = c;
+            idx[p++] = b;
+            idx[p++] = b;
+            idx[p++] = c;
+            idx[p++] = d;
+          }
+        }
+        for (let j = j0; j <= j1; j++)
+          for (let i = i0; i <= i1; i++) {
+            const k = (j * n + i) * 3;
+            v.set(pos[k], pos[k + 1], pos[k + 2]);
+            lo.min(v);
+            hi.max(v);
+          }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', position);
+        geo.setAttribute('uv', uvAttr);
+        geo.setAttribute('color', color);
+        geo.setIndex(new THREE.BufferAttribute(idx, 1));
+        geo.boundingBox = new THREE.Box3(lo.clone(), hi.clone());
+        geo.boundingSphere = geo.boundingBox.getBoundingSphere(new THREE.Sphere());
+        geos.push(geo);
       }
-    }
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    geo.setIndex(new THREE.BufferAttribute(idx, 1));
-    geo.computeBoundingSphere();
 
     // a big town needs more pixels to keep its streets and markings crisp
     const big = this.paintHalf > 120;
@@ -139,9 +164,10 @@ export class TerrainView {
       injectTint(shader);
     };
     mat.customProgramCacheKey = () => 'terrain';
-    const mesh = new THREE.Mesh(geo, mat);
+    const mesh = new THREE.Group();
     mesh.name = 'ground';
-    return { mesh, geo };
+    for (const geo of geos) mesh.add(new THREE.Mesh(geo, mat));
+    return { mesh, geos, mat };
   }
 
   /** The colour map: ground colours per pixel at low resolution, then roads and paths drawn crisp on top. */
