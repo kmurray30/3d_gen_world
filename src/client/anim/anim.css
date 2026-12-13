@@ -87,8 +87,9 @@ body.anim-view #scene:active { cursor: grabbing; }
   flex: 1 1 100%; min-width: 0; height: 36px; font: inherit; font-size: 14px; line-height: 1.3; padding: 6px 9px;
   border: 2px solid var(--ink); border-radius: 9px; background: #fff; resize: none; overflow: hidden; transition: height .12s;
 }
-/* not being typed in: its first line only */
-.anim-comment:not(:focus) { white-space: nowrap; }
+/* not being typed in: its first line only. No vertical padding and one line filling the box,
+   so a second line starts exactly at the clip edge instead of peeking in under the first. */
+.anim-comment:not(:focus) { white-space: nowrap; padding-top: 0; padding-bottom: 0; line-height: 32px; }
 .anim-comment:focus { height: 84px; overflow: auto; resize: vertical; }
 .anim-save { min-height: 1em; margin: -6px 0 -4px; font-size: 12px; line-height: 1; color: #3a8f3a; text-align: right; }
 .anim-save.saving { color: #888; }
@@ -137,6 +138,7 @@ body.anim-view #scene:active { cursor: grabbing; }
   .anim-rate button { padding: 2px 0; font-size: 20px; }
   .anim-comment { flex: 0 0 108px; height: 34px; padding: 5px 7px; font-size: 16px; }
   .anim-comment::placeholder { font-size: 14px; }
+  .anim-comment:not(:focus) { line-height: 30px; }
   .anim-comment:focus { flex-basis: 100%; height: 80px; }
 }
 @media (hover: none) { .anim-keys, .anim-rate small { display: none; } }
