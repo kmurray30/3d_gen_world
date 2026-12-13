@@ -531,6 +531,9 @@ describe('traffic', () => {
     expect(engine.world.add(d)).toBeTruthy();
     const c = tr.cars[0];
     const kid = engine.world.get(c.riders[0].id)!;
+    // (hidden in its seat, as in the pictures look, and made smaller to fit)
+    kid.hidden = true;
+    kid.scale = 0.8;
     engine.removeEntity(c.id);
     kid.pos = [71, 2, 69];
     for (let t = 0; t < 3; t += 0.05) {
@@ -540,5 +543,9 @@ describe('traffic', () => {
     const at = engine.world.worldPos(kid);
     expect(Math.hypot(at[0] - 71, at[2] - 69)).toBeLessThan(1);
     expect(at[1]).toBeGreaterThan(0.4);
+    // one of the townsfolk now: their own size, showing, out of traffic
+    expect(kid.state.traffic).toBeUndefined();
+    expect(kid.hidden).toBeFalsy();
+    expect(kid.scale).toBe(1);
   });
 });

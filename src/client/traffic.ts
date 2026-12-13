@@ -298,8 +298,11 @@ export class Traffic {
         const e = world.get(id);
         if (!e || e.state.traffic !== true || !onFoot(e) || e.anchor?.startsWith('@')) continue;
         const on = e.parent ? world.get(e.parent) : undefined;
-        // on a deck, a roof, a pier: they stay up there, as anyone landing on one does
-        if (on?.structure) continue;
+        // on a deck, a roof, a pier: they stay up there, as anyone landing on one does (one of the townsfolk now)
+        if (on?.structure) {
+          this.walker(e);
+          continue;
+        }
         if (on) {
           world.detach(id);
           // down to its side, clear of what it holds up (under it they would only land on it again): the way it
@@ -574,15 +577,19 @@ export class Traffic {
     this.sweepIn = 0;
   }
 
-  /** Someone out of a traffic car for good: their own size, on the ground, wandering the town like anyone. */
-  private walkOff(e: Entity): void {
+  /** Someone out of a traffic car for good: their own size, wandering the town like anyone. */
+  private walker(e: Entity): void {
     standUp(e);
     // hidden in the seat in the pictures look: out, they show
     e.hidden = false;
     delete e.state.traffic;
     e.state.wander = true;
     e.state.stay = true;
-    // on the ground, or the deck or patio they stand on
+  }
+
+  /** Out of a traffic car for good, and down on the ground (or the deck or patio they stand on). */
+  private walkOff(e: Entity): void {
+    this.walker(e);
     e.pos = [e.pos[0], walkSurfaceAt(this.engine.world, e.pos[0], e.pos[2], e.pos[1] + 0.5), e.pos[2]];
   }
 
@@ -1191,9 +1198,9 @@ export class Traffic {
     c.route = [lane];
     c.s = Math.max(0, s - c.wb / 2);
     c.v = lane.speed * c.factor * 0.6;
-    // (on the asphalt: no further right than the kerb, no further left than the far side of the street)
-    const w = isLane(lane) ? lane.width : this.graph.lanes[(lane as Turn).to].width;
-    c.offset = Math.max(-((3 * w) / 4 - c.hw - 0.2), Math.min(Math.max(0, w / 4 - c.hw - 0.1), offset));
+    // (on a lane, on the asphalt: no further right than the kerb, no further left than the far side of the street. In a
+    // junction the asphalt runs on both ways, and it eases in before it is out)
+    c.offset = isLane(lane) ? Math.max(-((3 * lane.width) / 4 - c.hw - 0.2), Math.min(Math.max(0, lane.width / 4 - c.hw - 0.1), offset)) : offset;
     c.waited = 0;
     c.stuck = 0;
     this.extend(c);
