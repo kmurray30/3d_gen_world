@@ -22,6 +22,8 @@ export interface AnimRating {
   comment: string;
   /** ms since the epoch. */
   updated_at: number;
+  /** A short hash of the act (its setup and this click's steps) when the rating was last changed. */
+  act_hash: string;
 }
 
 /** SQLite via node:sqlite (no native build step). One file, WAL mode, opened at startup. */
@@ -59,9 +61,13 @@ export class Db {
         score INTEGER,
         comment TEXT NOT NULL DEFAULT '',
         updated_at INTEGER NOT NULL,
+        act_hash TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (word, click)
       );
     `);
+    // databases made before ratings remembered which version of the act they judged
+    const cols = this.db.prepare('PRAGMA table_info(anim_ratings)').all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'act_hash')) this.db.exec("ALTER TABLE anim_ratings ADD COLUMN act_hash TEXT NOT NULL DEFAULT ''");
   }
 
   getWorld(slug: string): World | null {
@@ -119,21 +125,29 @@ export class Db {
 
   /** Every animation rating, by word and click. */
   animRatings(): AnimRating[] {
-    const rows = this.db.prepare('SELECT word, click, score, comment, updated_at FROM anim_ratings ORDER BY word, click').all() as unknown as AnimRating[];
-    return rows.map((r) => ({ word: r.word, click: r.click, score: r.score, comment: r.comment, updated_at: r.updated_at }));
+    const rows = this.db.prepare('SELECT word, click, score, comment, updated_at, act_hash FROM anim_ratings ORDER BY word, click').all() as unknown as AnimRating[];
+    return rows.map((r) => ({ word: r.word, click: r.click, score: r.score, comment: r.comment, updated_at: r.updated_at, act_hash: r.act_hash }));
   }
 
-  /** Store a rating (latest wins); no score and no comment deletes it. Returns what is stored, or null. */
-  putAnimRating(r: { word: string; click: number; score: number | null; comment: string }): AnimRating | null {
-    if (r.score === null && !r.comment) {
+  /**
+   * Change a rating: only the fields given (a missing score or comment keeps what is stored). When nothing is left
+   * (no score and no comment) the row goes. Returns what is stored now, or null.
+   */
+  putAnimRating(r: { word: string; click: number; score?: number | null; comment?: string; act_hash: string }): AnimRating | null {
+    const old = this.db.prepare('SELECT score, comment FROM anim_ratings WHERE word = ? AND click = ?').get(r.word, r.click) as { score: number | null; comment: string } | undefined;
+    const score = r.score !== undefined ? r.score : (old?.score ?? null);
+    const comment = r.comment !== undefined ? r.comment : (old?.comment ?? '');
+    if (score === null && !comment) {
       this.db.prepare('DELETE FROM anim_ratings WHERE word = ? AND click = ?').run(r.word, r.click);
       return null;
     }
     const now = Date.now();
     this.db
-      .prepare('INSERT INTO anim_ratings (word, click, score, comment, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(word, click) DO UPDATE SET score = excluded.score, comment = excluded.comment, updated_at = excluded.updated_at')
-      .run(r.word, r.click, r.score, r.comment, now);
-    return { ...r, updated_at: now };
+      .prepare(
+        'INSERT INTO anim_ratings (word, click, score, comment, updated_at, act_hash) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(word, click) DO UPDATE SET score = excluded.score, comment = excluded.comment, updated_at = excluded.updated_at, act_hash = excluded.act_hash',
+      )
+      .run(r.word, r.click, score, comment, now, r.act_hash);
+    return { word: r.word, click: r.click, score, comment, updated_at: now, act_hash: r.act_hash };
   }
 
   close(): void {

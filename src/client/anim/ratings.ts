@@ -1,8 +1,11 @@
 /**
  * The animation viewer's ratings: all of them loaded at start, every change saved to the server (scores at once,
- * comments a moment after typing stops), one request per entry at a time with the latest state winning.
+ * comments a moment after typing stops). A request carries only the fields changed here, so saving a score never
+ * touches the stored comment and the other way round; and nothing is sent before the stored ratings have loaded,
+ * so nothing is overwritten unseen.
  */
 export type Score = -1 | 0 | 1;
+type Field = 'score' | 'comment';
 
 export interface Rating {
   word: string;
@@ -12,6 +15,8 @@ export interface Rating {
   score: Score | null;
   comment: string;
   updated_at?: number;
+  /** A short hash of the act when the rating was last changed (from the server). */
+  act_hash?: string;
 }
 
 export type SaveState = { state: 'idle' | 'saving' | 'saved' } | { state: 'error'; msg: string };
@@ -21,11 +26,19 @@ const COMMENT_DELAY_MS = 700;
 
 export class RatingStore {
   private readonly byWord = new Map<string, Map<number, Rating>>();
+  /** Fields changed here and not sent yet, by entry. */
+  private readonly dirty = new Map<string, Set<Field>>();
+  /** Requests on their way, by entry: the fields each one carries. */
+  private readonly inflight = new Map<string, Set<Field>[]>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
-  private readonly inflight = new Set<string>();
+  /** Entries changed again while a request for them was on its way. */
   private readonly again = new Set<string>();
+  /** Entries whose last request failed in a way that may pass (a flaky connection, a server error). */
   private readonly failed = new Set<string>();
   private retry: ReturnType<typeof setTimeout> | null = null;
+  private loading: Promise<void> | null = null;
+  /** Whether the stored ratings have loaded. Until then changes are kept here and nothing is sent. */
+  loaded = false;
   /** Save progress, for the "saved" line. */
   onSave: (s: SaveState) => void = () => undefined;
   /** Something changed (counts, filters). */
@@ -33,15 +46,39 @@ export class RatingStore {
   /** How many click entries there are to rate across every word (from the server), once loaded. */
   totalClicks: number | null = null;
 
-  /** Fetch every rating. Throws with the status on failure (401: the passcode is needed). */
-  async load(): Promise<void> {
+  /** @param clicksOf how many click entries a word's act has now: stored ratings of clicks past that are ignored. */
+  constructor(private readonly clicksOf: (word: string) => number = () => Infinity) {}
+
+  /**
+   * Fetch every rating. Throws with the status on failure (401: the passcode is needed). Changes made while the
+   * ratings were not loaded stay on top of what was stored, and are sent once this succeeds.
+   */
+  load(): Promise<void> {
+    return (this.loading ??= this.fetchAll().finally(() => (this.loading = null)));
+  }
+
+  private async fetchAll(): Promise<void> {
     const r = await fetch(API, { cache: 'no-store' });
     if (!r.ok) throw Object.assign(new Error(`could not load ratings (${r.status})`), { status: r.status });
     const body = (await r.json()) as { ratings: Rating[]; total_clicks?: number };
     this.totalClicks = typeof body.total_clicks === 'number' ? body.total_clicks : null;
+    const mine = [...this.dirty].map(([key, fields]) => ({ key, fields, r: this.get(...parseKey(key)) }));
     this.byWord.clear();
-    for (const x of body.ratings) this.put(x);
+    for (const x of body.ratings) if (x.click < this.clicksOf(x.word)) this.put(x);
+    for (const { key, fields, r } of mine) {
+      const [word, click] = parseKey(key);
+      const was = this.get(word, click);
+      this.put({
+        ...was,
+        word,
+        click,
+        score: fields.has('score') ? (r?.score ?? null) : (was?.score ?? null),
+        comment: fields.has('comment') ? (r?.comment ?? '') : (was?.comment ?? ''),
+      });
+    }
+    this.loaded = true;
     this.onChange();
+    for (const { key } of mine) if (!this.timers.has(key)) this.send(key);
   }
 
   get(word: string, click: number): Rating | undefined {
@@ -78,19 +115,22 @@ export class RatingStore {
 
   setScore(word: string, click: number, score: Score | null): void {
     const r = this.get(word, click);
-    if (r?.score === score) return;
-    this.put({ word, click, score, comment: r?.comment ?? '' });
+    if ((r?.score ?? null) === score) return;
+    this.put({ ...r, word, click, score, comment: r?.comment ?? '' });
+    const key = keyOf(word, click);
+    this.mark(key, 'score');
     this.onChange();
-    this.send(keyOf(word, click));
+    this.send(key);
   }
 
   /** Typing in the comment box: saved once typing pauses (or at `flush`). */
   setComment(word: string, click: number, comment: string): void {
     const r = this.get(word, click);
     if ((r?.comment ?? '') === comment) return;
-    this.put({ word, click, score: r?.score ?? null, comment });
-    this.onChange();
+    this.put({ ...r, word, click, score: r?.score ?? null, comment });
     const key = keyOf(word, click);
+    this.mark(key, 'comment');
+    this.onChange();
     const t = this.timers.get(key);
     if (t) clearTimeout(t);
     this.timers.set(
@@ -102,17 +142,22 @@ export class RatingStore {
     );
   }
 
-  /** Send whatever is waiting now (leaving a word, Enter in the comment box, the page closing). */
+  /**
+   * Send whatever is waiting now (leaving a word, Enter in the comment box). `leaving`: the page is going, so
+   * everything not known to be saved (waiting, failed, changed again, or on its way in a request the page may cut
+   * off) goes now, in requests that outlive the page.
+   */
   flush(leaving = false): void {
-    for (const [key, t] of this.timers) {
-      clearTimeout(t);
-      this.timers.delete(key);
-      this.send(key, leaving);
-    }
+    const keys = new Set(this.timers.keys());
+    for (const t of this.timers.values()) clearTimeout(t);
+    this.timers.clear();
+    if (leaving) for (const k of [...this.again, ...this.failed, ...this.inflight.keys()]) keys.add(k);
+    for (const k of keys) this.send(k, leaving);
   }
 
+  /** Changes not known to be saved yet (for a warning before the page closes). */
   get pending(): boolean {
-    return this.timers.size > 0 || this.inflight.size > 0 || this.failed.size > 0;
+    return this.dirty.size > 0 || this.inflight.size > 0;
   }
 
   private put(r: Rating): void {
@@ -123,39 +168,61 @@ export class RatingStore {
       return;
     }
     if (!m) this.byWord.set(r.word, (m = new Map()));
-    m.set(r.click, { word: r.word, click: r.click, score: r.score, comment: r.comment, updated_at: r.updated_at });
+    m.set(r.click, { word: r.word, click: r.click, score: r.score, comment: r.comment, updated_at: r.updated_at, act_hash: r.act_hash });
+  }
+
+  private mark(key: string, ...fields: Field[]): void {
+    let s = this.dirty.get(key);
+    if (!s) this.dirty.set(key, (s = new Set()));
+    for (const f of fields) s.add(f);
   }
 
   private send(key: string, keepalive = false): void {
-    if (this.inflight.has(key) && !keepalive) {
+    if (!this.loaded) {
+      // never write over ratings this page has not seen: load them first (which then sends what is waiting)
+      if (!keepalive) this.load().catch((e: Error) => this.onSave({ state: 'error', msg: `Not saved: ${e.message}. Ratings will not be saved.` }));
+      return;
+    }
+    const going = this.inflight.get(key) ?? [];
+    if (going.length && !keepalive) {
       this.again.add(key);
       return;
     }
-    const [word, clickStr] = key.split('\n');
-    const click = Number(clickStr);
+    const fields = new Set(this.dirty.get(key));
+    if (keepalive) for (const s of going) for (const f of s) fields.add(f);
+    if (!fields.size) return;
+    this.dirty.delete(key);
+    this.again.delete(key);
+    this.failed.delete(key);
+    const [word, click] = parseKey(key);
     const r = this.get(word, click);
-    const body = JSON.stringify({ word, click, score: r?.score ?? null, comment: r?.comment ?? '' });
-    this.inflight.add(key);
+    const body: { word: string; click: number; score?: Score | null; comment?: string } = { word, click };
+    if (fields.has('score')) body.score = r?.score ?? null;
+    if (fields.has('comment')) body.comment = r?.comment ?? '';
+    this.inflight.set(key, [...going, fields]);
     this.onSave({ state: 'saving' });
     let ok = false;
-    fetch(API, { method: 'PUT', headers: { 'content-type': 'application/json' }, body, keepalive })
+    fetch(API, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive })
       .then(async (res) => {
         if (!res.ok) {
           const msg = ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `${res.status}`;
           // a refusal (bad input, no passcode) will not get better by asking again; a server error might
           throw Object.assign(new Error(res.status === 401 ? 'the passcode is needed again: reload the page' : msg), { retry: res.status >= 500 });
         }
-        this.failed.delete(key);
         ok = true;
         const saved = ((await res.json()) as { rating: Rating | null }).rating;
         // keep what the server stamped, unless the entry changed again meanwhile
         const now = this.get(word, click);
-        if (saved && now && now.score === saved.score && now.comment.trim() === saved.comment) now.updated_at = saved.updated_at;
+        if (saved && now && now.score === saved.score && now.comment.trim() === saved.comment) {
+          now.updated_at = saved.updated_at;
+          now.act_hash = saved.act_hash;
+        }
       })
       .catch((e: Error & { retry?: boolean }) => {
         this.onSave({ state: 'error', msg: `Not saved: ${e.message}` });
         if (e.retry === false) return;
-        // try again in a while (a flaky connection)
+        // a flaky connection: these fields go again in a while (as they are by then)
+        this.mark(key, ...fields);
         this.failed.add(key);
         if (!this.retry)
           this.retry = setTimeout(() => {
@@ -164,13 +231,20 @@ export class RatingStore {
           }, 4000);
       })
       .finally(() => {
-        this.inflight.delete(key);
-        if (this.again.delete(key)) this.send(key);
-        else if (ok && !this.inflight.size && !this.failed.size) this.onSave({ state: 'saved' });
+        const left = (this.inflight.get(key) ?? []).filter((s) => s !== fields);
+        if (left.length) this.inflight.set(key, left);
+        else this.inflight.delete(key);
+        if (!left.length && this.again.delete(key)) this.send(key);
+        else if (ok && !this.inflight.size && !this.failed.size && !this.dirty.size) this.onSave({ state: 'saved' });
       });
   }
 }
 
 function keyOf(word: string, click: number): string {
   return `${word}\n${click}`;
+}
+
+function parseKey(key: string): [string, number] {
+  const i = key.lastIndexOf('\n');
+  return [key.slice(0, i), Number(key.slice(i + 1))];
 }

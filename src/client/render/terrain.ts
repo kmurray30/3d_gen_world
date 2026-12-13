@@ -311,7 +311,7 @@ export class TerrainView {
       scribble(path.pts, path.width, 'rgba(120,90,50,0.18)', 6);
     }
     // plaza: cobbles in a circle
-    const plaza = spec.pads.find((p) => p.r !== undefined);
+    const plaza = spec.pads.find((p) => p.r !== undefined && !p.bare);
     if (plaza?.r) {
       const [cx, cy] = P(plaza.x, plaza.z);
       ctx.fillStyle = '#7a6a52';

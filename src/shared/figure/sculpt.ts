@@ -253,7 +253,7 @@ export function standsApart(p: FigPart, fig: Figure): boolean {
 
 /** Which parts melt into the skin. */
 function melts(p: FigPart, cell: number, fig: Figure): boolean {
-  if (p.scale === 0 || p.role === 'eye' || p.role === 'glow' || p.role === 'face' || p.role === 'label' || p.only === 'paper') return false;
+  if (p.scale === 0 || p.glass || p.role === 'eye' || p.role === 'glow' || p.role === 'face' || p.role === 'label' || p.only === 'paper') return false;
   if (standsApart(p, fig)) return false;
   return Math.min(...p.size) >= cell * 2.2;
 }

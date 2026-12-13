@@ -109,7 +109,7 @@ const car = (b: M, o: CarO): M => {
   const nose = o.nose ?? 0.78;
   b.loft([W, belt - floor, L], [0, (belt + floor) / 2, 0], [[0, 0.95, 0.86, 0.04], [0.05, 1, 1, 0], [0.93, 1, 1, 0], [1, 0.9, nose, (nose - 1) / 2]], { color: o.color, boxy: o.boxy ?? 0.8, name: 'body' });
   const hood = o.hood ?? 0.24, tail = o.tail ?? 0.08, cl = L * (1 - hood - tail), cz = -L / 2 + L * tail + cl / 2;
-  b.loft([W * 0.93, (H - belt) * 2, cl], [0, belt, cz], [[0, 0.86, 0.82], [0.1, 0.98, 1], [0.84, 1, 1], [1, 0.92, 0.3]], { color: glass, cut: 'top', boxy: 0.78, parent: 'body', edge: S })
+  b.loft([W * 0.93, (H - belt) * 2, cl], [0, belt, cz], [[0, 0.86, 0.82], [0.1, 0.98, 1], [0.84, 1, 1], [1, 0.92, 0.3]], { color: glass, cut: 'top', boxy: 0.78, parent: 'body', edge: S, glass: true })
     .box([W * 0.86, 0.06, cl * 0.74], [0, H - 0.025, cz - cl * 0.05], { color: o.color, parent: 'body', round: 0.4 });
   for (const z of o.pillars ?? []) b.box([W * 0.95, (H - belt) * 0.86, 0.11], [0, belt + (H - belt) * 0.45, z], { color: o.color, parent: 'body', edge: S, round: 0.3 });
   b.box([W * 1.02, 0.2, 0.18], [0, floor + 0.1, L / 2], { color: bump, edge: S, round: 0.4, parent: 'body' })

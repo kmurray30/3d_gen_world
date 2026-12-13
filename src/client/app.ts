@@ -25,10 +25,22 @@ import { WorldsPanel } from './ui/worlds-panel';
 import { createWorld, displayName, goToWorld, lastWorld, listWorlds, presetWorldSlug, recordVisit, rememberPresetWorld, takeFreshFlag } from './app/worlds';
 import { GameSounds } from './audio/sounds';
 import { SOUND_MODES } from './audio/mixer';
+import { Traffic } from './traffic';
+import { DriveButton, DriveController, drawDistance, driveInput, townSprites } from './drive';
 
 declare global {
   interface Window {
-    __game?: { world: World; engine: Engine; scene: SceneView; player: PlayerController; store: WorldStore; camera: CameraRig; sounds: GameSounds };
+    __game?: {
+      world: World;
+      engine: Engine;
+      scene: SceneView;
+      player: PlayerController;
+      store: WorldStore;
+      camera: CameraRig;
+      sounds: GameSounds;
+      traffic: Traffic | null;
+      drive: DriveController | null;
+    };
   }
 }
 
@@ -343,6 +355,29 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     return false;
   };
   const touch = coarse ? new TouchInput(canvas, hudRoot) : null;
+  // Everytown's traffic, and driving any car you walk up to (E, or the Drive button)
+  let traffic: Traffic | null = null;
+  let drive: DriveController | null = null;
+  let driveButton: DriveButton | null = null;
+  const streets = atlas ? (world as World & { town?: TownMap }).town?.streets : undefined;
+  if (streets) {
+    const sprite = townSprites(engine);
+    traffic = new Traffic(engine, streets, { viewDistance: (e) => drawDistance(scene, e), sprite });
+    traffic.spawnAll(engine.world.player.pos);
+    drive = new DriveController(engine, traffic, {
+      avatarWord: config.avatar?.word ?? 'you',
+      sprite,
+      onChange: (driving) => {
+        if (driving)
+          hud.setHint(coarse ? 'Left thumb: drive and steer (pull back to brake and reverse). Right thumb: look.' : 'W/S drive and brake, A/D steer, Space handbrake, E get out, mouse looks round');
+        else if (coarse) hud.setHint('Left thumb: walk, push further to run. Right thumb: look. Tap a thing to poke it.');
+        else desktop.onLockChange?.(desktop.locked);
+      },
+      onCrash: (k) => (scene.effects.shake = Math.max(scene.effects.shake, 0.35 * k)),
+      onMessage: (text) => hud.toast(text, 'info', 2000),
+    });
+    driveButton = new DriveButton(hudRoot, () => drive?.toggle(), !coarse);
+  }
   if (!coarse) {
     // no overlay over the scene: the hint line says what a click does while the mouse is free
     const hint = (locked: boolean) =>
@@ -362,6 +397,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       else if (code === 'KeyL') cycleLook();
       else if (code === 'KeyT') cycleTime();
       else if (code === 'KeyM') cycleSound();
+      else if (code === 'KeyE') drive?.toggle();
     };
   } else {
     hud.setHint('Left thumb: walk, push further to run. Right thumb: look. Tap a thing to poke it.');
@@ -399,7 +435,11 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     const [lo, hi] = rig.pitchLimits;
     player.pitchLimits = [lo, hi];
     let moving = false;
-    if (rig.drivesPlayer) {
+    const driving = !!drive?.active;
+    if (driving) {
+      drive!.update(dt, driveInput(move, desktop.upAxis > 0));
+      desktop.consumeJump();
+    } else if (rig.drivesPlayer) {
       const before: [number, number] = [p.pos[0], p.pos[2]];
       player.update(dt, move, look, sens, desktop.sprint, desktop.consumeJump());
       const dx = p.pos[0] - before[0];
@@ -412,7 +452,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       desktop.consumeJump();
       engine.collidePlayer();
     }
-    const cam = rig.update(dt, p, look, sens, { move, up: desktop.upAxis, fast: desktop.sprint });
+    const cam = driving ? drive!.camera(dt, look, sens) : rig.update(dt, p, look, sens, { move, up: desktop.upAxis, fast: desktop.sprint });
+    if (drive) driveButton?.set(drive.tick(dt), driving);
     if (!coarse) {
       const id = desktop.locked ? scene.pick(0, 0) : null;
       const e = id ? engine.world.get(id) : undefined;
@@ -420,6 +461,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       hud.setTarget(e ? e.label : null);
       hud.setCrosshair(desktop.locked, !!e);
     }
+    traffic?.update(dt, p.pos);
     engine.update(dt);
     store.tick();
     if (scene.sky.time !== engine.world.sky) {
@@ -428,8 +470,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     }
     scene.setTerrain(engine.world.terrain);
     scene.sync(engine.world, dt, cam);
-    scene.updateAvatar(p, rig.showsAvatar, moving, faceDir, cam, dt);
-    scene.updateFades(cam, p, rig.mode !== 'first');
+    scene.updateAvatar(p, rig.showsAvatar && !driving, moving, faceDir, cam, dt);
+    scene.updateFades(cam, p, rig.mode !== 'first' || driving);
     scene.render(cam, dt);
     sounds!.update({
       dt,
@@ -440,13 +482,13 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       jumped: player.jumped,
       landed: player.landed,
       standing: player.ground,
-      walking: rig.drivesPlayer,
+      walking: rig.drivesPlayer && !driving,
       glow: scene.sky.glow,
     });
   };
   requestAnimationFrame(loop);
   void sounds.mixer.load().then(refreshViewLabels);
-  window.__game = { world, engine, scene, player, store, camera: rig, sounds };
+  window.__game = { world, engine, scene, player, store, camera: rig, sounds, traffic, drive };
 }
 
 /** Phones and tablets: coarse pointer, or touch points without hover. Touch laptops keep desktop controls. */

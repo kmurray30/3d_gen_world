@@ -19,6 +19,8 @@ export interface PadSpec {
   rot?: number;
   /** Width of the slope that blends back into the hills. */
   blend: number;
+  /** Shapes the ground only: a circle pad is otherwise painted as a cobbled plaza. */
+  bare?: boolean;
 }
 
 export interface RoadSpec {

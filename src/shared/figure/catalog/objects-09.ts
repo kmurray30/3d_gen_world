@@ -53,7 +53,7 @@ function car(b: M, o: CarOpts): M {
   b.loft([W, bh, L], [0, low + bh / 2, 0], [[0, 0.9, tail, (tail - 1) / 2 + 0.1], [0.05, 0.98, 0.96, 0], [0.5, 1, 1, 0], [0.9, 0.98, 0.92, -0.03], [1, 0.9, nose, (nose - 1) / 2]], { color, boxy: 0.78, name: 'body', edge: 'soft' });
   const z0 = -L / 2 + o.cab[0] * L, z1 = -L / 2 + o.cab[1] * L, cl = z1 - z0, cz = (z0 + z1) / 2;
   const [rb, rf] = o.rake ?? [0.25, 0.35];
-  b.loft([W * 0.88, (H - belt) * 2, cl], [0, belt - 0.01, cz], [[0, 0.82, 0.25], [rb, 0.92, 1], [1 - rf, 0.92, 1], [1, 0.84, 0.25]], { color: gl, cut: 'top', boxy: 0.7, name: 'cabin', edge: 'sharp' });
+  b.loft([W * 0.88, (H - belt) * 2, cl], [0, belt - 0.01, cz], [[0, 0.82, 0.25], [rb, 0.92, 1], [1 - rf, 0.92, 1], [1, 0.84, 0.25]], { color: gl, cut: 'top', boxy: 0.7, name: 'cabin', edge: 'sharp', glass: true });
   // roof panel and pillars in body colour over the glass
   const rl = cl * (1 - rb - rf) * 0.98;
   b.box([W * 0.8, 0.05, rl], [0, H - 0.02, z0 + cl * (rb + (1 - rb - rf) / 2)], { color: o.roof ?? color, round: 0.6, parent: 'cabin' });

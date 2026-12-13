@@ -13,7 +13,7 @@
  */
 import type { Entity, Vec3, World } from '../types';
 import type { DecalResolver, Structure } from '../structure/types';
-import { hillHeight, rawHeight, type PathSpec, type PadSpec, type RoadSpec, type SurfaceSpec, type TerrainSpec } from '../terrain/field';
+import { TerrainField, hillHeight, type PathSpec, type PadSpec, type RoadSpec, type SurfaceSpec, type TerrainSpec } from '../terrain/field';
 import { Parts } from '../structure/build';
 import { generate } from '../structure/index';
 import { townBuilding } from '../structure/gen/house';
@@ -187,14 +187,15 @@ function layoutRegion(zone: Zone, plans: VenuePlan[], spacer = 0, boulevard = 0,
     if (facesSouth) {
       const sz = z + STREET / 2;
       // the plaza row's street stops either side of the plaza
-      if (plazaRow) for (const [a, b] of [[0, width / 2 - spacer / 2], [width / 2 + spacer / 2, width]]) streets.push({ pts: [[a, sz], [b, sz]], width: STREET - 3.2 });
-      else streets.push({ pts: [[0, sz], [width, sz]], width: STREET - 3.2 });
+      // each street runs on to the middle of the avenues either side, so it meets them
+      if (plazaRow) for (const [a, b] of [[-AVENUE / 2, width / 2 - spacer / 2], [width / 2 + spacer / 2, width + AVENUE / 2]]) streets.push({ pts: [[a, sz], [b, sz]], width: STREET - 3.2 });
+      else streets.push({ pts: [[-AVENUE / 2, sz], [width + AVENUE / 2, sz]], width: STREET - 3.2 });
       z += STREET;
     } else z += 2;
     if (!plazaRow) boulevardEnd = z;
   });
   // the boulevard runs up the middle as far as the plaza
-  if (boulevard) streets.push({ pts: [[width / 2, 0], [width / 2, spacer ? boulevardEnd : z]], width: boulevard - 3.2 });
+  if (boulevard) streets.push({ pts: [[width / 2, -AVENUE / 2], [width / 2, spacer ? boulevardEnd : z]], width: boulevard - 3.2 });
   return { zone, plans, at, streets, w: width, d: Math.max(20, z), southStreet: rows.length > 0 && (rows.length - 1) % 2 === 0 && z >= 20 };
 }
 
@@ -379,17 +380,41 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   const padOf = new Map<VenuePlan, number>();
   const pads: PadSpec[] = terrain.pads;
   const streets: PathSpec[] = [...avenues];
+  // each district is one level terrace at the height of the hill under its middle (lots side by side never step
+  // up or down against each other, and its own streets are level too); the avenues between take up the slopes
+  const levelOf = new Map<PathSpec, number>();
+  let plazaH: number | null = null;
   for (const { region, ox, oz: rz } of placed) {
-    for (const s of region.streets) streets.push({ pts: s.pts.map(([x, z]) => [x + ox, z + rz] as [number, number]), width: s.width });
+    const h = hillAt(ox + region.w / 2, rz + region.d / 2);
+    if (region.zone === 'downtown') plazaH = h;
+    for (const s of region.streets) {
+      const st: PathSpec = { pts: s.pts.map(([x, z]) => [x + ox, z + rz] as [number, number]), width: s.width };
+      streets.push(st);
+      levelOf.set(st, h);
+    }
     for (const { plan, x, z, yaw } of region.at) {
-      const h = hillAt(x + ox, z + rz);
       padOf.set(plan, h);
-      pads.push({ x: x + ox, z: z + rz, hw: plan.w / 2 + 0.8, hd: plan.d / 2 + 0.8, rot: yaw, h, blend: 5 });
+      pads.push({ x: x + ox, z: z + rz, hw: plan.w / 2 + 0.8, hd: plan.d / 2 + 0.8, rot: yaw, h, blend: 7 });
     }
   }
-  const plazaH = hillAt(plaza.x, plaza.z);
-  pads.push({ x: plaza.x, z: plaza.z, r: plaza.r + 1.5, h: plazaH, blend: 6 });
-  // streets as roads: points every 6 m at the hill's height, smoothed into easy grades
+  plazaH ??= hillAt(plaza.x, plaza.z);
+  // (the town paints its own paved plaza, so this pad only levels the ground)
+  pads.push({ x: plaza.x, z: plaza.z, r: plaza.r + 1.5, h: plazaH, blend: 6, bare: true });
+  const lotPads = pads.slice();
+  /** An avenue's height beside the terraces near it (their mean, nearer ones counting more), else the hill's. */
+  const besideTerraces = (x: number, z: number): number => {
+    let s = 0, wsum = 0;
+    for (const p of lotPads) {
+      const d = p.r !== undefined ? Math.max(0, Math.hypot(x - p.x, z - p.z) - p.r) : Math.hypot(Math.max(0, Math.abs(x - p.x) - (p.hw ?? 0)), Math.max(0, Math.abs(z - p.z) - (p.hd ?? 0)));
+      if (d > 14) continue;
+      const w = 1 / (d + 1);
+      s += w * p.h;
+      wsum += w;
+    }
+    return wsum ? s / wsum : hillAt(x, z);
+  };
+  // streets as roads: points every 6 m; a district's own streets at its level, the avenues beside the terraces
+  // they pass (or over the hills where there are none), smoothed into easy grades
   for (const st of streets) {
     const pts: Array<[number, number]> = [];
     for (let i = 0; i + 1 < st.pts.length; i++) {
@@ -399,7 +424,8 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
       for (let k = 0; k < n; k++) pts.push([ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n]);
     }
     pts.push(st.pts[st.pts.length - 1]);
-    const raw = pts.map(([x, z]) => hillAt(x, z));
+    const level = levelOf.get(st);
+    const raw = pts.map(([x, z]) => level ?? besideTerraces(x, z));
     const road: RoadSpec = { width: st.width + 2.4, bare: true, pts: pts.map(([x, z], i) => {
       let s = 0, c = 0;
       for (let k = Math.max(0, i - 4); k <= Math.min(raw.length - 1, i + 4); k++) (s += raw[k]), c++;
@@ -407,8 +433,10 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
     }) };
     terrain.roads.push(road);
   }
-  /** The ground at a spot (once pads and roads are in): for things on the pavements, the plaza, the junctions. */
-  const groundAt = (x: number, z: number) => Math.round(rawHeight(terrain, x, z) * 100) / 100;
+  /** The ground at a spot, as the game will have it (its grid, so a thing on a slope neither floats nor sinks):
+   *  for things on the pavements, the plaza, the junctions. Made on first use, once the sea is in. */
+  let field: TerrainField | null = null;
+  const groundAt = (x: number, z: number) => Math.round((field ??= new TerrainField(terrain)).height(x, z) * 100) / 100;
 
   // 5. entities
   const entities: Entity[] = [];
@@ -507,8 +535,13 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
     cursor = startX + Math.max(widest, sx, 40) + 16;
   }
 
-  // the sea reaches past the farthest boat, and the land goes on past the sea's far shore
+  // the land goes on past the sea's far shore: its final size, set now (the hills settle toward the edge, so the
+  // ground under anything placed from here on depends on it)
+  const size = Math.ceil(Math.max(half + 60, seaFar + 70));
+  terrain.size = size;
+  // the sea reaches past the farthest boat
   const ponds: TerrainSpec['ponds'] = [{ x: 0, z: (seaZ + seaFar + 24) / 2, rx: half + 40, rz: (seaFar + 24 - seaZ) / 2, rot: 0, depth: 3 }];
+  terrain.ponds = ponds;
 
   // 6. street things along the avenues: furniture on the pavement, vehicles at the kerb, people walking
   const kerb: Array<{ x: number; z: number; yaw: number }> = [];
@@ -565,14 +598,14 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   if (fountain) entities.push(structureEntity('plaza_fountain', 'fountain', fountain, [plaza.x, plazaH, plaza.z], 0, now, 'fountain'));
   for (const [dx, dz, yaw] of [[-9, 6, 90], [9, 6, -90], [-9, -6, 90], [9, -6, -90]] as Array<[number, number, number]>) {
     const bench = generate('bench', {}, 5, decals);
-    if (bench) entities.push(structureEntity(id('bench'), 'bench', bench, [plaza.x + dx, plazaH, plaza.z + dz], yaw, now, 'bench'));
+    if (bench) entities.push(structureEntity(id('bench'), 'bench', bench, [plaza.x + dx, groundAt(plaza.x + dx, plaza.z + dz), plaza.z + dz], yaw, now, 'bench'));
   }
   for (const [dx, dz] of [[-plaza.r + 2, -plaza.r + 2], [plaza.r - 2, -plaza.r + 2], [-plaza.r + 2, plaza.r - 2], [plaza.r - 2, plaza.r - 2]]) {
     const lamp = generate('lamppost', {}, 5, decals);
-    if (lamp) entities.push(structureEntity(id('lamp'), 'lamppost', lamp, [plaza.x + dx, plazaH, plaza.z + dz], 0, now, 'lamppost'));
+    if (lamp) entities.push(structureEntity(id('lamp'), 'lamppost', lamp, [plaza.x + dx, groundAt(plaza.x + dx, plaza.z + dz), plaza.z + dz], 0, now, 'lamppost'));
   }
   const name = generate('signboard', { text: 'WELCOME TO EVERYTOWN' }, 1, decals);
-  if (name) entities.push(structureEntity('plaza_sign', 'sign', name, [plaza.x, plazaH, plaza.z + plaza.r - 4], 0, now, 'welcome to everytown'));
+  if (name) entities.push(structureEntity('plaza_sign', 'sign', name, [plaza.x, groundAt(plaza.x, plaza.z + plaza.r - 4), plaza.z + plaza.r - 4], 0, now, 'welcome to everytown'));
 
   // 9. signposts at junctions, maps at the plaza and at each zone's way in
   const venuesSeen = lots.filter((l) => l.title !== 'House' && l.title !== 'Backyard');
@@ -582,7 +615,8 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
     const [[bx0, bz0], [bx1, bz1]] = b2.pts as Array<[number, number]>;
     if (ax0 === ax1 && bz0 === bz1) {
       const x = ax0, z = bz0;
-      if (z >= Math.min(az0, az1) && z <= Math.max(az0, az1) && x >= Math.min(bx0, bx1) && x <= Math.max(bx0, bx1)) junctions.push({ x: x + AVENUE / 2 + 1.5, z: z + AVENUE / 2 + 1.5 });
+      // on the corner of the pavements (between the road's edge and the lots, which start at the kerb)
+      if (z >= Math.min(az0, az1) && z <= Math.max(az0, az1) && x >= Math.min(bx0, bx1) && x <= Math.max(bx0, bx1)) junctions.push({ x: x + AVENUE / 2 - 0.75, z: z + AVENUE / 2 - 0.75 });
     }
   }
   junctions.push({ x: plaza.x + 6, z: plaza.z - plaza.r + 3 });
@@ -605,9 +639,15 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   // the plaza's map stands on the plaza (its south edge is the avenue's middle), the districts' inside their edge
   const mapsAt: Array<{ x: number; z: number; yaw: number }> = [{ x: plaza.x - 8, z: plaza.z + plaza.r - 11, yaw: 0 }];
   // each district's map stands just inside its south edge, beside the middle, clear of the avenue
-  for (const { region, ox, oz: rz } of placed) mapsAt.push({ x: ox + region.w / 2 + (region.zone === 'downtown' ? PLAZA / 2 + 6 : 4), z: rz + region.d - (region.southStreet ? 0 : 3), yaw: 0 });
+  for (const { region, ox, oz: rz } of placed) mapsAt.push({ x: ox + region.w / 2 + (region.zone === 'downtown' ? PLAZA / 2 + 6 : 4), z: rz + region.d - (region.southStreet ? 0 : 1), yaw: 0 });
   for (const mp of mapsAt) entities.push(structureEntity(id('map'), 'map', mapBoard(decals, mp.x, mp.z, mp.yaw), [mp.x, groundAt(mp.x, mp.z), mp.z], mp.yaw, now, 'map'));
 
+  /** How far a spot is from a segment of a street's centre line. */
+  const segDist = (x: number, z: number, [ax, az]: number[], [bx, bz]: number[]) => {
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
+    return Math.hypot(x - ax - dx * t, z - az - dz * t);
+  };
   // 10. trees along the avenues, between the things on the pavements (they share one model each, and are only
   // scenery: no name tags)
   const TREES = ['tree', 'pine tree', 'tree', 'bush'].filter((w) => getFigure(w));
@@ -622,6 +662,8 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
           const x = x0 + ux * t - uz * side * (s.width / 2 + 0.85), z = z0 + uz * t + ux * side * (s.width / 2 + 0.85);
           if (Math.hypot(x - plaza.x, z - plaza.z) < plaza.r + 3) continue;
           if (junctions.some((j) => Math.hypot(j.x - x, j.z - z) < AVENUE)) continue;
+          // nor where a street comes in
+          if (streets.some((o) => o !== s && o.pts.some((_, k) => k > 0 && segDist(x, z, o.pts[k - 1], o.pts[k]) < o.width / 2 + 1.6))) continue;
           const word = TREES[ti++ % TREES.length];
           const f = getFigure(word)!;
           const e = makeEntity({ id: id('tree'), word, kind: 'object', heightM: f.heightM, pos: [Math.round(x * 100) / 100, groundAt(x, z), Math.round(z * 100) / 100] }, resolve, now);
@@ -648,11 +690,6 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
       const su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v);
       return (hash(i, j) * (1 - su) + hash(i + 1, j) * su) * (1 - sv) + (hash(i, j + 1) * (1 - su) + hash(i + 1, j + 1) * su) * sv;
     };
-    const segDist = (x: number, z: number, [ax, az]: number[], [bx, bz]: number[]) => {
-      const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
-      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
-      return Math.hypot(x - ax - dx * t, z - az - dz * t);
-    };
     const clear = (x: number, z: number) => {
       if (Math.hypot(x - plaza.x, z - plaza.z) < plaza.r + 6) return false;
       for (const l of lots) {
@@ -678,9 +715,7 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
       }
   }
 
-  // 11. the ground spec, finished: its size takes in the sea, which it carves out of the land
-  const size = Math.ceil(Math.max(half + 60, seaFar + 70));
-  terrain.size = size;
+  // 11. the ground spec, finished: the sea, which it carves out of the land, and what is painted on it
   terrain.ponds = ponds;
   terrain.streets = streets;
   terrain.surfaces = surfaces;
@@ -688,7 +723,7 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   const world: World & { town: TownMap } = {
     slug: 'town',
     rev: 1,
-    player: { pos: [plaza.x, plazaH, plaza.z + plaza.r - 1], yaw: 0, pitch: 0 },
+    player: { pos: [plaza.x, groundAt(plaza.x, plaza.z + plaza.r - 1), plaza.z + plaza.r - 1], yaw: 0, pitch: 0 },
     entities,
     createdAt: now,
     preset: 'town',

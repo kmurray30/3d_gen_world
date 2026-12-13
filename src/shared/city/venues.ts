@@ -429,13 +429,15 @@ function lotPlan(key: string, place: PlaceId, items: TownItem[], decals: Decals)
   // staff stand inside the fence, left of the gate, as many to a row as fit
   const lotRow = Math.max(1, Math.floor((W / 2 - 5 / 2 - 2.6) / 1.1));
   const front = 3.6 + (staff.length ? 1.5 + (Math.ceil(staff.length / lotRow) - 1) * 1.2 : 0);
-  const D = Math.max(10, packed.d + front + 1.5);
+  // the airport's runway runs across the back of its own lot (out past it, it would lie over the avenue)
+  const runway = place === 'airport' ? 20 : 0;
+  const D = Math.max(10, packed.d + front + 1.5 + runway);
   const b = new Parts(decals);
   frame(b, W, D);
   const placed: Placed[] = [];
   const surfaces: LocalSurface[] = [{ x: 0, z: 0, hw: W / 2, hd: D / 2, color: floorColor, marks: LOT_FLOOR[place]?.[1] }];
-  if (place === 'airport') surfaces.push({ x: 0, z: -D / 2 - 14, hw: W / 2 + 20, hd: 9, color: '#55585d', marks: 'runway' });
-  layRows(packed, -D / 2 + 1.5, aisle, b, placed, surfaces);
+  if (runway) surfaces.push({ x: 0, z: -D / 2 + 1 + (runway - 2) / 2, hw: W / 2 - 1, hd: (runway - 2) / 2, color: '#55585d', marks: 'runway' });
+  layRows(packed, -D / 2 + 1.5 + runway, aisle, b, placed, surfaces);
   // a fence round it with a gate at the front, and the name over the gate
   const fenceColor = place === 'military_base' ? '#6a6a4a' : place === 'castle' ? '#8f8c86' : '#8a6440';
   const fenceMat: MaterialName = place === 'castle' ? 'stone' : place === 'military_base' || place === 'power_plant' || place === 'dump' || place === 'construction_site' ? 'metal' : 'plank';

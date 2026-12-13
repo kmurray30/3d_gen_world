@@ -23,7 +23,7 @@ body.anim-view #scene:active { cursor: grabbing; }
 .anim-suggest {
   position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 5; margin: 0; padding: 4px; list-style: none;
   background: #fff; border: 3px solid var(--ink); border-radius: 10px; box-shadow: 3px 4px 0 rgba(43,43,43,.25);
-  max-height: 50dvh; overflow-y: auto;
+  max-height: 50dvh; overflow-y: auto; overscroll-behavior: contain;
 }
 .anim-suggest li { display: flex; flex-direction: column; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
 .anim-suggest li span { font-size: 12px; color: #666; }

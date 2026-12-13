@@ -237,10 +237,12 @@ export class FigureView {
         if (showing !== want) {
           const sc = sculptFor(this.fig.key, this.camDistance, want);
           if (sc) {
+            // the new level is built (and so held) before the old one lets go, which could evict it
+            const next = new CelFigure(this.fig, this.id, sc, want);
             this.inner.remove(this.toon.group);
             this.toon.dispose();
-            this.toon = new CelFigure(this.fig, this.id, sc, want);
-            this.inner.add(this.toon.group);
+            this.toon = next;
+            this.inner.add(next.group);
             if (this.alpha !== 1) this.toon.setOpacity(this.alpha);
             this.celPending = false;
           }

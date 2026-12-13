@@ -27,7 +27,9 @@ test('start screen -> Animations: search, setup, play, flip, rate with a comment
   // search with suggestions
   await page.fill('.anim-search input', 'toaster');
   await expect(page.locator('.anim-suggest li[data-word="toaster"]')).toBeVisible();
-  await page.press('.anim-search input', 'Enter');
+  // a tap on a suggestion picks it (a drag would scroll the list); a keyboard takes the top one with Enter
+  if (isMobile) await page.tap('.anim-suggest li[data-word="toaster"]');
+  else await page.press('.anim-search input', 'Enter');
   await expect(page.locator('.anim-name')).toHaveText('toaster');
   await expect(page.locator('.anim-where')).toContainText('Kitchen');
   await expect(page.locator('.anim-click')).toHaveText('Click 1 of 3');
@@ -36,16 +38,28 @@ test('start screen -> Animations: search, setup, play, flip, rate with a comment
   // reset: a fresh toaster with its setup run, so bread sits in both slots
   await page.click('[data-act=reset]');
   expect(await kids(page)).toEqual(['slice of bread', 'slice of bread']);
-  // play: the lever goes down and the bread comes up as toast
+  // play: the lever goes down and the bread comes up as toast, starting only once the fresh model is on screen
+  await page.evaluate(() => {
+    const a = (window as any).__anim;
+    const run = a.runClick;
+    a.runClick = function (this: any, k: number) {
+      (window as any).__modelThere = a.scene.figures.has(a.mainId);
+      return run.call(this, k);
+    };
+  });
   await page.click('[data-act=play]');
   expect(await page.evaluate(() => (window as any).__anim.playing)).toBe(true);
   await page.waitForFunction(() => {
     const a = (window as any).__anim;
     return a.engine.world.children(a.mainId).filter((e: any) => e.word === 'toast').length === 2;
   }, null, { timeout: 30_000 });
+  expect(await page.evaluate(() => (window as any).__modelThere)).toBe(true);
 
   // flipping through clicks and words (keys on a keyboard, buttons on a phone)
   if (!isMobile) {
+    // the auto-advance checkbox, ticked and unticked, does not keep the keys for itself
+    await page.click('.anim-auto input');
+    await page.click('.anim-auto input');
     await page.keyboard.press('ArrowDown');
     await expect(page.locator('.anim-click')).toHaveText('Click 2 of 3');
     // the second click starts from what the first one made: toast in the slots

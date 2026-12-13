@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { createApp } from '../../src/server/app';
 import { Db } from '../../src/server/db';
@@ -7,7 +10,7 @@ import { Vocab } from '../../src/server/vocab';
 
 const vocab = Vocab.load(path.resolve('assets/manifest.json'));
 const put = (body: unknown, cookie?: string) => ({ method: 'PUT', body: JSON.stringify(body), headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) } });
-type Rating = { word: string; click: number; score: number | null; comment: string; updated_at: number };
+type Rating = { word: string; click: number; score: number | null; comment: string; updated_at: number; act_hash: string };
 
 describe('animation ratings', () => {
   it('stores, updates, lists and deletes ratings per word and click entry', async () => {
@@ -22,7 +25,7 @@ describe('animation ratings', () => {
     expect(a.status).toBe(200);
     expect(((await a.json()) as { rating: Rating }).rating).toMatchObject({ word: 'toaster', click: 0, score: 1, comment: 'lovely pop' });
     expect((await app.request('/api/anim-ratings', put({ word: 'toaster', click: 1, score: -1 }))).status).toBe(200);
-    expect((await app.request('/api/anim-ratings', put({ word: 'dog', click: 0, score: null, comment: 'tail should wag faster' }))).status).toBe(200);
+    expect((await app.request('/api/anim-ratings', put({ word: 'dog', click: 0, comment: 'tail should wag faster' }))).status).toBe(200);
     // latest wins
     expect((await app.request('/api/anim-ratings', put({ word: 'toaster', click: 1, score: 0, comment: 'smoke is thin' }))).status).toBe(200);
 
@@ -34,11 +37,26 @@ describe('animation ratings', () => {
       ['toaster', 1, 0, 'smoke is thin'],
     ]);
     expect(all.ratings.every((r) => typeof r.updated_at === 'number' && r.updated_at > 0)).toBe(true);
+    // which version of the act each was judged on: a short hash of its setup and that click's steps
+    expect(all.ratings.every((r) => /^[0-9a-f]{8}$/.test(r.act_hash))).toBe(true);
+    expect(all.ratings[1].act_hash).not.toBe(all.ratings[2].act_hash);
 
-    // no score and no comment: gone
+    // only the fields given change: a score keeps the comment, a comment keeps the score
+    const score = await app.request('/api/anim-ratings', put({ word: 'toaster', click: 0, score: -1 }));
+    expect(((await score.json()) as { rating: Rating }).rating).toMatchObject({ score: -1, comment: 'lovely pop' });
+    const note = await app.request('/api/anim-ratings', put({ word: 'toaster', click: 0, comment: 'pops too early' }));
+    expect(((await note.json()) as { rating: Rating }).rating).toMatchObject({ score: -1, comment: 'pops too early' });
+    // clearing one leaves the other; clearing the last one left removes the rating
+    const unscored = await app.request('/api/anim-ratings', put({ word: 'toaster', click: 1, score: null }));
+    expect(((await unscored.json()) as { rating: Rating }).rating).toMatchObject({ score: null, comment: 'smoke is thin' });
+    const cleared = await app.request('/api/anim-ratings', put({ word: 'toaster', click: 1, comment: '' }));
+    expect(((await cleared.json()) as { rating: Rating | null }).rating).toBeNull();
+    expect(((await (await app.request('/api/anim-ratings')).json()) as { count: number }).count).toBe(2);
+
+    // no score and no comment, both given: gone whatever was stored
     const del = await app.request('/api/anim-ratings', put({ word: 'dog', click: 0, score: null, comment: '' }));
     expect(((await del.json()) as { rating: Rating | null }).rating).toBeNull();
-    expect(((await (await app.request('/api/anim-ratings')).json()) as { count: number }).count).toBe(2);
+    expect(((await (await app.request('/api/anim-ratings')).json()) as { count: number }).count).toBe(1);
   });
 
   it('rejects bad input', async () => {
@@ -48,6 +66,11 @@ describe('animation ratings', () => {
       { word: 'toaster', click: -1, score: 1 },
       { word: 'toaster', click: 1.5, score: 1 },
       { word: 'toaster', click: 99, score: 1 },
+      // toaster's act has 3 click entries (0, 1, 2), dog's 2
+      { word: 'toaster', click: 3, score: 1 },
+      { word: 'dog', click: 2, comment: 'no such click' },
+      // nothing to change
+      { word: 'toaster', click: 0 },
       { word: 'toaster', click: 0, score: 2 },
       { word: 'toaster', click: 0, score: '1' },
       { word: 'toaster', click: 0, score: 1, comment: 'x'.repeat(1001) },
@@ -59,6 +82,19 @@ describe('animation ratings', () => {
     expect((await app.request('/api/anim-ratings', { method: 'PUT', body: '{nope', headers: { 'content-type': 'application/json' } })).status).toBe(400);
     expect((await app.request('/api/anim-ratings', put({ word: 'toaster', click: 0, score: 1, comment: 'x'.repeat(1000) }))).status).toBe(200);
     expect(((await (await app.request('/api/anim-ratings')).json()) as { count: number }).count).toBe(1);
+  });
+
+  it('adds the act hash column to a table made before it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anim-db-'));
+    const file = path.join(dir, 'old.db');
+    const old = new DatabaseSync(file);
+    old.exec("CREATE TABLE anim_ratings (word TEXT NOT NULL, click INTEGER NOT NULL, score INTEGER, comment TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL, PRIMARY KEY (word, click)); INSERT INTO anim_ratings VALUES ('dog', 0, 1, 'ok', 5);");
+    old.close();
+    const db = new Db(file);
+    expect(db.animRatings()).toEqual([{ word: 'dog', click: 0, score: 1, comment: 'ok', updated_at: 5, act_hash: '' }]);
+    expect(db.putAnimRating({ word: 'dog', click: 0, comment: 'fine', act_hash: 'abcd1234' })).toMatchObject({ score: 1, comment: 'fine', act_hash: 'abcd1234' });
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it('sits behind the passcode', async () => {

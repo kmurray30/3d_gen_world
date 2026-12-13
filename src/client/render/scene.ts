@@ -252,6 +252,8 @@ export class SceneView {
         if (fv && (fv.style !== style || fv.fig !== fig)) {
           this.scene.remove(fv.root);
           fv.dispose();
+          // gone from the map at once: the new view may wait for its model, and this one must not be disposed again
+          this.figures.delete(e.id);
           fv = undefined;
         }
         if (!fv) {

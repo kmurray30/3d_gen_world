@@ -183,20 +183,27 @@ without playing. A later click starts from what the earlier ones made (the secon
 Rate each click entry 👎 😐 👍 (`1` `2` `3`) and leave an optional comment (`C`, `Enter` saves, `Esc` leaves the
 box); the filter shows all, unrated, thumbs-down or commented words. `?w=toaster&c=2` links to one entry.
 
-Ratings live in SQLite, table `anim_ratings(word, click, score, comment, updated_at)` in the server's database
-(`DB_PATH`: `data/world.db` locally, `/data/world.db` on Railway), one row per word and click entry (`click`
-counts from 0; `score` is -1, 0, 1, or null for a comment alone). Read them through the API with the passcode
-cookie:
+Ratings live in SQLite, table `anim_ratings(word, click, score, comment, updated_at, act_hash)` in the server's
+database (`DB_PATH`: `data/world.db` locally, `/data/world.db` on Railway), one row per word and click entry
+(`score` is -1, 0, 1, or null for a comment alone; `act_hash` is 8 hex digits of the act's setup and that click's
+steps when the rating was last changed, so a later round can tell which ratings judged an act that has changed
+since). Read them through the API with the passcode cookie:
 
 ```
 curl -s -c /tmp/pw.cookies -H 'content-type: application/json' -d '{"passcode":"<APP_PASSCODE>"}' https://<host>/api/auth
 curl -s -b /tmp/pw.cookies https://<host>/api/anim-ratings | jq '.ratings[] | select(.score == -1 or .comment != "")'
 ```
 
+The API's `click` counts from 0, while the viewer's "Click N" label and its `?c=` parameter count from 1: click 1
+in the API is "Click 2", `/anim?w=toaster&c=2`.
+
 `GET /api/anim-ratings` returns `{ count, total_words, total_clicks, ratings: [{ word, click, score, comment,
-updated_at }] }` (sorted by word and click; `updated_at` in ms); `PUT /api/anim-ratings` takes `{ word, click,
-score, comment }` (a null score with an empty comment deletes the row). Locally without a passcode a plain
-`curl -s localhost:8787/api/anim-ratings` does, or `sqlite3 data/world.db 'SELECT * FROM anim_ratings'`.
+updated_at, act_hash }] }` (sorted by word and click; `updated_at` in ms). `PUT /api/anim-ratings` takes
+`{ word, click, score?, comment? }` and changes only the fields given (the viewer sends just the one that changed,
+so a score never wipes a comment): `score` -1 / 0 / 1, or null to clear it; `comment` up to 1000 characters, or
+`""` to clear it. A rating left with no score and no comment is deleted (`{ "score": null, "comment": "" }` deletes
+it outright). `click` must be below the word's number of click entries (400 otherwise). Locally without a passcode
+a plain `curl -s localhost:8787/api/anim-ratings` does, or `sqlite3 data/world.db 'SELECT * FROM anim_ratings'`.
 
 ## Run locally
 

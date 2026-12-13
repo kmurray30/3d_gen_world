@@ -108,6 +108,9 @@ export interface FigPart {
   only?: 'paper' | 'toon';
   /** No ink outline / no toon outline. */
   noInk?: boolean;
+  /** A see-through pane (a car's windows): translucent in the solid looks, so the people inside show, and never
+   *  melted into the sculpted skin. */
+  glass?: boolean;
   /** arc: how much of the ring there is, in degrees, centred on +y (180 = an arch, 270 = a horseshoe). */
   arc?: number;
   /** loft: cross-sections from the back (t = 0, at -z) to the front (t = 1): [t, width, height, centre y], the

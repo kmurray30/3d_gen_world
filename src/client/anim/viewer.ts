@@ -43,12 +43,14 @@ export async function startAnimViewer(canvas: HTMLCanvasElement, hudRoot: HTMLEl
   // every thing here is a code-drawn model, solid (it faces the way its yaw says)
   setFiguresDrawn(true, true);
   const words = new WordIndex();
-  const ratings = new RatingStore();
+  // a rating of a click past the end of a word's act (the act has since lost entries) is left out everywhere
+  const ratings = new RatingStore((w) => words.clicks(w));
   const scene = new SceneView(canvas, config?.spriteVersion ?? 'dev', hudRoot);
   scene.look = 'cel';
   scene.sky.set('day', true);
   const viewer = new AnimViewer(canvas, scene, words, ratings, hudRoot);
   let problem: string | null = null;
+  // without them nothing is sent (a rating then tries loading them again first), so nothing stored is overwritten unseen
   await ratings.load().catch((e: Error) => (problem = `${e.message}. Ratings will not be saved.`));
   viewer.start(problem);
   window.__anim = viewer;
@@ -89,6 +91,9 @@ export class AnimViewer {
   private pick = -1;
   private sayTimer: ReturnType<typeof setTimeout> | null = null;
   private urlTimer: ReturnType<typeof setTimeout> | null = null;
+  /** The click is to play once the new stage's model is on screen (a frame or a few later, see loop). */
+  private pendingPlay = false;
+  private pendingSince = 0;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -109,7 +114,7 @@ export class AnimViewer {
 
   /** Whether the current click is playing (for the Play button). */
   get playing(): boolean {
-    return !!this.engine?.busy;
+    return this.pendingPlay || !!this.engine?.busy;
   }
 
   start(problem: string | null): void {
@@ -301,7 +306,9 @@ export class AnimViewer {
     } finally {
       this.muted = false;
     }
-    if (play) this.runClick(this.click);
+    // the click starts once the scene has made this stage's model (its first gesture needs it there to play on)
+    this.pendingPlay = play;
+    this.pendingSince = performance.now();
     this.renderSteps();
   }
 
@@ -431,6 +438,11 @@ export class AnimViewer {
       this.engine.update(dt);
       const cam = this.camPose(dt);
       this.scene.sync(this.engine.world, dt, cam);
+      // a sculpted model appears when its sculpt is ready; a thing with no model (or a sculpt that never comes) waits a while at most
+      if (this.pendingPlay && (this.scene.figures.has(this.mainId) || !this.fig || now - this.pendingSince > 5000)) {
+        this.pendingPlay = false;
+        this.runClick(this.click);
+      }
       this.scene.render(cam, dt);
       this.refreshPlaying();
     };
@@ -457,8 +469,11 @@ export class AnimViewer {
       b.blur();
     });
     (this.$('.anim-auto input') as HTMLInputElement).addEventListener('change', (e) => {
-      this.autoNext = (e.target as HTMLInputElement).checked;
+      const cb = e.target as HTMLInputElement;
+      this.autoNext = cb.checked;
       savePrefs({ auto: this.autoNext });
+      // like the buttons: a focused checkbox would take the next Space press
+      cb.blur();
     });
     this.$('.anim-steps').addEventListener('toggle', (e) => savePrefs({ steps: (e.target as HTMLDetailsElement).open }));
 
@@ -503,17 +518,16 @@ export class AnimViewer {
     });
     input.addEventListener('blur', () => setTimeout(() => this.suggest([]), 150));
     input.addEventListener('focus', () => this.suggest(this.words.search(input.value)));
-    // pointerdown, so the choice lands before the input's blur hides the list
-    list.addEventListener('pointerdown', (e) => {
+    // a click picks (a touch that drags scrolls the list instead); holding the mouse down does not take the focus
+    // from the input, so its blur does not hide the list first
+    list.addEventListener('mousedown', (e) => e.preventDefault());
+    list.addEventListener('click', (e) => {
       const li = (e.target as HTMLElement).closest('li');
-      if (!li) return;
-      e.preventDefault();
-      choose(li.dataset.word);
+      if (li) choose(li.dataset.word);
     });
 
     document.addEventListener('keydown', (e) => {
-      const t = e.target as HTMLElement | null;
-      if (t?.closest('input, textarea, select') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (typing(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (document.querySelector('.modal')) return;
       const k = e.key;
       if (k === 'ArrowRight') this.nextWord(1);
@@ -533,7 +547,14 @@ export class AnimViewer {
 
     this.wireStage();
     window.addEventListener('pagehide', () => this.ratings.flush(true));
-    window.addEventListener('beforeunload', () => this.ratings.flush(true));
+    window.addEventListener('beforeunload', (e) => {
+      this.ratings.flush(true);
+      // still on its way (or not saved at all): let the browser ask before the page goes
+      if (this.ratings.pending) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    });
   }
 
   /** Drag to orbit, wheel or pinch to zoom, click or tap the model to play it again. */
@@ -631,6 +652,9 @@ export class AnimViewer {
     const r = this.ratings.get(this.word, this.click);
     for (const b of this.panel.querySelectorAll<HTMLButtonElement>('.anim-rate button')) b.setAttribute('aria-pressed', String(r?.score !== undefined && r.score !== null && Number(b.dataset.score) === r.score));
     for (const b of this.panel.querySelectorAll<HTMLButtonElement>('.anim-filter button')) b.setAttribute('aria-pressed', String(b.dataset.filter === this.filter));
+    // the stored comment, unless it is being typed (it may arrive late: ratings that could not load at first)
+    const box = this.$('.anim-comment') as HTMLTextAreaElement;
+    if (document.activeElement !== box && box.value !== (r?.comment ?? '')) box.value = r?.comment ?? '';
     // dots: one per click entry of this word, filled by its score
     const dots = this.$('.anim-dots');
     const n = this.words.clicks(this.word);
@@ -735,6 +759,13 @@ export function fitDistance(half: [number, number, number], az: number, el: numb
 function settle(engine: Engine, max = 20): void {
   for (let t = 0; t < max && engine.busy; t += STEP) engine.update(STEP);
   for (let i = 0; i < 10; i++) engine.update(STEP);
+}
+
+/** Whether a key press goes into a text box (where the viewer's single-key shortcuts must not fire). */
+function typing(t: EventTarget | null): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  if (t.isContentEditable || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement) return true;
+  return t instanceof HTMLInputElement && !['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file'].includes(t.type);
 }
 
 function clampZoom(z: number): number {

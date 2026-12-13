@@ -871,7 +871,12 @@ export class Traffic {
       const f = word ? figureFor(word) : null;
       if (!f) continue;
       const rid = eng.uniqueId(`${c.id}_p${k}`);
-      const re = makeEntity({ id: rid, word, kind: 'human', heightM: f.heightM, pos: [0, 0, 0] }, (w, kd) => this.sprite(w, kd) ?? defaultSprite(kd), eng.time);
+      // sitting, a person (hat or hair included) is a bit under three quarters of their height: in a low car they are made
+      // a bit smaller so their head stays under the roof (the windows are see-through, so they still show)
+      const seatY = c.fig.sockets?.find((s) => s.name === seats[k].socket)?.at[1] ?? 0.55;
+      const fit = Math.max(0.6, Math.min(1, (c.fig.heightM - seatY - 0.06) / (0.72 * f.heightM)));
+      const re = makeEntity({ id: rid, word, kind: 'human', heightM: f.heightM * fit, pos: [0, 0, 0] }, (w, kd) => this.sprite(w, kd) ?? defaultSprite(kd), eng.time);
+      re.scale = Math.round(fit * 100) / 100;
       re.state = { traffic: true, stay: true };
       if (!eng.world.add(re)) break;
       eng.world.attach(rid, c.id, `@${seats[k].socket}`);

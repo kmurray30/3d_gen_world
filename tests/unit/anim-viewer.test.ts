@@ -37,21 +37,55 @@ describe('animation viewer: ratings', () => {
     vi.unstubAllGlobals();
   });
 
-  const fakeServer = () => {
-    const puts: Array<{ word: string; click: number; score: number | null; comment: string }> = [];
+  type Body = { word: string; click: number; score?: number | null; comment?: string };
+  type Stored = { word: string; click: number; score: number | null; comment: string; updated_at: number };
+  const res = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body });
+
+  /** A server like the real one: a PUT changes only the fields it gives. `hold`: PUTs wait for `release`. */
+  const fakeServer = (stored: Stored[] = [{ word: 'dog', click: 1, score: -1, comment: 'too stiff', updated_at: 5 }]) => {
+    const rows = new Map(stored.map((r) => [`${r.word}/${r.click}`, { ...r }]));
+    const puts: Body[] = [];
+    const inits: RequestInit[] = [];
+    let getStatus = 200;
+    let putStatus = 200;
+    let hold = false;
+    const waiting: Array<() => void> = [];
+    const answer = (body: Body) => {
+      if (putStatus !== 200) return res(putStatus, { error: 'nope' });
+      const k = `${body.word}/${body.click}`;
+      const was = rows.get(k);
+      const r = { word: body.word, click: body.click, score: body.score !== undefined ? body.score : (was?.score ?? null), comment: body.comment !== undefined ? body.comment.trim() : (was?.comment ?? ''), updated_at: 123 };
+      if (r.score === null && !r.comment) rows.delete(k);
+      else rows.set(k, r);
+      return res(200, { ok: true, rating: rows.get(k) ?? null });
+    };
     const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
       if (init?.method === 'PUT') {
-        const body = JSON.parse(String(init.body));
+        const body = JSON.parse(String(init.body)) as Body;
         puts.push(body);
-        return { ok: true, status: 200, json: async () => ({ ok: true, rating: body.score === null && !body.comment ? null : { ...body, updated_at: 123 } }) };
+        inits.push(init);
+        if (hold) return new Promise((done) => waiting.push(() => done(answer(body))));
+        return answer(body);
       }
-      return { ok: true, status: 200, json: async () => ({ count: 1, total_clicks: 42, ratings: [{ word: 'dog', click: 1, score: -1, comment: 'too stiff', updated_at: 5 }] }) };
+      if (getStatus !== 200) return res(getStatus, {});
+      return res(200, { count: rows.size, total_clicks: 42, ratings: [...rows.values()] });
     });
     vi.stubGlobal('fetch', fetch);
-    return { puts, fetch };
+    return {
+      puts,
+      inits,
+      rows,
+      fetch,
+      set: (o: { get?: number; put?: number; hold?: boolean }) => {
+        getStatus = o.get ?? getStatus;
+        putStatus = o.put ?? putStatus;
+        hold = o.hold ?? hold;
+      },
+      release: () => waiting.splice(0).forEach((f) => f()),
+    };
   };
 
-  it('loads everything, saves scores at once and comments once typing pauses', async () => {
+  it('loads everything, saves scores at once and comments once typing pauses, each on its own', async () => {
     vi.useFakeTimers();
     const { puts } = fakeServer();
     const store = new RatingStore();
@@ -60,29 +94,105 @@ describe('animation viewer: ratings', () => {
     expect(store.get('dog', 1)).toMatchObject({ score: -1, comment: 'too stiff' });
     expect(store.counts()).toMatchObject({ scored: 1, down: 1, commented: 1, words: 1 });
 
+    // a score goes alone: it never touches the stored comment
+    store.setScore('dog', 1, 1);
+    expect(puts).toEqual([{ word: 'dog', click: 1, score: 1 }]);
     store.setScore('toaster', 0, 1);
-    expect(puts).toEqual([{ word: 'toaster', click: 0, score: 1, comment: '' }]);
+    expect(puts.at(-1)).toEqual({ word: 'toaster', click: 0, score: 1 });
     await vi.runAllTimersAsync();
 
     store.setComment('toaster', 0, 'nice');
     store.setComment('toaster', 0, 'nice pop');
-    expect(puts).toHaveLength(1);
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(puts.at(-1)).toEqual({ word: 'toaster', click: 0, score: 1, comment: 'nice pop' });
     expect(puts).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(puts.at(-1)).toEqual({ word: 'toaster', click: 0, comment: 'nice pop' });
+    expect(puts).toHaveLength(3);
 
     // a comment alone, flushed by hand (Enter, leaving the word)
     store.setComment('cat', 0, 'tail?');
     store.flush();
-    expect(puts.at(-1)).toEqual({ word: 'cat', click: 0, score: null, comment: 'tail?' });
+    expect(puts.at(-1)).toEqual({ word: 'cat', click: 0, comment: 'tail?' });
     await vi.runAllTimersAsync();
     // nothing left: gone locally and on the server
     store.setComment('cat', 0, '');
     store.flush();
-    expect(puts.at(-1)).toEqual({ word: 'cat', click: 0, score: null, comment: '' });
+    expect(puts.at(-1)).toEqual({ word: 'cat', click: 0, comment: '' });
     expect(store.get('cat', 0)).toBeUndefined();
     await vi.runAllTimersAsync();
-    expect(store.counts()).toMatchObject({ scored: 2, up: 1, down: 1, commented: 2, words: 2 });
+    expect(store.counts()).toMatchObject({ scored: 2, up: 2, down: 0, commented: 2, words: 2 });
     expect(store.pending).toBe(false);
+  });
+
+  it('sends nothing before the ratings load, and loads them again before the first save', async () => {
+    vi.useFakeTimers();
+    const server = fakeServer([{ word: 'toaster', click: 0, score: null, comment: 'keep me', updated_at: 5 }]);
+    const store = new RatingStore();
+    const saves: string[] = [];
+    store.onSave = (s) => saves.push(s.state === 'error' ? s.msg : s.state);
+    server.set({ get: 500 });
+    await expect(store.load()).rejects.toThrow('500');
+    // still failing: the score stays here, nothing is written, and the warning says so
+    store.setScore('toaster', 0, 1);
+    await vi.runAllTimersAsync();
+    expect(server.puts).toEqual([]);
+    expect(saves.at(-1)).toMatch(/will not be saved/);
+    expect(saves).not.toContain('saved');
+    expect(store.pending).toBe(true);
+    // the next change finds the server back: the stored comment arrives, and the score goes on top of it, alone
+    server.set({ get: 200 });
+    store.setComment('toaster', 1, 'later');
+    await vi.runAllTimersAsync();
+    expect(store.get('toaster', 0)).toMatchObject({ score: 1, comment: 'keep me' });
+    expect(server.puts).toContainEqual({ word: 'toaster', click: 0, score: 1 });
+    expect(server.puts).toContainEqual({ word: 'toaster', click: 1, comment: 'later' });
+    expect(server.rows.get('toaster/0')).toMatchObject({ score: 1, comment: 'keep me' });
+    expect(saves.at(-1)).toBe('saved');
+    expect(store.pending).toBe(false);
+  });
+
+  it('sends what is waiting, failed or changed again when the page goes, in requests that outlive it', async () => {
+    vi.useFakeTimers();
+    const server = fakeServer([]);
+    const store = new RatingStore();
+    await store.load();
+    // a server error: kept to try again
+    server.set({ put: 500 });
+    store.setScore('c', 0, 0);
+    await vi.advanceTimersByTimeAsync(10);
+    server.set({ put: 200, hold: true });
+    // one on its way, then changed again; and a comment still being typed
+    store.setScore('a', 0, 1);
+    store.setScore('a', 0, -1);
+    store.setComment('b', 0, 'x');
+    expect(server.puts).toEqual([{ word: 'c', click: 0, score: 0 }, { word: 'a', click: 0, score: 1 }]);
+    expect(store.pending).toBe(true);
+
+    store.flush(true);
+    const leaving = server.puts.slice(2);
+    expect(leaving).toEqual(expect.arrayContaining([{ word: 'a', click: 0, score: -1 }, { word: 'b', click: 0, comment: 'x' }, { word: 'c', click: 0, score: 0 }]));
+    expect(leaving).toHaveLength(3);
+    expect(server.inits.slice(2).every((i) => i.keepalive === true)).toBe(true);
+    server.release();
+    await vi.runAllTimersAsync();
+    server.release();
+    await vi.runAllTimersAsync();
+    expect(store.pending).toBe(false);
+    expect(server.rows.get('a/0')).toMatchObject({ score: -1 });
+    expect(server.rows.get('b/0')).toMatchObject({ comment: 'x' });
+    expect(server.rows.get('c/0')).toMatchObject({ score: 0 });
+  });
+
+  it('leaves out stored ratings of clicks past the end of an act', async () => {
+    fakeServer([
+      { word: 'dog', click: 0, score: 1, comment: '', updated_at: 5 },
+      { word: 'dog', click: 2, score: -1, comment: 'gone now', updated_at: 5 },
+      { word: 'cat', click: 1, score: -1, comment: '', updated_at: 5 },
+    ]);
+    const store = new RatingStore((w) => (w === 'dog' ? 2 : 1));
+    await store.load();
+    expect(store.get('dog', 2)).toBeUndefined();
+    expect(store.of('cat')).toBeUndefined();
+    expect([...store.of('dog')!.keys()]).toEqual([0]);
+    expect(store.counts()).toMatchObject({ scored: 1, up: 1, down: 0, commented: 0, words: 1 });
   });
 });

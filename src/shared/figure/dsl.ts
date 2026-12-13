@@ -37,6 +37,8 @@ export interface PartOpts {
   tube?: number;
   apex?: number;
   noInk?: boolean;
+  /** See-through (a car's windows): the people inside show through it. */
+  glass?: boolean;
   glow?: boolean;
   eye?: boolean;
   layer?: number;
@@ -114,6 +116,7 @@ export class M {
       tube: o.tube,
       apex: o.apex,
       noInk: o.noInk,
+      ...(o.glass ? { glass: true } : {}),
       layer: o.layer ?? Math.round(at[2] * 20),
       role: o.glow ? 'glow' : o.eye ? 'eye' : undefined,
       scale: o.scale,

@@ -179,7 +179,7 @@ function sedan(key: string, o: CarOpts): M {
   const L = o.L ?? 4.6, W = o.W ?? 1.8, wd = o.wheel ?? 0.66, cab = o.cab ?? 0.46, cz = o.cabZ ?? -0.04;
   const b = m(key, { view: 'side' })
     .loft([W, 0.74, L], [0, 0.66, 0], [[0, 0.88, 0.62, 0.08], [0.05, 0.97, 0.92, 0.02], [0.5, 1, 1, 0], [0.86, 0.98, 0.88, -0.04], [0.97, 0.92, 0.66, -0.1], [1, 0.8, 0.46, -0.14]], { color: o.body, boxy: 0.72, name: 'body' })
-    .loft([W * 0.84, 0.56, L * cab], [0, 1.2, L * cz], [[0, 0.86, 0.5, -0.24], [0.12, 0.97, 0.94, -0.02], [0.62, 1, 1, 0], [0.98, 0.9, 0.36, -0.3], [1, 0.86, 0.2, -0.38]], { color: 'glass', boxy: 0.6, parent: 'body', edge: 'sharp' })
+    .loft([W * 0.84, 0.56, L * cab], [0, 1.2, L * cz], [[0, 0.86, 0.5, -0.24], [0.12, 0.97, 0.94, -0.02], [0.62, 1, 1, 0], [0.98, 0.9, 0.36, -0.3], [1, 0.86, 0.2, -0.38]], { color: 'glass', boxy: 0.6, parent: 'body', edge: 'sharp', glass: true })
     .box([W * 0.78, 0.07, L * cab * 0.5], [0, 1.47, L * cz - L * cab * 0.06], { color: o.roof ?? o.body, round: 0.4, parent: 'body', edge: 'soft' })
     .box([W * 0.86, 0.36, 0.06], [0, 1.2, L * cz + 0.06], { color: o.roof ?? o.body, round: 0.3, parent: 'body', edge: 'sharp' });
   // bumpers, grille, lights

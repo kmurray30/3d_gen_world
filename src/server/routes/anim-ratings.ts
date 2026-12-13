@@ -2,10 +2,12 @@
  * Ratings from the animation viewer (/anim): a thumbs down, neutral or thumbs up and an optional comment for each
  * click entry of each word's act, so later rounds of animation work know what to fix. Behind the passcode.
  *
- *   GET /api/anim-ratings   -> { count, total_words, total_clicks, ratings: [{ word, click, score, comment, updated_at }] }
- *                              (total_clicks: how many click entries there are to rate across every word)
- *   PUT /api/anim-ratings   <- { word, click, score, comment }  (score -1 | 0 | 1, or null for a comment alone;
- *                              null with an empty comment deletes the rating)
+ *   GET /api/anim-ratings   -> { count, total_words, total_clicks, ratings: [{ word, click, score, comment, updated_at, act_hash }] }
+ *                              (total_clicks: how many click entries there are to rate across every word; act_hash: a
+ *                              short hash of the act's setup and that click's steps when it was rated, see actHash)
+ *   PUT /api/anim-ratings   <- { word, click, score?, comment? }  click counts from 0 and must be below the word's
+ *                              number of click entries. Only the fields given change: score -1 | 0 | 1, or null to
+ *                              clear it; comment '' clears it. A rating left with no score and no comment is deleted.
  */
 import '../../shared/figure/catalog/index';
 import { Hono } from 'hono';
@@ -17,12 +19,31 @@ export const MAX_COMMENT = 1000;
 /** Acts have at most a handful of click entries; this only keeps the index sane. */
 export const MAX_CLICK = 31;
 
-const RatingBody = z.object({
-  word: z.string().min(1).max(120),
-  click: z.number().int().min(0).max(MAX_CLICK),
-  score: z.union([z.literal(-1), z.literal(0), z.literal(1), z.null()]),
-  comment: z.string().max(MAX_COMMENT * 2).optional(),
-});
+const RatingBody = z
+  .object({
+    word: z.string().min(1).max(120),
+    click: z.number().int().min(0).max(MAX_CLICK),
+    score: z.union([z.literal(-1), z.literal(0), z.literal(1), z.null()]).optional(),
+    comment: z.string().max(MAX_COMMENT * 2).optional(),
+  })
+  .refine((b) => b.score !== undefined || b.comment !== undefined, { message: 'give a score, a comment or both', path: ['score'] });
+
+/** How many click entries a word's act has (a thing with no act still has its one poke to rate). */
+export function clickCount(word: string): number {
+  return Math.max(1, getFigure(word)?.act?.click?.length ?? 0);
+}
+
+/**
+ * 8 hex digits (FNV-1a) of a word's act setup and one click's steps, stored with each rating, so a later round can
+ * tell whether the act was changed after it was judged.
+ */
+export function actHash(word: string, click: number): string {
+  const act = getFigure(word)?.act;
+  const s = JSON.stringify([act?.setup ?? [], act?.click?.[click] ?? []]);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193);
+  return (h >>> 0).toString(16).padStart(8, '0');
+}
 
 export function animRatingsRoutes(db: Db): Hono {
   const app = new Hono();
@@ -33,7 +54,7 @@ export function animRatingsRoutes(db: Db): Hono {
   const actTotals = () => {
     if (totals) return totals;
     const keys = figureKeys();
-    const clicks = keys.reduce((n, k) => n + Math.max(1, getFigure(k)?.act?.click?.length ?? 0), 0);
+    const clicks = keys.reduce((n, k) => n + clickCount(k), 0);
     return (totals = { words: keys.length, clicks });
   };
 
@@ -48,10 +69,12 @@ export function animRatingsRoutes(db: Db): Hono {
     const parsed = RatingBody.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: `bad rating: ${parsed.error.issues[0]?.path.join('.') || 'body'} ${parsed.error.issues[0]?.message ?? ''}`.trim() }, 400);
     const { word, click, score } = parsed.data;
-    const comment = (parsed.data.comment ?? '').trim();
-    if (comment.length > MAX_COMMENT) return c.json({ error: `comment is longer than ${MAX_COMMENT} characters` }, 400);
+    const comment = parsed.data.comment?.trim();
+    if (comment !== undefined && comment.length > MAX_COMMENT) return c.json({ error: `comment is longer than ${MAX_COMMENT} characters` }, 400);
     if (!isWord(word)) return c.json({ error: `no figure for "${word}"` }, 400);
-    const rating = db.putAnimRating({ word, click, score, comment });
+    const n = clickCount(word);
+    if (click >= n) return c.json({ error: `"${word}" has ${n} click ${n === 1 ? 'entry' : 'entries'} (click 0${n > 1 ? `..${n - 1}` : ''})` }, 400);
+    const rating = db.putAnimRating({ word, click, score, comment, act_hash: actHash(word, click) });
     return c.json({ ok: true, rating });
   });
 

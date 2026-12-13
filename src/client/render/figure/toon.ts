@@ -131,35 +131,37 @@ function loftGeometry(p: FigPart, stations: number, around: number): THREE.Buffe
 }
 
 /** Geometry for a part at its actual size, plus the extra scale that sizes it. */
-export function smoothGeometry(p: FigPart): { geo: THREE.BufferGeometry; scale: Vec3 } {
+export function smoothGeometry(p: FigPart, lod = 1): { geo: THREE.BufferGeometry; scale: Vec3 } {
   const [w, h, d] = p.size;
+  // `lod` below 1 is the far-away version: fewer segments round every curve
+  const q = (n: number, min: number) => Math.max(min, Math.round(n * lod));
   switch (p.shape) {
     case 'ball':
-      return { geo: new THREE.SphereGeometry(0.5, 28, 18), scale: [w, h, d] };
+      return { geo: new THREE.SphereGeometry(0.5, q(28, 8), q(18, 5)), scale: [w, h, d] };
     case 'capsule': {
-      if (h <= w) return { geo: new THREE.SphereGeometry(0.5, 24, 16), scale: [w, h, d] };
-      return { geo: new THREE.CapsuleGeometry(w / 2, h - w, 6, 16), scale: [1, 1, d / w] };
+      if (h <= w) return { geo: new THREE.SphereGeometry(0.5, q(24, 8), q(16, 5)), scale: [w, h, d] };
+      return { geo: new THREE.CapsuleGeometry(w / 2, h - w, q(6, 2), q(16, 6)), scale: [1, 1, d / w] };
     }
     case 'box': {
       const r = Math.min(w, h, d) * 0.5 * Math.min(0.98, p.round ?? 0);
-      return { geo: r > 0.001 ? new RoundedBoxGeometry(w, h, d, 3, r) : new THREE.BoxGeometry(w, h, d), scale: [1, 1, 1] };
+      return { geo: r > 0.001 ? new RoundedBoxGeometry(w, h, d, q(3, 1), r) : new THREE.BoxGeometry(w, h, d), scale: [1, 1, 1] };
     }
     case 'cyl': {
-      const n = p.segs ?? 24;
+      const n = p.segs ?? q(24, 6);
       return { geo: new THREE.CylinderGeometry((w / 2) * (p.taper ?? 1), w / 2, h, n, 1, false, p.segs ? Math.PI / 2 - Math.PI / n : 0), scale: [1, 1, d / w] };
     }
     case 'torus': {
       const r = (p.tube ?? 0.25) * (w / 2);
-      return { geo: new THREE.TorusGeometry(w / 2 - r, r, 10, 32), scale: [1, h / w, d / (2 * r)] };
+      return { geo: new THREE.TorusGeometry(w / 2 - r, r, q(10, 4), q(32, 8)), scale: [1, h / w, d / (2 * r)] };
     }
     case 'wedge':
       return { geo: wedgeGeometry(w, h, d, p.apex), scale: [1, 1, 1] };
     case 'dome':
-      return { geo: domeGeometry(28, 10), scale: [w, h * 2, d] };
+      return { geo: domeGeometry(q(28, 8), q(10, 3)), scale: [w, h * 2, d] };
     case 'arc':
-      return arcGeometry(p, 10, 28);
+      return arcGeometry(p, q(10, 4), q(28, 8));
     case 'loft':
-      return { geo: loftGeometry(p, 32, 24), scale: [1, 1, 1] };
+      return { geo: loftGeometry(p, q(32, 10), q(24, 6)), scale: [1, 1, 1] };
   }
 }
 
@@ -346,6 +348,14 @@ export class ToonFigure {
         this.head = { mat: m, skin: p.color };
         mat = m;
       } else mat = toonMaterial(p.color);
+      // windows: see-through, so the people inside show
+      if (p.glass && !origami) {
+        mat.transparent = true;
+        mat.depthWrite = false;
+        mat.opacity = 0.32;
+        mat.userData.keepTransparent = true;
+        mat.userData.opacity = 0.32;
+      }
       this.mats.push(mat);
       const mesh = new THREE.Mesh(geo, mat);
       mesh.scale.set(...scale);
@@ -395,7 +405,7 @@ export class ToonFigure {
   setOpacity(alpha: number): void {
     for (const m of this.mats) {
       m.transparent = alpha < 1 || m.userData.keepTransparent === true;
-      m.opacity = alpha;
+      m.opacity = alpha * ((m.userData.opacity as number | undefined) ?? 1);
     }
   }
 

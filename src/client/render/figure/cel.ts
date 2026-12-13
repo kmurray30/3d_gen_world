@@ -31,7 +31,9 @@ const lastUse = new Map<string, number>();
 const inUse = new Map<string, number>();
 const wanted = new Map<string, number>();
 const inFlight = new Set<string>();
-const workers: Array<{ w: Worker; busy: boolean }> = [];
+const workers: Array<{ w: Worker; busy: boolean; key: string | null }> = [];
+/** Models that could not be sculpted at all (asked for again, they would be retried every frame). */
+const failed = new Set<string>();
 let workersFailed = false;
 let detail = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? 0.7 : 1;
 const BUDGET = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches ? 90 : 220;
@@ -48,18 +50,32 @@ function startWorkers(): void {
   try {
     for (let i = 0; i < n; i++) {
       const w = new Worker(new URL('./sculpt-worker.ts', import.meta.url), { type: 'module' });
-      const slot = { w, busy: false };
+      const slot: { w: Worker; busy: boolean; key: string | null } = { w, busy: false, key: null };
       w.onmessage = (ev: MessageEvent<{ key: string; sculpt?: Sculpt }>) => {
         inFlight.delete(ev.data.key);
         if (ev.data.sculpt) {
           ready.set(ev.data.key, ev.data.sculpt);
           lastUse.set(ev.data.key, clock);
+        } else {
+          // the worker could not make it: try here once, and stop asking if that fails too
+          try {
+            sculptHere(ev.data.key);
+          } catch {
+            failed.add(ev.data.key);
+          }
+          if (ready.has(ev.data.key)) lastUse.set(ev.data.key, clock);
+          else failed.add(ev.data.key);
         }
         slot.busy = false;
+        slot.key = null;
         pump();
       };
+      // a worker that fails (its module did not load) hands what it was making back, to be made here instead
       w.onerror = () => {
         workersFailed = true;
+        if (slot.key) inFlight.delete(slot.key);
+        slot.key = null;
+        slot.busy = false;
       };
       workers.push(slot);
     }
@@ -82,6 +98,7 @@ function pump(): void {
     if (!fig) continue;
     inFlight.add(best);
     slot.busy = true;
+    slot.key = best;
     // the spec travels with the request, so the worker bundle needs no catalog of its own
     slot.w.postMessage({ fig, detail: far ? detail * FAR_DETAIL : detail, id: best });
   }
@@ -93,9 +110,11 @@ function sculptHere(key: string): void {
   if (fig && !ready.has(key)) ready.set(key, sculpt(fig, { detail: far ? detail * FAR_DETAIL : detail }));
 }
 
-/** Cache suffix and detail of the coarse version of a model drawn far away (a few hundred triangles). */
+/** Cache suffix and detail of the coarse version of a model drawn far away (a lighter skin), and how finely the
+ *  pieces not melted into its skin (limbs, at that detail) are rounded. */
 const FAR = '|far';
 const FAR_DETAIL = 0.38;
+const COARSE_LOD = 0.35;
 
 /**
  * The sculpted model for a figure if it is ready; otherwise asks for it, `distance` away from the camera. `far`
@@ -109,12 +128,17 @@ export function sculptFor(figKey: string, distance = 0, far = false): Sculpt | n
     lastUse.set(key, clock);
     return hit;
   }
+  if (failed.has(key)) return null;
   startWorkers();
   if (workersFailed) {
     if (!inFlight.has(key)) {
       inFlight.add(key);
       setTimeout(() => {
-        sculptHere(key);
+        try {
+          sculptHere(key);
+        } catch {
+          failed.add(key);
+        }
         inFlight.delete(key);
       }, 0);
     }
@@ -343,7 +367,10 @@ interface MergedPieces {
   solid: THREE.BufferGeometry | null;
   line: THREE.BufferGeometry | null;
   glow: THREE.BufferGeometry | null;
+  glass: THREE.BufferGeometry | null;
 }
+/** How much a see-through pane (a car's windows) covers what is behind it. */
+const GLASS_OPACITY = 0.32;
 const pieceCache = new Map<string, MergedPieces>();
 
 /** What a click hits: an invisible box round the figure (cheap to test, and it takes in an opened door). */
@@ -437,6 +464,7 @@ export class CelFigure {
     const cached = pieceCache.get(cacheKey);
     const plain: PieceGeo[] = [];
     const glow: PieceGeo[] = [];
+    const glass: PieceGeo[] = [];
     const pieceBones: THREE.Bone[] = [];
     for (const j of this.joints) {
       const p = j.part;
@@ -463,7 +491,7 @@ export class CelFigure {
       const own = (p.role === 'label' && p.text) || p.mover?.kind === 'light';
       // merged pieces another copy of this figure already built need only their bones here
       const geoOf = (): THREE.BufferGeometry => {
-        const built = smoothGeometry(p);
+        const built = smoothGeometry(p, coarse ? COARSE_LOD : 1);
         let g = built.geo;
         g.scale(...built.scale);
         if ((p.edge ?? fig.edge) === 'sharp') {
@@ -503,8 +531,8 @@ export class CelFigure {
       if (p.srot) pb.rotation.set(p.srot[0] * DEG, p.srot[1] * DEG, p.srot[2] * DEG, 'XYZ');
       j.bone.add(pb);
       if (!cached) {
-        const entry: PieceGeo = { geo: geoOf(), bone: pieceBones.length, color: new THREE.Color(p.color), ink: !p.noInk && p.role !== 'glow' && p.role !== 'eye' };
-        (p.role === 'glow' ? glow : plain).push(entry);
+        const entry: PieceGeo = { geo: geoOf(), bone: pieceBones.length, color: new THREE.Color(p.color), ink: !p.noInk && !p.glass && p.role !== 'glow' && p.role !== 'eye' };
+        (p.role === 'glow' ? glow : p.glass ? glass : plain).push(entry);
       }
       pieceBones.push(pb);
       if (p.role === 'eye') this.eyes.push(pb);
@@ -515,8 +543,8 @@ export class CelFigure {
       this.skeletons.push(skeleton);
       let merged = cached;
       if (!merged) {
-        merged = { solid: mergePieces(plain, pieceBones, false), line: coarse ? null : mergePieces(plain, pieceBones, true), glow: mergePieces(glow, pieceBones, false) };
-        for (const x of [...plain, ...glow]) x.geo.dispose();
+        merged = { solid: mergePieces(plain, pieceBones, false), line: coarse ? null : mergePieces(plain, pieceBones, true), glow: mergePieces(glow, pieceBones, false), glass: mergePieces(glass, pieceBones, false) };
+        for (const x of [...plain, ...glow, ...glass]) x.geo.dispose();
         pieceCache.set(cacheKey, merged);
       }
       const add = (geo: THREE.BufferGeometry | null, mat: THREE.Material, kind: 'solid' | 'line') => {
@@ -534,6 +562,14 @@ export class CelFigure {
       add(merged.solid, celMaterial('#ffffff', true), 'solid');
       add(merged.line, outlineMaterial(ink), 'line');
       add(merged.glow, tinted(new THREE.MeshBasicMaterial({ color: '#ffffff', vertexColors: true }), true), 'solid');
+      // windows: drawn after everything solid, so the people inside show through them
+      const pane = celMaterial('#ffffff', true);
+      pane.transparent = true;
+      pane.depthWrite = false;
+      pane.opacity = GLASS_OPACITY;
+      pane.userData.keepTransparent = true;
+      pane.userData.opacity = GLASS_OPACITY;
+      add(merged.glass, pane, 'solid');
     }
   }
 
@@ -551,7 +587,7 @@ export class CelFigure {
   setOpacity(alpha: number): void {
     for (const m of this.mats) {
       m.transparent = alpha < 1 || m.userData.keepTransparent === true;
-      m.opacity = alpha;
+      m.opacity = alpha * ((m.userData.opacity as number | undefined) ?? 1);
     }
   }
 

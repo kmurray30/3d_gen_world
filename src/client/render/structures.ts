@@ -133,7 +133,8 @@ export class StructureView {
   /** The meshes a raycaster can hit (for targeting). A wall faded out of the way (in third person, between the
    *  camera and the player) is not one: clicks go through it to what is inside. */
   get pickables(): THREE.Object3D[] {
-    return this.pieces.filter((p) => p.target >= 1 && p.alpha > 0.6).map((p) => p.mesh);
+    // (an open door is never in the way: its fade box is where it stands shut)
+    return this.pieces.filter((p) => (p.door && p.door.k > 0.5) || (p.target >= 1 && p.alpha > 0.6)).map((p) => p.mesh);
   }
 
   private build(s: Structure): void {
