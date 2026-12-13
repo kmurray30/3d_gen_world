@@ -1,7 +1,9 @@
 /**
  * The animation viewer (/anim): one code-drawn model at a time on a small stage, to flip through every word's act
- * click by click and rate each one (thumbs down, neutral, thumbs up, and a comment). Ratings are stored on the
- * server (/api/anim-ratings) for later rounds of animation work.
+ * click by click and rate it, two votes each a thumbs down, neutral or thumbs up and a comment: Motion (this click's
+ * animation) and Look (how the word's model looks, one vote per word, shown on every click of it). Ratings are
+ * stored on the server (/api/anim-ratings) for later rounds of animation work. Space steps on to the next
+ * animation (every click of every word the filter wants, wrapping round).
  *
  * Every play starts from a fresh model: a new little world with just this thing, its setup run instantly (bread in
  * the toaster), the click entries before this one run instantly too (so the second click finds the toast the first
@@ -21,9 +23,11 @@ import { sculptFor, unwantSculpt } from '../render/figure/cel';
 import type { CameraPose } from '../app/camera';
 import { fetchConfig } from '../net/api';
 import { WordIndex } from './words';
-import { RatingStore, type SaveState, type Score } from './ratings';
+import { LOOK, RatingStore, type Rating, type SaveState, type Score } from './ratings';
 
 export type Filter = 'all' | 'unrated' | 'down' | 'commented';
+/** The two votes: the motion of this click, the look of this word's model. */
+export type VoteKind = 'motion' | 'look';
 const FILTERS: Filter[] = ['all', 'unrated', 'down', 'commented'];
 const PREFS_KEY = 'pw.anim';
 const DEG = Math.PI / 180;
@@ -179,6 +183,32 @@ export class AnimViewer {
     this.show(i, lastClick ? this.words.clicks(this.words.words[i]) - 1 : undefined);
   }
 
+  /**
+   * Space: the next (or previous) animation, through every click of every word the filter wants, wrapping round.
+   * With a filter it stops only on the clicks the filter is about (an unrated one, a thumbs down, a comment); a word
+   * that is wanted for its look alone opens on its first click.
+   */
+  step(dir: 1 | -1): void {
+    const word = this.word;
+    const n = this.words.clicks(word);
+    for (let c = this.click + dir; c >= 0 && c < n; c += dir) {
+      if (this.clickWanted(word, c)) {
+        this.show(this.idx, c);
+        return;
+      }
+    }
+    const i = this.scan(this.idx, dir);
+    if (i === null) {
+      // nothing else: round this word again, if it is one the filter wants
+      const back = dir > 0 ? this.wantedClick(word, 1) : this.wantedClick(word, -1);
+      if (this.matches(word) && back !== this.click) this.show(this.idx, back);
+      else this.say(this.filter === 'all' ? 'No other animations.' : `No other words are ${FILTER_NAMES[this.filter]}.`);
+      return;
+    }
+    const w = this.words.words[i];
+    this.show(i, this.wantedClick(w, dir));
+  }
+
   /** Next or previous click entry; past the last (or first) it moves on to the next (or previous) word. */
   nextClick(dir: 1 | -1): void {
     const n = this.words.clicks(this.word);
@@ -200,12 +230,17 @@ export class AnimViewer {
     this.refreshPlaying();
   }
 
-  rate(score: Score): void {
+  /** A motion vote on this click (and, ticked, on to the next animation), or the look vote on this word's model. */
+  rate(score: Score, kind: VoteKind = 'motion'): void {
+    if (kind === 'look') {
+      this.ratings.setScore(this.word, LOOK, score);
+      return;
+    }
     this.ratings.setScore(this.word, this.click, score);
     if (this.autoNext) {
       const at = `${this.idx}:${this.click}`;
       setTimeout(() => {
-        if (`${this.idx}:${this.click}` === at) this.nextClick(1);
+        if (`${this.idx}:${this.click}` === at) this.step(1);
       }, 350);
     }
   }
@@ -218,31 +253,41 @@ export class AnimViewer {
     if (!this.matches(this.word)) this.nextWord(1);
   }
 
-  /** Whether a word is one the filter wants. */
+  /** Whether a word is one the filter wants: for one of its clicks' motion, or for its look. */
   matches(word: string): boolean {
     if (this.filter === 'all') return true;
-    const rs = this.ratings.of(word);
-    if (this.filter === 'unrated') {
-      if (!rs) return true;
-      const n = this.words.clicks(word);
-      for (let c = 0; c < n; c++) if ((rs.get(c)?.score ?? null) === null) return true;
-      return false;
-    }
-    if (!rs) return false;
-    for (const r of rs.values()) if (this.filter === 'down' ? r.score === -1 : !!r.comment) return true;
+    if (this.wanted(this.ratings.look(word))) return true;
+    const n = this.words.clicks(word);
+    for (let c = 0; c < n; c++) if (this.clickWanted(word, c)) return true;
     return false;
+  }
+
+  /** Whether the filter is about this click's motion vote. */
+  private clickWanted(word: string, click: number): boolean {
+    return this.filter === 'all' || this.wanted(this.ratings.get(word, click));
+  }
+
+  /** Whether the filter is about a vote (or the lack of one). */
+  private wanted(r: Rating | undefined): boolean {
+    if (this.filter === 'unrated') return (r?.score ?? null) === null;
+    if (this.filter === 'down') return r?.score === -1;
+    if (this.filter === 'commented') return !!r?.comment;
+    return true;
+  }
+
+  /** The first (or last) click of a word the filter is about; the first (or last) of all when there is none. */
+  private wantedClick(word: string, dir: 1 | -1): number {
+    const n = this.words.clicks(word);
+    for (let k = 0; k < n; k++) {
+      const c = dir > 0 ? k : n - 1 - k;
+      if (this.clickWanted(word, c)) return c;
+    }
+    return dir > 0 ? 0 : n - 1;
   }
 
   /** The click a word opens on: the first one the filter is about. */
   private startClick(word: string): number {
-    if (this.filter === 'all') return 0;
-    const n = this.words.clicks(word);
-    const rs = this.ratings.of(word);
-    for (let c = 0; c < n; c++) {
-      const r = rs?.get(c);
-      if (this.filter === 'unrated' ? (r?.score ?? null) === null : this.filter === 'down' ? r?.score === -1 : !!r?.comment) return c;
-    }
-    return 0;
+    return this.wantedClick(word, 1);
   }
 
   /** The next word index from `from` in `dir` the filter wants, or null when there is none. */
@@ -463,7 +508,8 @@ export class AnimViewer {
       else if (act === 'next-click') this.nextClick(1);
       else if (act === 'play') this.play();
       else if (act === 'reset') this.reset();
-      else if (b.dataset.score !== undefined) this.rate(Number(b.dataset.score) as Score);
+      else if (act === 'next') this.step(1);
+      else if (b.dataset.score !== undefined) this.rate(Number(b.dataset.score) as Score, b.closest<HTMLElement>('.anim-vote')?.dataset.kind === 'look' ? 'look' : 'motion');
       else if (b.dataset.filter) this.setFilter(b.dataset.filter as Filter);
       // a focused button would take the next Space press too
       b.blur();
@@ -477,17 +523,24 @@ export class AnimViewer {
     });
     this.$('.anim-steps').addEventListener('toggle', (e) => savePrefs({ steps: (e.target as HTMLDetailsElement).open }));
 
-    // the comment: saved as you type (a moment after you stop), Enter saves and leaves, Esc leaves
-    const box = this.$('.anim-comment') as HTMLTextAreaElement;
-    box.addEventListener('input', () => this.ratings.setComment(this.word, this.click, box.value));
-    box.addEventListener('keydown', (e) => {
-      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Escape') {
-        e.preventDefault();
-        this.ratings.flush();
-        box.blur();
-      }
-    });
-    box.addEventListener('blur', () => this.ratings.flush());
+    // the comments (one for the motion of this click, one for the look of this word): saved as you type (a moment
+    // after you stop), Enter saves and leaves, Esc leaves
+    const box = this.box('motion');
+    const lookBox = this.box('look');
+    for (const [b, kind] of [
+      [box, 'motion'],
+      [lookBox, 'look'],
+    ] as const) {
+      b.addEventListener('input', () => this.ratings.setComment(this.word, kind === 'look' ? LOOK : this.click, b.value));
+      b.addEventListener('keydown', (e) => {
+        if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Escape') {
+          e.preventDefault();
+          this.ratings.flush();
+          b.blur();
+        }
+      });
+      b.addEventListener('blur', () => this.ratings.flush());
+    }
 
     // search with suggestions
     const input = this.$('.anim-search input') as HTMLInputElement;
@@ -534,12 +587,19 @@ export class AnimViewer {
       else if (k === 'ArrowLeft') this.nextWord(-1);
       else if (k === 'ArrowDown') this.nextClick(1);
       else if (k === 'ArrowUp') this.nextClick(-1);
-      else if (k === ' ' || k === 'Spacebar') this.play();
+      else if (k === ' ' || k === 'Spacebar') {
+        // held down, the key repeats: one step per press is enough (sculpting a model takes a moment)
+        if (!e.repeat) this.step(e.shiftKey ? -1 : 1);
+      } else if (k === 'p' || k === 'P') this.play();
       else if (k === 'r' || k === 'R') this.reset();
       else if (k === '1') this.rate(-1);
       else if (k === '2') this.rate(0);
       else if (k === '3') this.rate(1);
+      else if (k === '4') this.rate(-1, 'look');
+      else if (k === '5') this.rate(0, 'look');
+      else if (k === '6') this.rate(1, 'look');
       else if (k === 'c' || k === 'C') box.focus();
+      else if (k === 'l' || k === 'L') lookBox.focus();
       else if (k === '/') input.focus();
       else return;
       e.preventDefault();
@@ -628,6 +688,11 @@ export class AnimViewer {
     return this.panel.querySelector(sel) as HTMLElement;
   }
 
+  /** A vote's comment box. */
+  private box(kind: VoteKind): HTMLTextAreaElement {
+    return this.$(`.anim-vote[data-kind="${kind}"] .anim-comment`) as HTMLTextAreaElement;
+  }
+
   /** Everything about the current word and click. */
   private refresh(): void {
     const word = this.word;
@@ -640,8 +705,8 @@ export class AnimViewer {
     const key = `${word}\n${this.click}`;
     if (key !== this.shownKey) {
       this.shownKey = key;
-      const box = this.$('.anim-comment') as HTMLTextAreaElement;
-      box.value = this.ratings.get(word, this.click)?.comment ?? '';
+      this.box('motion').value = this.ratings.get(word, this.click)?.comment ?? '';
+      this.box('look').value = this.ratings.look(word)?.comment ?? '';
     }
     this.refreshRatings();
     this.refreshPlaying();
@@ -649,12 +714,15 @@ export class AnimViewer {
 
   /** The rating buttons, the filter and the progress line. */
   private refreshRatings(): void {
-    const r = this.ratings.get(this.word, this.click);
-    for (const b of this.panel.querySelectorAll<HTMLButtonElement>('.anim-rate button')) b.setAttribute('aria-pressed', String(r?.score !== undefined && r.score !== null && Number(b.dataset.score) === r.score));
+    for (const kind of ['motion', 'look'] as const) {
+      const r = kind === 'look' ? this.ratings.look(this.word) : this.ratings.get(this.word, this.click);
+      for (const b of this.panel.querySelectorAll<HTMLButtonElement>(`.anim-vote[data-kind="${kind}"] .anim-rate button`))
+        b.setAttribute('aria-pressed', String(r?.score !== undefined && r.score !== null && Number(b.dataset.score) === r.score));
+      // the stored comment, unless it is being typed (it may arrive late: ratings that could not load at first)
+      const box = this.box(kind);
+      if (document.activeElement !== box && box.value !== (r?.comment ?? '')) box.value = r?.comment ?? '';
+    }
     for (const b of this.panel.querySelectorAll<HTMLButtonElement>('.anim-filter button')) b.setAttribute('aria-pressed', String(b.dataset.filter === this.filter));
-    // the stored comment, unless it is being typed (it may arrive late: ratings that could not load at first)
-    const box = this.$('.anim-comment') as HTMLTextAreaElement;
-    if (document.activeElement !== box && box.value !== (r?.comment ?? '')) box.value = r?.comment ?? '';
     // dots: one per click entry of this word, filled by its score
     const dots = this.$('.anim-dots');
     const n = this.words.clicks(this.word);
@@ -666,8 +734,9 @@ export class AnimViewer {
     dots.innerHTML = html;
     const k = this.ratings.counts();
     const total = this.ratings.totalClicks;
-    this.$('.anim-progress span').textContent = `Rated ${k.scored.toLocaleString('en')} of ${total === null ? '...' : total.toLocaleString('en')} clicks, in ${k.words.toLocaleString('en')} of ${this.words.size.toLocaleString('en')} words`;
-    this.$('.anim-tally').textContent = `👍 ${k.up}  😐 ${k.mid}  👎 ${k.down}  💬 ${k.commented}`;
+    const num = (n: number) => n.toLocaleString('en');
+    this.$('.anim-progress span').textContent = `Motion: ${num(k.scored)} of ${total === null ? '...' : num(total)} clicks rated (in ${num(k.words)} of ${num(this.words.size)} words). Look: ${num(k.looks.scored)} of ${num(this.words.size)} models rated.`;
+    this.$('.anim-tally').textContent = `Motion 👍 ${k.up}  😐 ${k.mid}  👎 ${k.down}  💬 ${k.commented}\nLook 👍 ${k.looks.up}  😐 ${k.looks.mid}  👎 ${k.looks.down}  💬 ${k.looks.commented}`;
     (this.$('.anim-progress i') as HTMLElement).style.width = total ? `${Math.min(100, (100 * k.scored) / total).toFixed(1)}%` : '0';
   }
 
@@ -705,7 +774,7 @@ export class AnimViewer {
     ul.innerHTML = this.suggestions
       .map((w, i) => {
         const where = this.words.where(w);
-        const rated = this.ratings.of(w)?.size ? ' rated' : '';
+        const rated = this.ratings.of(w)?.size || this.ratings.look(w) ? ' rated' : '';
         return `<li role="option" data-word="${esc(w)}" class="${i === this.pick ? 'on' : ''}${rated}"><b>${esc(w)}</b><span>${esc(where.district)} · ${esc(where.group)}</span></li>`;
       })
       .join('');
@@ -788,6 +857,17 @@ export function fmtStep(s: unknown): string {
 
 const FILTER_NAMES: Record<Filter, string> = { all: 'here', unrated: 'unrated', down: 'thumbs down', commented: 'commented' };
 
+/** One vote's row: its name, what it is about, the three buttons (keys `keys`) and its comment box (key `key`). */
+function voteHtml(kind: VoteKind, name: string, about: string, keys: [string, string, string], key: string): string {
+  const btn = (score: number, cls: string, emoji: string, label: string, k: string) =>
+    `<button type="button" data-score="${score}" class="${cls}" title="${name}: ${label.toLowerCase()} (${k})" aria-label="${name}: ${label}">${emoji}<small>${k}</small></button>`;
+  return `<section class="anim-vote" data-kind="${kind}" aria-label="${name} vote">
+    <div class="anim-vote-head"><b>${name}</b><span>${about}</span></div>
+    <div class="anim-rate">${btn(-1, 'down', '👎', 'Thumbs down', keys[0])}${btn(0, 'mid', '😐', 'Neutral', keys[1])}${btn(1, 'up', '👍', 'Thumbs up', keys[2])}</div>
+    <textarea class="anim-comment" name="anim-comment-${kind}" maxlength="1000" rows="2" placeholder="${name} comment (${key}). Enter saves, Esc leaves the box."></textarea>
+  </section>`;
+}
+
 function esc(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
@@ -858,24 +938,21 @@ const PANEL_HTML = `
     <button type="button" class="nav small" data-act="next-click" title="Next click (Down arrow)" aria-label="Next click">&#9660;</button>
   </div>
   <div class="anim-actions">
-    <button type="button" class="act" data-act="play" title="Play it again (Space, or click the model)">&#9654; Play</button>
+    <button type="button" class="act" data-act="play" title="Play it again (P, or click the model)">&#9654; Play</button>
     <button type="button" class="act" data-act="reset" title="Fresh model, setup run again (R)">&#8634; Reset</button>
+    <button type="button" class="act" data-act="next" title="Next animation (Space; Shift+Space goes back)">Next &#9197;</button>
   </div>
-  <div class="anim-rate">
-    <button type="button" data-score="-1" class="down" title="Thumbs down (1)" aria-label="Thumbs down">👎<small>1</small></button>
-    <button type="button" data-score="0" class="mid" title="Neutral (2)" aria-label="Neutral">😐<small>2</small></button>
-    <button type="button" data-score="1" class="up" title="Thumbs up (3)" aria-label="Thumbs up">👍<small>3</small></button>
-  </div>
-  <textarea class="anim-comment" name="anim-comment" maxlength="1000" rows="2" placeholder="Comment (C). Enter saves, Esc leaves the box."></textarea>
+  ${voteHtml('motion', 'Motion', 'this click&rsquo;s animation', ['1', '2', '3'], 'C')}
+  ${voteHtml('look', 'Look', 'how the model looks (one vote per word)', ['4', '5', '6'], 'L')}
   <div class="anim-save" aria-live="polite"></div>
   <div class="anim-filter" role="group" aria-label="Which words">
     <button type="button" data-filter="all" title="Every word">All</button>
-    <button type="button" data-filter="unrated" title="Words with a click not rated yet">Unrated</button>
-    <button type="button" data-filter="down" title="Words with a thumbs down" aria-label="Thumbs down">👎</button>
-    <button type="button" data-filter="commented" title="Words with a comment">Commented</button>
+    <button type="button" data-filter="unrated" title="Words with a click's motion or the model's look not rated yet">Unrated</button>
+    <button type="button" data-filter="down" title="Words with a thumbs down, motion or look" aria-label="Thumbs down">👎</button>
+    <button type="button" data-filter="commented" title="Words with a comment, motion or look">Commented</button>
   </div>
-  <label class="anim-auto"><input type="checkbox" /> Next click after rating</label>
+  <label class="anim-auto"><input type="checkbox" /> Next animation after a motion vote</label>
   <div class="anim-progress"><div class="bar"><i></i></div><span></span><div class="anim-tally"></div></div>
   <details class="anim-steps"><summary>Steps</summary><div class="setup"></div><ol></ol></details>
-  <p class="anim-keys"><kbd>&larr;</kbd><kbd>&rarr;</kbd> word <kbd>&uarr;</kbd><kbd>&darr;</kbd> click <kbd>Space</kbd> play <kbd>R</kbd> reset <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> rate <kbd>C</kbd> comment <kbd>/</kbd> search. Drag to turn, wheel or pinch to zoom.</p>
+  <p class="anim-keys"><kbd>Space</kbd> next animation (<kbd>Shift</kbd>+<kbd>Space</kbd> back) <kbd>&larr;</kbd><kbd>&rarr;</kbd> word <kbd>&uarr;</kbd><kbd>&darr;</kbd> click <kbd>P</kbd> play again <kbd>R</kbd> reset <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> motion <kbd>4</kbd><kbd>5</kbd><kbd>6</kbd> look <kbd>C</kbd> motion comment <kbd>L</kbd> look comment <kbd>/</kbd> search. Drag to turn, wheel or pinch to zoom.</p>
 `;

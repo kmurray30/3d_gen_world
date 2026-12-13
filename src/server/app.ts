@@ -71,6 +71,7 @@ export function createApp(deps: AppDeps): Hono {
   app.use('/api/worlds', requireAuth(deps.auth));
   // the animation viewer's ratings (see README, "Animation viewer")
   app.use('/api/anim-ratings', requireAuth(deps.auth));
+  app.use('/api/anim-ratings/*', requireAuth(deps.auth));
   app.route('/api/anim-ratings', animRatingsRoutes(deps.db));
   for (const path of ['/api/town', '/api/atlas']) {
     app.use(path, requireAuth(deps.auth));

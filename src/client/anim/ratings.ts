@@ -1,15 +1,19 @@
 /**
- * The animation viewer's ratings: all of them loaded at start, every change saved to the server (scores at once,
+ * The animation viewer's ratings, two kinds of vote: the motion of each click entry of a word's act (click 0, 1,
+ * ...) and the look of each word's model (click LOOK: one per word, the same on every click). All of them loaded at
+ * start, every change saved to the server (scores at once,
  * comments a moment after typing stops). A request carries only the fields changed here, so saving a score never
  * touches the stored comment and the other way round; and nothing is sent before the stored ratings have loaded,
  * so nothing is overwritten unseen.
  */
 export type Score = -1 | 0 | 1;
+/** The `click` of a word's look vote (how its model looks), next to its motion votes 0, 1, ... */
+export const LOOK = -1;
 type Field = 'score' | 'comment';
 
 export interface Rating {
   word: string;
-  /** Click entry, from 0. */
+  /** Click entry, from 0; LOOK for the look vote. */
   click: number;
   /** null: only a comment. */
   score: Score | null;
@@ -17,6 +21,16 @@ export interface Rating {
   updated_at?: number;
   /** A short hash of the act when the rating was last changed (from the server). */
   act_hash?: string;
+  /** Look votes: a short hash of the model when it was last changed (from the server). */
+  look_hash?: string;
+}
+
+export interface Tally {
+  scored: number;
+  up: number;
+  mid: number;
+  down: number;
+  commented: number;
 }
 
 export type SaveState = { state: 'idle' | 'saving' | 'saved' } | { state: 'error'; msg: string };
@@ -25,7 +39,10 @@ const API = '/api/anim-ratings';
 const COMMENT_DELAY_MS = 700;
 
 export class RatingStore {
+  /** Motion votes, by word and click. */
   private readonly byWord = new Map<string, Map<number, Rating>>();
+  /** Look votes, by word. */
+  private readonly looks = new Map<string, Rating>();
   /** Fields changed here and not sent yet, by entry. */
   private readonly dirty = new Map<string, Set<Field>>();
   /** Requests on their way, by entry: the fields each one carries. */
@@ -45,6 +62,8 @@ export class RatingStore {
   onChange: () => void = () => undefined;
   /** How many click entries there are to rate across every word (from the server), once loaded. */
   totalClicks: number | null = null;
+  /** How many words (models) there are to rate the look of (from the server), once loaded. */
+  totalWords: number | null = null;
 
   /** @param clicksOf how many click entries a word's act has now: stored ratings of clicks past that are ignored. */
   constructor(private readonly clicksOf: (word: string) => number = () => Infinity) {}
@@ -60,11 +79,14 @@ export class RatingStore {
   private async fetchAll(): Promise<void> {
     const r = await fetch(API, { cache: 'no-store' });
     if (!r.ok) throw Object.assign(new Error(`could not load ratings (${r.status})`), { status: r.status });
-    const body = (await r.json()) as { ratings: Rating[]; total_clicks?: number };
+    const body = (await r.json()) as { ratings: Rating[]; looks?: Array<Omit<Rating, 'click'>>; total_clicks?: number; total_words?: number };
     this.totalClicks = typeof body.total_clicks === 'number' ? body.total_clicks : null;
+    this.totalWords = typeof body.total_words === 'number' ? body.total_words : null;
     const mine = [...this.dirty].map(([key, fields]) => ({ key, fields, r: this.get(...parseKey(key)) }));
     this.byWord.clear();
-    for (const x of body.ratings) if (x.click < this.clicksOf(x.word)) this.put(x);
+    this.looks.clear();
+    for (const x of body.ratings) if (x.click >= 0 && x.click < this.clicksOf(x.word)) this.put(x);
+    for (const x of body.looks ?? []) this.put({ ...x, click: LOOK });
     for (const { key, fields, r } of mine) {
       const [word, click] = parseKey(key);
       const was = this.get(word, click);
@@ -81,35 +103,40 @@ export class RatingStore {
     for (const { key } of mine) if (!this.timers.has(key)) this.send(key);
   }
 
+  /** A motion vote (click 0, 1, ...) or the look vote (LOOK). */
   get(word: string, click: number): Rating | undefined {
-    return this.byWord.get(word)?.get(click);
+    return click === LOOK ? this.looks.get(word) : this.byWord.get(word)?.get(click);
   }
 
-  /** Every rating of a word, by click. */
+  /** A word's look vote. */
+  look(word: string): Rating | undefined {
+    return this.looks.get(word);
+  }
+
+  /** Every motion vote of a word, by click. */
   of(word: string): ReadonlyMap<number, Rating> | undefined {
     return this.byWord.get(word);
   }
 
+  /** Every motion vote. */
   all(): Rating[] {
     return [...this.byWord.values()].flatMap((m) => [...m.values()]);
   }
 
-  counts(): { scored: number; up: number; mid: number; down: number; commented: number; words: number } {
-    const c = { scored: 0, up: 0, mid: 0, down: 0, commented: 0, words: 0 };
+  /** Every look vote. */
+  allLooks(): Rating[] {
+    return [...this.looks.values()];
+  }
+
+  /** The motion votes (and in how many words), and the look votes apart. */
+  counts(): Tally & { words: number; looks: Tally } {
+    const c = { ...tally(), words: 0, looks: tally() };
     for (const m of this.byWord.values()) {
       let any = false;
-      for (const r of m.values()) {
-        if (r.score !== null) {
-          any = true;
-          c.scored++;
-          if (r.score > 0) c.up++;
-          else if (r.score < 0) c.down++;
-          else c.mid++;
-        }
-        if (r.comment) c.commented++;
-      }
+      for (const r of m.values()) any = count(c, r) || any;
       if (any) c.words++;
     }
+    for (const r of this.looks.values()) count(c.looks, r);
     return c;
   }
 
@@ -161,6 +188,11 @@ export class RatingStore {
   }
 
   private put(r: Rating): void {
+    if (r.click === LOOK) {
+      if (r.score === null && !r.comment) this.looks.delete(r.word);
+      else this.looks.set(r.word, { word: r.word, click: LOOK, score: r.score, comment: r.comment, updated_at: r.updated_at, look_hash: r.look_hash });
+      return;
+    }
     let m = this.byWord.get(r.word);
     if (r.score === null && !r.comment) {
       m?.delete(r.click);
@@ -196,13 +228,14 @@ export class RatingStore {
     this.failed.delete(key);
     const [word, click] = parseKey(key);
     const r = this.get(word, click);
-    const body: { word: string; click: number; score?: Score | null; comment?: string } = { word, click };
+    const look = click === LOOK;
+    const body: { word: string; click?: number; score?: Score | null; comment?: string } = look ? { word } : { word, click };
     if (fields.has('score')) body.score = r?.score ?? null;
     if (fields.has('comment')) body.comment = r?.comment ?? '';
     this.inflight.set(key, [...going, fields]);
     this.onSave({ state: 'saving' });
     let ok = false;
-    fetch(API, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive })
+    fetch(look ? `${API}/look` : API, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), keepalive })
       .then(async (res) => {
         if (!res.ok) {
           const msg = ((await res.json().catch(() => ({}))) as { error?: string }).error ?? `${res.status}`;
@@ -210,12 +243,14 @@ export class RatingStore {
           throw Object.assign(new Error(res.status === 401 ? 'the passcode is needed again: reload the page' : msg), { retry: res.status >= 500 });
         }
         ok = true;
-        const saved = ((await res.json()) as { rating: Rating | null }).rating;
+        const got = (await res.json()) as { rating?: Rating | null; look?: Rating | null };
+        const saved = (look ? got.look : got.rating) ?? null;
         // keep what the server stamped, unless the entry changed again meanwhile
         const now = this.get(word, click);
         if (saved && now && now.score === saved.score && now.comment.trim() === saved.comment) {
           now.updated_at = saved.updated_at;
-          now.act_hash = saved.act_hash;
+          if (look) now.look_hash = saved.look_hash;
+          else now.act_hash = saved.act_hash;
         }
       })
       .catch((e: Error & { retry?: boolean }) => {
@@ -238,6 +273,21 @@ export class RatingStore {
         else if (ok && !this.inflight.size && !this.failed.size && !this.dirty.size) this.onSave({ state: 'saved' });
       });
   }
+}
+
+function tally(): Tally {
+  return { scored: 0, up: 0, mid: 0, down: 0, commented: 0 };
+}
+
+/** Count one vote in; whether it has a score. */
+function count(t: Tally, r: Rating): boolean {
+  if (r.comment) t.commented++;
+  if (r.score === null) return false;
+  t.scored++;
+  if (r.score > 0) t.up++;
+  else if (r.score < 0) t.down++;
+  else t.mid++;
+  return true;
 }
 
 function keyOf(word: string, click: number): string {

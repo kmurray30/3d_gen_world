@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WordIndex } from '../../src/client/anim/words';
-import { RatingStore } from '../../src/client/anim/ratings';
+import { LOOK, RatingStore } from '../../src/client/anim/ratings';
 
 describe('animation viewer: words', () => {
   const words = new WordIndex();
@@ -37,13 +37,15 @@ describe('animation viewer: ratings', () => {
     vi.unstubAllGlobals();
   });
 
-  type Body = { word: string; click: number; score?: number | null; comment?: string };
+  type Body = { word: string; click?: number; score?: number | null; comment?: string };
   type Stored = { word: string; click: number; score: number | null; comment: string; updated_at: number };
   const res = (status: number, body: unknown) => ({ ok: status < 400, status, json: async () => body });
 
   /** A server like the real one: a PUT changes only the fields it gives. `hold`: PUTs wait for `release`. */
-  const fakeServer = (stored: Stored[] = [{ word: 'dog', click: 1, score: -1, comment: 'too stiff', updated_at: 5 }]) => {
+  const fakeServer = (stored: Stored[] = [{ word: 'dog', click: 1, score: -1, comment: 'too stiff', updated_at: 5 }], storedLooks: Array<Omit<Stored, 'click'>> = []) => {
     const rows = new Map(stored.map((r) => [`${r.word}/${r.click}`, { ...r }]));
+    const looks = new Map(storedLooks.map((r) => [r.word, { ...r, look_hash: 'aaaa0000' }]));
+    const lookPuts: Body[] = [];
     const puts: Body[] = [];
     const inits: RequestInit[] = [];
     let getStatus = 200;
@@ -54,12 +56,21 @@ describe('animation viewer: ratings', () => {
       if (putStatus !== 200) return res(putStatus, { error: 'nope' });
       const k = `${body.word}/${body.click}`;
       const was = rows.get(k);
-      const r = { word: body.word, click: body.click, score: body.score !== undefined ? body.score : (was?.score ?? null), comment: body.comment !== undefined ? body.comment.trim() : (was?.comment ?? ''), updated_at: 123 };
+      const r = { word: body.word, click: body.click ?? 0, score: body.score !== undefined ? body.score : (was?.score ?? null), comment: body.comment !== undefined ? body.comment.trim() : (was?.comment ?? ''), updated_at: 123 };
       if (r.score === null && !r.comment) rows.delete(k);
       else rows.set(k, r);
       return res(200, { ok: true, rating: rows.get(k) ?? null });
     };
-    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT' && url.endsWith('/look')) {
+        const body = JSON.parse(String(init.body)) as Body;
+        lookPuts.push(body);
+        const was = looks.get(body.word);
+        const r = { word: body.word, score: body.score !== undefined ? body.score : (was?.score ?? null), comment: body.comment !== undefined ? body.comment.trim() : (was?.comment ?? ''), updated_at: 77, look_hash: 'bbbb1111' };
+        if (r.score === null && !r.comment) looks.delete(body.word);
+        else looks.set(body.word, r);
+        return res(200, { ok: true, look: looks.get(body.word) ?? null });
+      }
       if (init?.method === 'PUT') {
         const body = JSON.parse(String(init.body)) as Body;
         puts.push(body);
@@ -68,11 +79,13 @@ describe('animation viewer: ratings', () => {
         return answer(body);
       }
       if (getStatus !== 200) return res(getStatus, {});
-      return res(200, { count: rows.size, total_clicks: 42, ratings: [...rows.values()] });
+      return res(200, { count: rows.size, total_clicks: 42, total_words: 9, ratings: [...rows.values()], look_count: looks.size, looks: [...looks.values()] });
     });
     vi.stubGlobal('fetch', fetch);
     return {
       puts,
+      lookPuts,
+      looks,
       inits,
       rows,
       fetch,
@@ -180,6 +193,34 @@ describe('animation viewer: ratings', () => {
     expect(server.rows.get('a/0')).toMatchObject({ score: -1 });
     expect(server.rows.get('b/0')).toMatchObject({ comment: 'x' });
     expect(server.rows.get('c/0')).toMatchObject({ score: 0 });
+  });
+
+  it('keeps the look vote of each word apart from its motion votes', async () => {
+    vi.useFakeTimers();
+    const server = fakeServer([{ word: 'dog', click: 0, score: 1, comment: '', updated_at: 5 }], [{ word: 'dog', score: -1, comment: 'ears too big', updated_at: 5 }]);
+    const store = new RatingStore((w) => (w === 'dog' ? 2 : 1));
+    await store.load();
+    expect(store.totalWords).toBe(9);
+    expect(store.look('dog')).toMatchObject({ score: -1, comment: 'ears too big' });
+    expect(store.get('dog', LOOK)).toBe(store.look('dog'));
+    // the look is not a click: motion counts, filters by click and the dots do not see it
+    expect([...store.of('dog')!.keys()]).toEqual([0]);
+    expect(store.counts()).toMatchObject({ scored: 1, up: 1, down: 0, commented: 0, words: 1, looks: { scored: 1, down: 1, commented: 1 } });
+
+    store.setScore('dog', LOOK, 1);
+    expect(server.lookPuts).toEqual([{ word: 'dog', score: 1 }]);
+    store.setComment('cat', LOOK, 'too grey');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(server.lookPuts.at(-1)).toEqual({ word: 'cat', comment: 'too grey' });
+    expect(server.puts).toEqual([]);
+    expect(server.looks.get('dog')).toMatchObject({ score: 1, comment: 'ears too big' });
+    expect(store.look('dog')).toMatchObject({ score: 1, look_hash: 'bbbb1111', updated_at: 77 });
+    // a motion vote on the same word goes to the motion votes only
+    store.setScore('dog', 1, 0);
+    expect(server.puts).toEqual([{ word: 'dog', click: 1, score: 0 }]);
+    await vi.runAllTimersAsync();
+    expect(store.counts()).toMatchObject({ scored: 2, looks: { scored: 1, up: 1, commented: 2 } });
+    expect(store.pending).toBe(false);
   });
 
   it('leaves out stored ratings of clicks past the end of an act', async () => {

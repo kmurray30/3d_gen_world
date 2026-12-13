@@ -26,6 +26,21 @@ export interface AnimRating {
   act_hash: string;
 }
 
+/**
+ * A verdict on how a word's model looks (its visuals, whatever it is doing), from the animation viewer: one per
+ * word, the same on every click entry of it.
+ */
+export interface AnimLook {
+  word: string;
+  /** -1 thumbs down, 0 neutral, 1 thumbs up; null when only a comment was left. */
+  score: number | null;
+  comment: string;
+  /** ms since the epoch. */
+  updated_at: number;
+  /** A short hash of the model's figure (everything but its act) when the verdict was last changed. */
+  look_hash: string;
+}
+
 /** SQLite via node:sqlite (no native build step). One file, WAL mode, opened at startup. */
 export class Db {
   private readonly db: DatabaseSync;
@@ -63,6 +78,14 @@ export class Db {
         updated_at INTEGER NOT NULL,
         act_hash TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (word, click)
+      );
+      -- the animation viewer's verdicts on how each word's model looks: one per word (anim_ratings is the motion)
+      CREATE TABLE IF NOT EXISTS anim_looks (
+        word TEXT PRIMARY KEY,
+        score INTEGER,
+        comment TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL,
+        look_hash TEXT NOT NULL DEFAULT ''
       );
     `);
     // databases made before ratings remembered which version of the act they judged
@@ -148,6 +171,30 @@ export class Db {
       )
       .run(r.word, r.click, score, comment, now, r.act_hash);
     return { word: r.word, click: r.click, score, comment, updated_at: now, act_hash: r.act_hash };
+  }
+
+  /** Every verdict on how a model looks, by word. */
+  animLooks(): AnimLook[] {
+    const rows = this.db.prepare('SELECT word, score, comment, updated_at, look_hash FROM anim_looks ORDER BY word').all() as unknown as AnimLook[];
+    return rows.map((r) => ({ word: r.word, score: r.score, comment: r.comment, updated_at: r.updated_at, look_hash: r.look_hash }));
+  }
+
+  /** Change a word's look verdict, like putAnimRating: only the fields given; nothing left removes it. */
+  putAnimLook(r: { word: string; score?: number | null; comment?: string; look_hash: string }): AnimLook | null {
+    const old = this.db.prepare('SELECT score, comment FROM anim_looks WHERE word = ?').get(r.word) as { score: number | null; comment: string } | undefined;
+    const score = r.score !== undefined ? r.score : (old?.score ?? null);
+    const comment = r.comment !== undefined ? r.comment : (old?.comment ?? '');
+    if (score === null && !comment) {
+      this.db.prepare('DELETE FROM anim_looks WHERE word = ?').run(r.word);
+      return null;
+    }
+    const now = Date.now();
+    this.db
+      .prepare(
+        'INSERT INTO anim_looks (word, score, comment, updated_at, look_hash) VALUES (?, ?, ?, ?, ?) ON CONFLICT(word) DO UPDATE SET score = excluded.score, comment = excluded.comment, updated_at = excluded.updated_at, look_hash = excluded.look_hash',
+      )
+      .run(r.word, score, comment, now, r.look_hash);
+    return { word: r.word, score, comment, updated_at: now, look_hash: r.look_hash };
   }
 
   close(): void {
