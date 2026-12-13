@@ -7,6 +7,8 @@ import { DriveController } from '../../src/client/drive';
 import type { PathSpec } from '../../src/shared/terrain/field';
 import type { World } from '../../src/shared/types';
 import { setFiguresDrawn } from '../../src/shared/engine/transform';
+import { Parts } from '../../src/shared/structure/build';
+import { structureEntity } from '../../src/shared/structure/entity';
 
 // a small town: two avenues crossing and four side streets round them
 const GRID: PathSpec[] = [
@@ -516,5 +518,27 @@ describe('traffic', () => {
     expect(kid.state.traffic).toBeUndefined();
     expect(kid.state.wander).toBe(true);
     expect(kid.pos[1]).toBeCloseTo(engine.world.ground(kid.pos[0], kid.pos[2]), 3);
+  });
+  it('leaves the people of a removed car that land on a deck standing on it', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    engine.idle.enabled = false;
+    const tr = new Traffic(engine, GRID, { count: 1, seed: 3 });
+    tr.spawnAll([0, 0, 0]);
+    // a wide deck off the streets
+    const deck = new Parts();
+    deck.box(0, 0, 0, 12, 0.6, 12, 'plank', '#a0784e');
+    const d = structureEntity('deck', 'deck', deck.finish('deck', {}), [70, 0, 70], 0, 0);
+    expect(engine.world.add(d)).toBeTruthy();
+    const c = tr.cars[0];
+    const kid = engine.world.get(c.riders[0].id)!;
+    engine.removeEntity(c.id);
+    kid.pos = [71, 2, 69];
+    for (let t = 0; t < 3; t += 0.05) {
+      tr.update(0.05, [0, 0, 0]);
+      engine.update(0.05);
+    }
+    const at = engine.world.worldPos(kid);
+    expect(Math.hypot(at[0] - 71, at[2] - 69)).toBeLessThan(1);
+    expect(at[1]).toBeGreaterThan(0.4);
   });
 });

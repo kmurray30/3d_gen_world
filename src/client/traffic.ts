@@ -18,7 +18,7 @@ import { figureOfEntity, isSolidFigure } from '../shared/engine/transform';
 import { makeEntity } from '../shared/engine/make-entity';
 import { defaultSprite, footprintRadius, renderHeight } from '../shared/engine/sizing';
 import { structureRadius } from '../shared/structure/collide';
-import { supportAt } from '../shared/engine/place';
+import { resolveOverlap, supportAt, walkSurfaceAt } from '../shared/engine/place';
 import { makeRng } from '../shared/engine/math';
 
 /** Vehicle words and how often each turns up. */
@@ -298,18 +298,27 @@ export class Traffic {
         const e = world.get(id);
         if (!e || e.state.traffic !== true || !onFoot(e) || e.anchor?.startsWith('@')) continue;
         const on = e.parent ? world.get(e.parent) : undefined;
+        // on a deck, a roof, a pier: they stay up there, as anyone landing on one does
+        if (on?.structure) continue;
         if (on) {
           world.detach(id);
-          // down to its side, clear of what it holds up (under it they would only land on it again)
-          const b = bodyOf(on);
-          const hx = Math.sin(b?.heading ?? 0),
-            hz = Math.cos(b?.heading ?? 0);
+          // down to its side, clear of what it holds up (under it they would only land on it again): the way it
+          // really points and its real width, whatever the look draws
+          const fig = figureFor(on.word);
+          const hd = fig ? (restFacing(on, fig) * Math.PI) / 180 : (this.get(on.id)?.heading ?? 0);
+          const hw = Math.max(fig ? fig.halfW * on.scale : 0, footprintRadius(on));
+          const hl = fig ? fig.halfD * on.scale : 0;
+          const hx = Math.sin(hd),
+            hz = Math.cos(hd);
           const dx = e.pos[0] - on.pos[0],
             dz = e.pos[2] - on.pos[2];
-          const sd = (-dx * hz + dz * hx >= 0 ? 1 : -1) * (footprintRadius(on) + footprintRadius(e) + 0.15);
-          e.pos = [on.pos[0] - hz * sd, e.pos[1], on.pos[2] + hx * sd];
+          const al = Math.max(-hl, Math.min(hl, dx * hx + dz * hz));
+          const sd = (-dx * hz + dz * hx >= 0 ? 1 : -1) * (hw + footprintRadius(e) + 0.15);
+          e.pos = [on.pos[0] + hx * al - hz * sd, e.pos[1], on.pos[2] + hz * al + hx * sd];
         }
         this.walkOff(e);
+        // (and clear of whatever else stands there)
+        if (on) resolveOverlap(world, e, this.rng);
       }
       this.landed = [];
     }
@@ -573,7 +582,8 @@ export class Traffic {
     delete e.state.traffic;
     e.state.wander = true;
     e.state.stay = true;
-    e.pos = [e.pos[0], this.engine.world.ground(e.pos[0], e.pos[2]), e.pos[2]];
+    // on the ground, or the deck or patio they stand on
+    e.pos = [e.pos[0], walkSurfaceAt(this.engine.world, e.pos[0], e.pos[2], e.pos[1] + 0.5), e.pos[2]];
   }
 
   /** On the ground (or a step or two up), not flying over the street. */
