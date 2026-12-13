@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WordIndex } from '../../src/client/anim/words';
 import { LOOK, RatingStore } from '../../src/client/anim/ratings';
+import { nextStop, type StepWorld } from '../../src/client/anim/step';
 
 describe('animation viewer: words', () => {
   const words = new WordIndex();
@@ -235,5 +236,68 @@ describe('animation viewer: ratings', () => {
     expect(store.of('cat')).toBeUndefined();
     expect([...store.of('dog')!.keys()]).toEqual([0]);
     expect(store.counts()).toMatchObject({ scored: 1, up: 1, down: 0, commented: 0, words: 1 });
+  });
+});
+
+describe('animation viewer: Space (the next animation the filter wants)', () => {
+  /**
+   * Words as [clicks, wanted clicks, wanted for the look]: a filter's view of them. `all` wants everything.
+   */
+  const world = (words: Array<[number, number[], boolean]>, all = false): StepWorld => ({
+    size: words.length,
+    clicks: (i) => words[i][0],
+    clickWanted: (i, c) => all || words[i][1].includes(c),
+    matches: (i) => all || words[i][2] || words[i][1].length > 0,
+  });
+
+  it('with no filter: every click of every word, wrapping round, the last click going back', () => {
+    const w = world([[2, [], false], [3, [], false], [1, [], false]], true);
+    expect(nextStop(w, 0, 0, 1)).toEqual({ idx: 0, click: 1 });
+    expect(nextStop(w, 0, 1, 1)).toEqual({ idx: 1, click: 0 });
+    expect(nextStop(w, 1, 0, -1)).toEqual({ idx: 0, click: 1 });
+    expect(nextStop(w, 2, 0, 1)).toEqual({ idx: 0, click: 0 });
+    expect(nextStop(w, 0, 0, -1)).toEqual({ idx: 2, click: 0 });
+  });
+
+  it('with a filter: only the clicks it is about, the first going on and the last going back', () => {
+    const w = world([[3, [1, 2], false], [2, [], false], [4, [0, 3], false]]);
+    expect(nextStop(w, 0, 0, 1)).toEqual({ idx: 0, click: 1 });
+    expect(nextStop(w, 0, 2, 1)).toEqual({ idx: 2, click: 0 });
+    expect(nextStop(w, 2, 0, 1)).toEqual({ idx: 2, click: 3 });
+    expect(nextStop(w, 2, 3, 1)).toEqual({ idx: 0, click: 1 });
+    expect(nextStop(w, 2, 0, -1)).toEqual({ idx: 0, click: 2 });
+    expect(nextStop(w, 0, 1, -1)).toEqual({ idx: 2, click: 3 });
+  });
+
+  it('a word wanted for its look alone opens on its first click, going on or going back', () => {
+    // the toaster (3 clicks) has a thumbs-down look and no thumbs-down motion; the dog a thumbs-down second click
+    const w = world([[2, [1], false], [3, [], true], [1, [], false]]);
+    expect(nextStop(w, 0, 1, 1)).toEqual({ idx: 1, click: 0 });
+    // Shift+Space from the word after it: click 1 of the toaster, not its last
+    const w2 = world([[3, [], true], [2, [1], false]]);
+    expect(nextStop(w2, 1, 1, -1)).toEqual({ idx: 0, click: 0 });
+    expect(nextStop(w, 0, 1, -1)).toEqual({ idx: 1, click: 0 });
+    // and from it on to the dog's wanted click either way
+    expect(nextStop(w, 1, 2, 1)).toEqual({ idx: 0, click: 1 });
+    expect(nextStop(w, 1, 0, -1)).toEqual({ idx: 0, click: 1 });
+  });
+
+  it('stays put when the current word is the only one the filter wants', () => {
+    // toaster 3/3, wanted for its look alone: Space and Shift+Space stay (not off to 1/3, and then stuck there)
+    const look = world([[2, [], false], [3, [], true], [1, [], false]]);
+    for (const c of [0, 1, 2]) for (const dir of [1, -1] as const) expect(nextStop(look, 1, c, dir)).toBeNull();
+    // one wanted click and nothing else: stays
+    const one = world([[2, [], false], [3, [1], false]]);
+    expect(nextStop(one, 1, 1, 1)).toBeNull();
+    expect(nextStop(one, 1, 1, -1)).toBeNull();
+    // standing elsewhere on that word: round to its wanted click
+    expect(nextStop(one, 1, 2, 1)).toEqual({ idx: 1, click: 1 });
+    expect(nextStop(one, 1, 0, -1)).toEqual({ idx: 1, click: 1 });
+    // two wanted clicks: round the word between them
+    const two = world([[3, [0, 2], true], [1, [], false]]);
+    expect(nextStop(two, 0, 2, 1)).toEqual({ idx: 0, click: 0 });
+    expect(nextStop(two, 0, 0, -1)).toEqual({ idx: 0, click: 2 });
+    // nothing wanted anywhere
+    expect(nextStop(world([[2, [], false], [1, [], false]]), 0, 0, 1)).toBeNull();
   });
 });

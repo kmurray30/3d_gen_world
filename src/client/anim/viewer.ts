@@ -23,6 +23,7 @@ import { sculptFor, unwantSculpt } from '../render/figure/cel';
 import type { CameraPose } from '../app/camera';
 import { fetchConfig } from '../net/api';
 import { WordIndex } from './words';
+import { nextStop } from './step';
 import { LOOK, RatingStore, type Rating, type SaveState, type Score } from './ratings';
 
 export type Filter = 'all' | 'unrated' | 'down' | 'commented';
@@ -186,27 +187,18 @@ export class AnimViewer {
   /**
    * Space: the next (or previous) animation, through every click of every word the filter wants, wrapping round.
    * With a filter it stops only on the clicks the filter is about (an unrated one, a thumbs down, a comment); a word
-   * that is wanted for its look alone opens on its first click.
+   * that is wanted for its look alone opens on its first click (either way). With nothing else to go to it stays.
    */
   step(dir: 1 | -1): void {
-    const word = this.word;
-    const n = this.words.clicks(word);
-    for (let c = this.click + dir; c >= 0 && c < n; c += dir) {
-      if (this.clickWanted(word, c)) {
-        this.show(this.idx, c);
-        return;
-      }
-    }
-    const i = this.scan(this.idx, dir);
-    if (i === null) {
-      // nothing else: round this word again, if it is one the filter wants
-      const back = dir > 0 ? this.wantedClick(word, 1) : this.wantedClick(word, -1);
-      if (this.matches(word) && back !== this.click) this.show(this.idx, back);
-      else this.say(this.filter === 'all' ? 'No other animations.' : `No other words are ${FILTER_NAMES[this.filter]}.`);
-      return;
-    }
-    const w = this.words.words[i];
-    this.show(i, this.wantedClick(w, dir));
+    const w = (i: number) => this.words.words[i];
+    const to = nextStop(
+      { size: this.words.size, clicks: (i) => this.words.clicks(w(i)), matches: (i) => this.matches(w(i)), clickWanted: (i, c) => this.clickWanted(w(i), c) },
+      this.idx,
+      this.click,
+      dir,
+    );
+    if (to) this.show(to.idx, to.click);
+    else this.say(this.filter === 'all' ? 'No other animations.' : `No other words are ${FILTER_NAMES[this.filter]}.`);
   }
 
   /** Next or previous click entry; past the last (or first) it moves on to the next (or previous) word. */
