@@ -33,6 +33,8 @@ export class WorldModel {
   sky: TimeOfDay;
   /** The recipe and its baked heights; null = the flat meadow at y 0. */
   terrainSpec?: TerrainSpec;
+  /** How many times every entity was replaced at once (an undo): whoever keeps hold of entities looks them up again. */
+  loads = 0;
   terrain: TerrainField | null = null;
   /** How far from the centre the player and things may go. */
   radius = WORLD_RADIUS;
@@ -212,6 +214,7 @@ export class WorldModel {
 
   /** Replace all state from a snapshot (undo/reset). */
   load(world: World): void {
+    this.loads++;
     this.entities.clear();
     this.transient.clear();
     for (const e of world.entities) this.entities.set(e.id, cloneEntity(e));

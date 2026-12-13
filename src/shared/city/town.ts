@@ -352,7 +352,8 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   avenues.push({ pts: [[bandSpan[0][0] - AVENUE, -totalD / 2 - AVENUE / 2], [bandSpan[0][1] + AVENUE, -totalD / 2 - AVENUE / 2]], width: AVENUE - 3.2 });
   const southEdge = oz - AVENUE;
   // the plaza sits on the avenue south of downtown, centred on x = 0
-  const plaza = { x: 0, z: plazaZ - PLAZA / 2 + 2, r: PLAZA / 2 - 2 };
+  // north of the avenue along downtown's south edge (and its pavement), not half across it
+  const plaza = { x: 0, z: plazaZ - AVENUE / 2 - PLAZA / 2 + 2, r: PLAZA / 2 - 2 };
   const half = Math.ceil(Math.max(Math.abs(minX), Math.abs(maxX), totalD / 2) + 30);
   for (const a of avenues) for (const p of a.pts) p[0] = Math.max(-half + 10, Math.min(half - 10, p[0]));
 

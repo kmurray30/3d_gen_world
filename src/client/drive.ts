@@ -382,10 +382,11 @@ export class DriveController {
       // the car went away (a command removed it, or an undo put back a copy of it as it was): you are on foot again
       this.car = null;
       if (c.you) this.engine.removeEntity(c.you);
+      // still here (hung on something by a command), or a copy from while you drove it or after you left it: parked,
+      // its riders keeping their seats for next time. A copy from before you took it is just as it was then (a
+      // traffic car goes back to traffic's care)
       const copy = w.get(c.e.id);
-      if (copy && !copy.parent) {
-        copy.state.driven = true;
-        // its riders came back with it (the same people): they keep their seats for next time
+      if (copy && (copy.state.driven === true || copy.state.parked === true)) {
         if (c.riders.length) this.traffic?.seated.set(copy.id, c.riders);
         this.traffic?.park(copy.id);
       }
