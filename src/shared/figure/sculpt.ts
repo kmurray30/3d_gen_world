@@ -250,6 +250,16 @@ export interface SculptOptions {
 /** At or under this share of the default detail a model is a far-away one: its seams are snapped, not cut. */
 export const SNAP_DETAIL = 0.42;
 
+/** A part showing through one that covers it (hips through a skirt) in patches no bigger than this share of the
+ *  figure's height squared, and nowhere prouder than SLIVER_PROUD of its height (or 3/4 of a grid cell), is
+ *  only poking through by accident: those scraps take the covering colour (see dropSpecks). */
+const SLIVER_AREA = 0.012;
+const SLIVER_PROUD = 0.025;
+/** A colour seam passing within this share of a grid cell of a vertex goes through the vertex (fewer new points). */
+const SEAM_WELD = 0.2;
+/** Colours nearer than this (OKLab) are too alike to cut a clean seam between (see splitKin). */
+const KIN = 0.05;
+
 /** A part kept as its own piece rather than melted into the skin: sharp-edged parts, pieces that come off, and
  *  parts that move on their own (a melted door would stretch the skin when it swings). */
 export function standsApart(p: FigPart, fig: Figure): boolean {
@@ -268,7 +278,8 @@ function melts(p: FigPart, cell: number, fig: Figure): boolean {
   return Math.min(...p.size) >= cell * 2.2;
 }
 
-export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
+/** Every solid part of a figure in the pose it is sculpted in, with the bounds of them all. */
+function restShapes(fig: Figure, opts: SculptOptions): { all: Shape[]; lo: Vec3; hi: Vec3; rest: ReturnType<typeof solve> } {
   const rest = solve(fig, opts.pose ? { j: opts.pose.j, t: opts.pose.t } : { j: bindPose(fig) });
   // a pose can hide a part (and everything hanging off it) or resize it
   const sizeOf = (name: string): number => {
@@ -308,8 +319,45 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
     }
     all.push({ part: p, index, Rt: transpose(R), o, lo: bl, hi: bh, rgb: hexToLinear(p.color), sdf: partSdf(p), grow: 0 });
   });
+  return { all, lo, hi, rest };
+}
+
+/** Grid cells along a figure's longest side at detail 1. */
+const baseResolution = (fig: Figure) => (fig.rig === 'prop' ? 64 : fig.rig === 'dragon' ? 120 : 84);
+
+/**
+ * The detail, from `want` up to `most`, at which a figure's thickest part that can melt into its skin is `cells`
+ * grid cells thick; `want` itself when nothing in the figure ever melts.
+ */
+export function skinDetail(fig: Figure, want: number, most: number, cells = 2.6): number {
+  const { all, lo, hi } = restShapes(fig, {});
+  let thick = 0;
+  for (const s of all) if (melts(s.part, 0, fig)) thick = Math.max(thick, Math.min(...s.part.size));
+  if (thick <= 0) return want;
   const span = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
-  const cell = span / (opts.resolution ?? (fig.rig === 'prop' ? 64 : fig.rig === 'dragon' ? 120 : 84) * (opts.detail ?? 1));
+  return Math.max(want, Math.min(most, (cells * span) / (baseResolution(fig) * thick)));
+}
+
+export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
+  const s = sculptAt(fig, opts);
+  // a coarse far-away model with nothing in it thick enough to melt at its detail had no skin at all, and the
+  // thing vanished in the distance (a group of people on a phone): it is made again, just fine enough for its
+  // thickest part, or at most as fine as the near model (the far ones are made at 0.38 of its detail)
+  const d = opts.detail;
+  if (s.indices.length || d === undefined || d > SNAP_DETAIL || opts.preview || opts.resolution) return s;
+  for (const cells of [2.6, 3.4, Infinity]) {
+    const finer = skinDetail(fig, d, Math.min(1, d / 0.38), cells);
+    if (finer <= d) break;
+    const again = sculptAt(fig, { ...opts, detail: finer, seams: opts.seams ?? 'snap' });
+    if (again.indices.length) return again;
+  }
+  return s;
+}
+
+function sculptAt(fig: Figure, opts: SculptOptions): Sculpt {
+  const { all, lo, hi, rest } = restShapes(fig, opts);
+  const span = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]);
+  const cell = span / (opts.resolution ?? baseResolution(fig) * (opts.detail ?? 1));
   const melted = opts.preview ? all : all.filter((s) => melts(s.part, cell, fig));
   if (opts.preview) for (const s of melted) s.grow = Math.max(0, (cell * 1.6 - Math.min(...s.part.size)) / 2);
   const meltedNames = new Set(melted.map((s) => s.part.name));
@@ -449,6 +497,8 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
   const skinWeight = new Float32Array(nv * 4);
   // parts of one colour (an arm and its forearm, a tree's leaf balls) count as one: no seam between them
   const owner = new Int32Array(nv);
+  // and the part each vertex lies on (index into melted)
+  const ownPart = new Int32Array(nv);
   const groups: Array<{ rgb: Vec3; parts: Shape[] }> = [];
   const groupOf = new Map<Shape, number>();
   for (const s2 of melted) {
@@ -490,6 +540,7 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
     // between parts are cut cleanly through the triangles below
     colors.set(own.rgb, v * 3);
     owner[v] = groupOf.get(own)!;
+    ownPart[v] = melted.indexOf(own);
     const ws: Array<[number, number]> = [[boneOf.get(own.part.name)!, 1]];
     for (const bl of blends) {
       if (bl.a !== own && bl.b !== own) continue;
@@ -521,18 +572,134 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
     }
     return d;
   };
-  dropSpecks(nv, tris, owner, (v, g) => groupDist(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2], g));
+  // which parts hang off each part, at any depth (a skirt off the hips, a vest off a shirt): they cover it
+  const below = melted.map((s2) => {
+    const set = new Set<number>();
+    melted.forEach((c, ci) => {
+      for (let q = c.part.parent; q; q = fig.parts.find((x) => x.name === q)?.parent)
+        if (q === s2.part.name) {
+          set.add(ci);
+          break;
+        }
+    });
+    return set;
+  });
+  // the surface each vertex stands for (a third of the triangles round it)
+  const area = new Float32Array(nv);
+  for (let t = 0; t < tris.length; t += 3) {
+    const a = tris[t] * 3, b = tris[t + 1] * 3, c = tris[t + 2] * 3;
+    const ux = positions[b] - positions[a], uy = positions[b + 1] - positions[a + 1], uz = positions[b + 2] - positions[a + 2];
+    const wx = positions[c] - positions[a], wy = positions[c + 1] - positions[a + 1], wz = positions[c + 2] - positions[a + 2];
+    const A = len3(uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx) / 6;
+    area[tris[t]] += A, area[tris[t + 1]] += A, area[tris[t + 2]] += A;
+  }
+  dropSpecks(nv, tris, owner, (v, g) => groupDist(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2], g), {
+    area,
+    maxArea: SLIVER_AREA * H * H,
+    margin: Math.max(cell * 0.75, SLIVER_PROUD * H),
+    covers: (v, u) => below[ownPart[v]].has(ownPart[u]),
+  });
   for (let v = 0; v < nv; v++) colors.set(groups[owner[v]].rgb, v * 3);
   const mesh = { positions, normals, colors, skinIndex, skinWeight, indices: tris };
   const rgb = groups.map((g) => g.rgb);
   const snap = (opts.seams ?? ((opts.detail ?? 1) <= SNAP_DETAIL ? 'snap' : 'cut')) === 'snap';
-  const cut = snap ? snapSeams(mesh, owner, rgb) : cutSeams(mesh, owner, groupDist, rgb);
-  return { ...cut, hull: new Uint32Array(tris), bones, separate, cell };
+  if (snap) return { ...snapSeams(mesh, owner, rgb), hull: new Uint32Array(tris), bones, separate, cell };
+  // colours too alike to tell apart (a tree's leaf clumps in shades of one green) are cut as one, and the seam
+  // between them snapped to whole triangles: nobody sees it zig-zag, and it adds no triangles
+  const kin = groups.map((_, i) => i);
+  const lab = rgb.map(oklab);
+  for (let i = 0; i < kin.length; i++)
+    for (let j = 0; j < i; j++)
+      if (kin[i] === i && len3(lab[i][0] - lab[j][0], lab[i][1] - lab[j][1], lab[i][2] - lab[j][2]) < KIN) kin[i] = kin[j];
+  if (kin.every((k, i) => k === i)) return { ...cutSeams(mesh, owner, groupDist, rgb, cell * SEAM_WELD), hull: new Uint32Array(tris), bones, separate, cell };
+  const ownerKin = owner.map((g) => kin[g]);
+  const kinDist = (x: number, y: number, z: number, k: number) => {
+    let d = Infinity;
+    for (let g = 0; g < kin.length; g++) if (kin[g] === k) d = Math.min(d, groupDist(x, y, z, g));
+    return d;
+  };
+  const cut = cutSeams(mesh, ownerKin, kinDist, rgb, cell * SEAM_WELD);
+  return { ...splitKin(cut, nv, owner, rgb), hull: new Uint32Array(tris), bones, separate, cell };
+}
+
+/** Perceptual (OKLab) coordinates of a linear RGB colour. */
+function oklab([r, g, b]: Vec3): Vec3 {
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s, 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s, 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s];
+}
+
+/**
+ * After cutting alike colours as one: give every triangle a single one of its colours (that of the smallest part
+ * among its own corners, as snapSeams does), copying a corner that has another. `owner[v]` is the colour of each
+ * of the first `nv0` vertices (the skin's own); the cut points have none yet and take their first triangle's.
+ */
+export function splitKin(m: Omit<Sculpt, 'bones' | 'separate' | 'cell'>, nv0: number, owner: Int32Array, rgb: Vec3[]): Omit<Sculpt, 'bones' | 'separate' | 'cell'> {
+  const G = rgb.length;
+  const nv1 = m.positions.length / 3;
+  const size = new Int32Array(G);
+  for (let v = 0; v < nv0; v++) size[owner[v]]++;
+  const col = new Int32Array(nv1).fill(-1);
+  col.set(owner.subarray(0, nv0));
+  const extra: number[] = [];
+  const copies = new Map<number, number>();
+  const out = new Uint32Array(m.indices);
+  for (let t = 0; t < out.length; t += 3) {
+    let g = -1;
+    for (let k = 0; k < 3; k++) {
+      const v = out[t + k];
+      if (v >= nv0) continue;
+      const c = owner[v];
+      if (g < 0 || size[c] < size[g] || (size[c] === size[g] && c < g)) g = c;
+    }
+    if (g < 0) g = col[out[t]] >= 0 ? col[out[t]] : 0;
+    for (let k = 0; k < 3; k++) {
+      const v = out[t + k];
+      if (col[v] === g) continue;
+      if (col[v] < 0) {
+        col[v] = g;
+        continue;
+      }
+      const key = v * G + g;
+      let c = copies.get(key);
+      if (c === undefined) {
+        c = nv1 + extra.length / 2;
+        extra.push(v, g);
+        copies.set(key, c);
+      }
+      out[t + k] = c;
+    }
+  }
+  const nv = nv1 + extra.length / 2;
+  const grow = <T extends Float32Array | Uint16Array>(a: T, n: number, make: (len: number) => T): T => {
+    const r = make(nv * n);
+    r.set(a);
+    for (let i = 0; i < extra.length; i += 2) r.set(a.subarray(extra[i] * n, extra[i] * n + n), (nv1 + i / 2) * n);
+    return r;
+  };
+  const positions = grow(m.positions, 3, (n) => new Float32Array(n)), normals = grow(m.normals, 3, (n) => new Float32Array(n));
+  const colors = grow(m.colors, 3, (n) => new Float32Array(n));
+  const skinIndex = grow(m.skinIndex, 4, (n) => new Uint16Array(n)), skinWeight = grow(m.skinWeight, 4, (n) => new Float32Array(n));
+  for (let v = 0; v < nv1; v++) if (col[v] >= 0) colors.set(rgb[col[v]], v * 3);
+  for (let i = 0; i < extra.length; i += 2) colors.set(rgb[extra[i + 1]], (nv1 + i / 2) * 3);
+  return { positions, normals, colors, skinIndex, skinWeight, indices: out };
 }
 
 /** Give each patch of a colour only one or two vertices big (a speck where two parts are about equally near) to
- *  a colour beside it; `dist(v, c)` is vertex v's distance to colour c. Changes `owner` in place. */
-export function dropSpecks(nv: number, tris: ArrayLike<number>, owner: Int32Array, dist: (v: number, c: number) => number): void {
+ *  a colour beside it; `dist(v, c)` is vertex v's distance to colour c. Changes `owner` in place.
+ *  `sliver`: also give a bigger patch (up to `maxArea` of surface, `area` per vertex) to a colour beside it when
+ *  that colour is nowhere more than `margin` further than the patch's own, and all of it round the patch lies on
+ *  parts that cover the patch's (`covers(v, u)`: vertex u's part hangs off vertex v's): a part only just poking
+ *  through the one over it (the corners of a box of hips through a skirt) showed as a row of ragged scraps rather
+ *  than as a part. (A shirt showing in a band between a vest over it and the hips under it stays.) */
+export function dropSpecks(
+  nv: number,
+  tris: ArrayLike<number>,
+  owner: Int32Array,
+  dist: (v: number, c: number) => number,
+  sliver?: { area: Float32Array; maxArea: number; margin: number; covers: (v: number, u: number) => boolean },
+): void {
   // neighbours of each vertex (compressed rows; an edge is listed once from each triangle beside it)
   const deg = new Int32Array(nv + 1);
   for (let t = 0; t < tris.length; t++) deg[tris[t] + 1] += 2;
@@ -545,11 +712,14 @@ export function dropSpecks(nv: number, tris: ArrayLike<number>, owner: Int32Arra
       adj[fill[a]++] = b;
       adj[fill[b]++] = a;
     }
-  // (a search stops at three vertices, so it marks what it visited with its own stamp: a vertex seen by one
-  // search must not look like the edge of the next one's patch)
+  // (a search stops once the patch is too big to matter, so it marks what it visited with its own stamp: a vertex
+  // seen by one search must not look like the edge of the next one's patch)
   const stamp = new Int32Array(nv).fill(-1);
+  // patches already weighed and kept as they are
+  const kept = new Uint8Array(nv);
   const patch: number[] = [];
   for (let v = 0; v < nv; v++) {
+    if (kept[v]) continue;
     // only vertices beside another colour can be in a speck
     let edge = false;
     for (let i = deg[v]; i < deg[v + 1] && !edge; i++) edge = owner[adj[i]] !== owner[v];
@@ -557,25 +727,55 @@ export function dropSpecks(nv: number, tris: ArrayLike<number>, owner: Int32Arra
     patch.length = 0;
     patch.push(v);
     stamp[v] = v;
-    for (let p = 0; p < patch.length && patch.length <= 2; p++)
-      for (let i = deg[patch[p]]; i < deg[patch[p] + 1]; i++) {
+    let size = sliver ? sliver.area[v] : 0;
+    const big = () => patch.length > 2 && (!sliver || size > sliver.maxArea);
+    for (let p = 0; p < patch.length && !big(); p++)
+      for (let i = deg[patch[p]]; i < deg[patch[p] + 1] && !big(); i++) {
         const u = adj[i];
-        if (stamp[u] !== v && owner[u] === owner[v]) (stamp[u] = v), patch.push(u);
+        if (stamp[u] !== v && owner[u] === owner[v]) {
+          stamp[u] = v;
+          patch.push(u);
+          if (sliver) size += sliver.area[u];
+        }
       }
-    if (patch.length > 2) continue;
-    // each goes to the nearest of the colours beside it (not the most common: then every other colour it borders
-    // is further than its own, and the cuts beside it fall where they should)
+    if (big()) continue;
     const was = owner[v];
-    for (const q of patch) {
-      let best = -1, bestD = Infinity;
-      for (let i = deg[q]; i < deg[q + 1]; i++) {
-        const c = owner[adj[i]];
-        if (c === was || c === best) continue;
-        const d = dist(q, c);
-        if (d < bestD) (bestD = d), (best = c);
+    if (patch.length <= 2) {
+      // each goes to the nearest of the colours beside it (not the most common: then every other colour it
+      // borders is further than its own, and the cuts beside it fall where they should)
+      for (const q of patch) {
+        let best = -1, bestD = Infinity;
+        for (let i = deg[q]; i < deg[q + 1]; i++) {
+          const c = owner[adj[i]];
+          if (c === was || c === best) continue;
+          const d = dist(q, c);
+          if (d < bestD) (bestD = d), (best = c);
+        }
+        if (best >= 0) owner[q] = best;
       }
-      if (best >= 0) owner[q] = best;
+      continue;
     }
+    // a bigger patch goes whole to the covering colour beside it that is nearest all over it, if near enough
+    const round: number[] = [], open: number[] = [];
+    for (const q of patch)
+      for (let i = deg[q]; i < deg[q + 1]; i++) {
+        const u = adj[i], c = owner[u];
+        if (c === was || open.includes(c)) continue;
+        if (!sliver!.covers(q, u)) open.push(c);
+        else if (!round.includes(c)) round.push(c);
+      }
+    for (const c of open) if (round.includes(c)) round.splice(round.indexOf(c), 1);
+    let best = -1, bestM = sliver!.margin;
+    for (const c of round) {
+      let m = -Infinity;
+      for (const q of patch) {
+        m = Math.max(m, dist(q, c) - dist(q, was));
+        if (m >= bestM) break;
+      }
+      if (m < bestM) (bestM = m), (best = c);
+    }
+    if (best >= 0) for (const q of patch) owner[q] = best;
+    else for (const q of patch) kept[q] = 1;
   }
 }
 
@@ -643,9 +843,17 @@ interface Mesh {
  * smeared a green shirt into the skin and the trousers). Points on a cut are shared by the triangles on both
  * sides (one copy per colour, same position, normal and skin), so the surface stays closed and bends as before.
  * `owner[v]` is the colour (part, or group of same-coloured parts) vertex v lies on, `dist(x, y, z, c)` the
- * distance from a point to that colour's solids, and `rgb[c]` the colour.
+ * distance from a point to that colour's solids, and `rgb[c]` the colour. `weld`: a cut that comes within this
+ * distance of a corner goes through that corner instead (the corner moved onto it), which saves the new points
+ * and the sliver of triangle beside it.
  */
-export function cutSeams(m: Mesh, owner: Int32Array, dist: (x: number, y: number, z: number, part: number) => number, rgb: Vec3[]): Omit<Sculpt, 'bones' | 'separate' | 'cell'> {
+export function cutSeams(
+  m: Mesh,
+  owner: Int32Array,
+  dist: (x: number, y: number, z: number, part: number) => number,
+  rgb: Vec3[],
+  weld = 0,
+): Omit<Sculpt, 'bones' | 'separate' | 'cell'> {
   const nv0 = m.positions.length / 3;
   const G = rgb.length;
   const pos: number[] = [], nor: number[] = [], col: number[] = [], si: number[] = [], sw: number[] = [];
@@ -655,6 +863,13 @@ export function cutSeams(m: Mesh, owner: Int32Array, dist: (x: number, y: number
   const pskin: Array<number[]> = [];
   const copies = new Map<number, number>();
   const pointOf = new Map<number, number>();
+  // a cut that falls within `weld` of a corner goes through the corner itself: its point is the corner (one point
+  // for every cut beside that corner), and the sliver of a triangle it would have left is dropped
+  const cornerPoint = new Map<number, number>();
+  const cornerOf = new Map<number, number>();
+  const moveTo = new Map<number, number[]>();
+  /** The new point each seam vertex is a copy of (by index past the skin's own vertices). */
+  const pointAt: number[] = [];
   /** Skin of a corner as [bone, weight, ...]. */
   const skinOf = (v: number): number[] => {
     const r: number[] = [];
@@ -681,6 +896,8 @@ export function cutSeams(m: Mesh, owner: Int32Array, dist: (x: number, y: number
   };
   /** A new point as a vertex in one colour. */
   const copy = (pt: number, part: number): number => {
+    const corner = cornerOf.get(pt);
+    if (corner !== undefined && owner[corner] === part) return corner;
     const key = pt * G + part;
     const hit = copies.get(key);
     if (hit !== undefined) return hit;
@@ -700,6 +917,7 @@ export function cutSeams(m: Mesh, owner: Int32Array, dist: (x: number, y: number
       sw.push(k < order.length ? sk[order[k] + 1] / (sum || 1) : 0);
     }
     copies.set(key, v);
+    pointAt[v - nv0] = pt;
     return v;
   };
   const P = m.positions, Nn = m.normals;
@@ -729,15 +947,34 @@ export function cutSeams(m: Mesh, owner: Int32Array, dist: (x: number, y: number
       }
       t = lo + ((hi - lo) * glo) / (glo - ghi);
     }
+    const len = len3(P[b * 3] - P[a * 3], P[b * 3 + 1] - P[a * 3 + 1], P[b * 3 + 2] - P[a * 3 + 2]);
+    if (Math.min(t, 1 - t) * len < weld) {
+      const c = t < 0.5 ? a : b;
+      // the corner moves onto the cuts it takes (to where they are on average: on a straight seam, on the seam)
+      const acc = moveTo.get(c) ?? moveTo.set(c, [0, 0, 0, 0]).get(c)!;
+      for (let k = 0; k < 3; k++) acc[k] += P[a * 3 + k] + (P[b * 3 + k] - P[a * 3 + k]) * t;
+      acc[3]++;
+      let pt = cornerPoint.get(c);
+      if (pt === undefined) {
+        pt = addPoint([P[c * 3], P[c * 3 + 1], P[c * 3 + 2]], [Nn[c * 3], Nn[c * 3 + 1], Nn[c * 3 + 2]], skinOf(c));
+        cornerPoint.set(c, pt);
+        cornerOf.set(pt, c);
+      }
+      pointOf.set(key, pt);
+      return pt;
+    }
     t = clamp(t, 0.04, 0.96);
     const lerp = (arr: Float32Array, k: number) => arr[a * 3 + k] + (arr[b * 3 + k] - arr[a * 3 + k]) * t;
     const pt = addPoint([lerp(P, 0), lerp(P, 1), lerp(P, 2)], [lerp(Nn, 0), lerp(Nn, 1), lerp(Nn, 2)], mixSkin([[skinOf(a), 1 - t], [skinOf(b), t]]));
     pointOf.set(key, pt);
     return pt;
   };
-  /** Fan a convex polygon (in winding order) into triangles. */
+  /** Fan a convex polygon (in winding order) into triangles, skipping a point that is the same as the one before
+   *  it (a cut welded to a corner beside it). */
+  const where = (v: number) => (v < nv0 ? v : cornerOf.get(pointAt[v - nv0]) ?? -1 - v);
   const fan = (poly: number[]) => {
-    for (let k = 1; k + 1 < poly.length; k++) out.push(poly[0], poly[k], poly[k + 1]);
+    const keep = poly.filter((v, i) => where(v) !== where(poly[(i + poly.length - 1) % poly.length]));
+    for (let k = 1; k + 1 < keep.length; k++) out.push(keep[0], keep[k], keep[k + 1]);
   };
   for (let t = 0; t < m.indices.length; t += 3) {
     const i0 = m.indices[t], i1 = m.indices[t + 1], i2 = m.indices[t + 2];
@@ -792,5 +1029,10 @@ export function cutSeams(m: Mesh, owner: Int32Array, dist: (x: number, y: number
   colors.set(m.colors), colors.set(col, nv0 * 3);
   skinIndex.set(m.skinIndex), skinIndex.set(si, nv0 * 4);
   skinWeight.set(m.skinWeight), skinWeight.set(sw, nv0 * 4);
+  for (const [c, acc] of moveTo) for (let k = 0; k < 3; k++) positions[c * 3 + k] = acc[k] / acc[3];
+  for (const [key, v] of copies) {
+    const c = cornerOf.get(Math.floor(key / G));
+    if (c !== undefined) positions.set(positions.subarray(c * 3, c * 3 + 3), v * 3);
+  }
   return { positions, normals, colors, skinIndex, skinWeight, indices: new Uint32Array(out) };
 }

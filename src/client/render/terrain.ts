@@ -179,43 +179,52 @@ export class TerrainView {
           // texels round it, whichever its filtered colour is nearer: edges come out clean and smooth, where the
           // painted edge was (anti-aliased texels place it within the texel), a pixel wide. Minified, the plain
           // filtered map (no shimmer). No crayon grain.
+          // (the screen-space slopes are taken out here, where every pixel runs the same code: inside the branches
+          // below derivatives are undefined, so the blend's slope is worked out from them by hand)
           `vec4 tc = texture2D(map, vMapUv);
+          vec2 tSize = vec2(textureSize(map, 0));
+          vec2 tp = vMapUv * tSize - 0.5;
+          vec2 tdx = dFdx(tp), tdy = dFdy(tp);
           if (uCel > 0.5) {
-            vec2 tSize = vec2(textureSize(map, 0));
-            vec2 tp = vMapUv * tSize - 0.5;
-            vec2 fw = fwidth(tp);
+            vec2 fw = abs(tdx) + abs(tdy);
             float px = max(fw.x, fw.y);
             if (px < 1.0) {
               vec2 fl = floor(tp);
               vec2 f = tp - fl;
-              ivec2 rc = ivec2(floor(tp + 0.5));
+              ivec2 b = ivec2(fl);
               ivec2 top = ivec2(tSize) - 1;
-              vec3 t9[9];
-              for (int j = 0; j < 3; j++)
-                for (int i = 0; i < 3; i++) t9[j * 3 + i] = texelFetch(map, clamp(rc + ivec2(i - 1, j - 1), ivec2(0), top), 0).rgb;
-              ivec2 o = ivec2(fl) - rc + 1;
-              int o0 = o.y * 3 + o.x;
-              vec3 c = mix(mix(t9[o0], t9[o0 + 1], f.x), mix(t9[o0 + 3], t9[o0 + 4], f.x), f.y);
+              // the four texels the filter blends, then a texel out from them on every side (a window centred on
+              // the nearest texel left out the far side of an anti-aliased edge texel half the time, and the edge
+              // grew a broken hairline of the blended colour)
+              vec3 t12[12];
+              const ivec2 O[12] = ivec2[12](ivec2(0, 0), ivec2(1, 0), ivec2(0, 1), ivec2(1, 1), ivec2(-1, 0), ivec2(-1, 1),
+                ivec2(2, 0), ivec2(2, 1), ivec2(0, -1), ivec2(1, -1), ivec2(0, 2), ivec2(1, 2));
+              for (int k = 0; k < 12; k++) t12[k] = texelFetch(map, clamp(b + O[k], ivec2(0), top), 0).rgb;
+              vec3 c = mix(mix(t12[0], t12[1], f.x), mix(t12[2], t12[3], f.x), f.y);
+              // how c changes across the texel (along x and y of the map)
+              vec3 cx = mix(t12[1] - t12[0], t12[3] - t12[2], f.y);
+              vec3 cy = mix(t12[2], t12[3], f.x) - mix(t12[0], t12[1], f.x);
               vec3 ca = c;
               float m = -1.0;
-              for (int k = 0; k < 9; k++) {
-                vec3 d = t9[k] - c;
+              for (int k = 0; k < 12; k++) {
+                vec3 d = t12[k] - c;
                 float q = dot(d, d);
-                if (q > m) { m = q; ca = t9[k]; }
+                if (q > m) { m = q; ca = t12[k]; }
               }
               vec3 cb = ca;
               m = -1.0;
-              for (int k = 0; k < 9; k++) {
-                vec3 d = t9[k] - ca;
+              for (int k = 0; k < 12; k++) {
+                vec3 d = t12[k] - ca;
                 float q = dot(d, d);
-                if (q > m) { m = q; cb = t9[k]; }
+                if (q > m) { m = q; cb = t12[k]; }
               }
               vec3 ab = cb - ca;
               float dd = dot(ab, ab);
               if (dd > 1e-5) {
                 float t = clamp(dot(c - ca, ab) / dd, 0.0, 1.0);
                 // about a screen pixel of blend (by t's own slope), never more than the texel-based width
-                float w = clamp(min(fwidth(t) * 0.75, px * 0.8), 0.002, 0.5);
+                float tw = (abs(dot(cx * tdx.x + cy * tdx.y, ab)) + abs(dot(cx * tdy.x + cy * tdy.y, ab))) / dd;
+                float w = clamp(min(tw * 0.75, px * 0.8), 0.002, 0.5);
                 tc.rgb = mix(mix(ca, cb, smoothstep(0.5 - w, 0.5 + w, t)), tc.rgb, smoothstep(0.55, 1.0, px));
               }
             }
@@ -314,6 +323,13 @@ export class TerrainView {
       patches(aboveAt, -0.45, -1, BED);
     }
     const m = size / (2 * half); // pixels per metre
+    // cel: the shader keeps one of the two most different texels round each pixel, so a line under about a texel
+    // and a half wide broke up into dots and dashes (a big town's map has a third of a metre per texel): markings
+    // are painted at least that wide, and edge lines thinner than that (kerbs, the borders of paths) are left
+    // off, the colours either side of them meeting in a clean edge of their own
+    const MIN_TEXELS = 1.5;
+    const mark = (metres: number) => (cel ? Math.max(metres * m, MIN_TEXELS) : Math.max(1, metres * m));
+    const edged = (metres: number) => !cel || metres * m >= MIN_TEXELS;
     const P = (x: number, z: number): [number, number] => [(x + half) * m, (z + half) * m];
     const r = rng(spec.seed + 11);
     const stroke = (pts: Array<readonly number[]>, width: number, color: string) => {
@@ -363,8 +379,9 @@ export class TerrainView {
       ctx.rotate((-(sf.rot ?? 0) * Math.PI) / 180);
       const w = sf.hw * 2 * m, d = sf.hd * 2 * m;
       if (sf.edge) {
+        const e = cel ? mark(0.3) : 0.3 * m;
         ctx.fillStyle = sf.edge;
-        ctx.fillRect(-w / 2 - 0.3 * m, -d / 2 - 0.3 * m, w + 0.6 * m, d + 0.6 * m);
+        ctx.fillRect(-w / 2 - e, -d / 2 - e, w + 2 * e, d + 2 * e);
       }
       ctx.fillStyle = sf.color;
       if (cel && !sf.marks && !sf.edge) {
@@ -375,7 +392,7 @@ export class TerrainView {
         ctx.fill();
       } else ctx.fillRect(-w / 2, -d / 2, w, d);
       ctx.strokeStyle = 'rgba(255,255,255,0.85)';
-      ctx.lineWidth = Math.max(1, 0.14 * m);
+      ctx.lineWidth = mark(0.14);
       if (sf.marks === 'bays') {
         // parking bays: a line every 2.6 m across the width, open at the front
         for (let x = -w / 2; x <= w / 2 + 1; x += 2.6 * m) {
@@ -394,7 +411,7 @@ export class TerrainView {
         ctx.arc(0, 0, Math.min(w, d) * 0.15, 0, Math.PI * 2);
         ctx.stroke();
       } else if (sf.marks === 'runway') {
-        ctx.lineWidth = Math.max(1, 0.5 * m);
+        ctx.lineWidth = mark(0.5);
         ctx.setLineDash([8 * m, 6 * m]);
         ctx.beginPath();
         if (w > d) {
@@ -423,7 +440,7 @@ export class TerrainView {
         }
       } else if (sf.marks === 'furrows') {
         ctx.strokeStyle = 'rgba(70,45,20,0.35)';
-        ctx.lineWidth = Math.max(1, 0.25 * m);
+        ctx.lineWidth = mark(0.25);
         for (let x = -w / 2 + 0.6 * m; x < w / 2; x += 1.2 * m) {
           ctx.beginPath();
           ctx.moveTo(x, -d / 2);
@@ -435,20 +452,20 @@ export class TerrainView {
     }
     // streets: kerbs, asphalt, a dashed centre line
     for (const st of spec.streets ?? []) stroke(st.pts, st.width + 3.2, '#c9c2b4');
-    for (const st of spec.streets ?? []) stroke(st.pts, st.width + 0.3, '#8e8a82');
+    if (edged(0.15)) for (const st of spec.streets ?? []) stroke(st.pts, st.width + 0.3, '#8e8a82');
     for (const st of spec.streets ?? []) stroke(st.pts, st.width, '#5d5f63');
     ctx.setLineDash([2.5 * m, 2.5 * m]);
     // (cel: a little wider, so the dashes still read as solid paint a third of a metre per texel)
-    for (const st of spec.streets ?? []) if (st.width >= 7) stroke(st.pts, cel ? 0.3 : 0.18, '#f2d45c');
+    for (const st of spec.streets ?? []) if (st.width >= 7) stroke(st.pts, cel ? mark(0.3) / m : 0.18, '#f2d45c');
     ctx.setLineDash([]);
     for (const road of spec.roads) {
       if (road.bare) continue;
-      stroke(road.pts, road.width + 0.35, '#8a6a3a');
+      if (edged(0.175)) stroke(road.pts, road.width + 0.35, '#8a6a3a');
       stroke(road.pts, road.width, '#d8b97f');
       scribble(road.pts, road.width, 'rgba(120,90,50,0.22)', 10);
     }
     for (const path of spec.paths) {
-      stroke(path.pts, path.width + 0.25, '#9a7d4c');
+      if (edged(0.125)) stroke(path.pts, path.width + 0.25, '#9a7d4c');
       stroke(path.pts, path.width, '#e3cc98');
       scribble(path.pts, path.width, 'rgba(120,90,50,0.18)', 6);
     }
@@ -458,7 +475,7 @@ export class TerrainView {
       const [cx, cy] = P(plaza.x, plaza.z);
       ctx.fillStyle = '#7a6a52';
       ctx.beginPath();
-      ctx.arc(cx, cy, (plaza.r + 0.25) * m, 0, Math.PI * 2);
+      ctx.arc(cx, cy, plaza.r * m + (cel ? mark(0.25) : 0.25 * m), 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#d9caa6';
       ctx.beginPath();

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { sculpt, type Sculpt } from '../../src/shared/figure/sculpt';
+import '../../src/shared/figure/catalog/index';
+import { getFigure } from '../../src/shared/figure/items';
 import { apply, euler, measure } from '../../src/shared/figure/math';
 import type { Figure, Vec3 } from '../../src/shared/figure/types';
 
@@ -105,5 +107,97 @@ describe('colour seams on a thin part', () => {
     let specks = 0;
     for (let v = 0; v < n0; v++) if (nbrs[v].length && !nbrs[v].some((u) => same(u, v))) specks++;
     expect(specks).toBe(0);
+  });
+});
+
+/** Welded points on the edge between colour `a` and every other colour. */
+function edgeOf(s: Sculpt, a: string) {
+  const A = lin(a);
+  const isA = (v: number) => Math.abs(s.colors[v * 3] - A[0]) + Math.abs(s.colors[v * 3 + 1] - A[1]) + Math.abs(s.colors[v * 3 + 2] - A[2]) < 1e-4;
+  const weld = new Map<string, number>();
+  const pts: Vec3[] = [];
+  const W = (v: number) => {
+    const k = `${s.positions[v * 3].toFixed(5)},${s.positions[v * 3 + 1].toFixed(5)},${s.positions[v * 3 + 2].toFixed(5)}`;
+    let w = weld.get(k);
+    if (w === undefined) weld.set(k, (w = pts.push([s.positions[v * 3], s.positions[v * 3 + 1], s.positions[v * 3 + 2]]) - 1));
+    return w;
+  };
+  const sides = new Map<string, Set<boolean>>();
+  for (let t = 0; t < s.indices.length; t += 3) {
+    const c = isA(s.indices[t]);
+    for (let e = 0; e < 3; e++) {
+      const p = W(s.indices[t + e]), q = W(s.indices[t + ((e + 1) % 3)]);
+      if (p === q) continue;
+      const k = p < q ? `${p}_${q}` : `${q}_${p}`;
+      (sides.get(k) ?? sides.set(k, new Set()).get(k)!).add(c);
+    }
+  }
+  const on = new Set<number>();
+  for (const [k, set] of sides) if (set.size === 2) for (const p of k.split('_').map(Number)) on.add(p);
+  return [...on].map((p) => pts[p]);
+}
+
+describe('a part poking through the one over it', () => {
+  // The woman in 'people': grey hips (a rounded box) inside a wider purple skirt (a tapered cylinder) under a pink
+  // shirt. The box's corners poke through the skirt by a couple of centimetres, and used to show as a row of
+  // ragged grey wedges up to three grid cells tall; the skirt should meet the shirt in one level ring.
+  const people = getFigure('people')!;
+  const woman = people.parts.find((p) => p.name === 'skirt~1')!;
+  const at = people.parts.find((p) => p.name === 'hips~1')!.at;
+  for (const detail of [0.45, 0.6]) {
+    it(`the skirt's top is a level ring, with no scraps of the hips (detail ${detail})`, () => {
+      const s = sculpt(people, { detail });
+      const waist = edgeOf(s, woman.color).filter((p) => Math.hypot(p[0] - at[0], p[2] - at[2]) < 0.3 && p[1] > 0.5 && p[1] < 0.8);
+      expect(waist.length).toBeGreaterThan(12);
+      const ys = waist.map((p) => p[1]).sort((x, y) => x - y);
+      expect(ys[ys.length - 1] - ys[0]).toBeLessThan(s.cell);
+      // no grey left at the waist at all
+      const grey = lin('#7a7f85');
+      let scraps = 0;
+      for (let v = 0; v < s.positions.length / 3; v++) {
+        const y = s.positions[v * 3 + 1];
+        if (y < 0.5 || Math.hypot(s.positions[v * 3] - at[0], s.positions[v * 3 + 2] - at[2]) > 0.3) continue;
+        if (Math.abs(s.colors[v * 3] - grey[0]) + Math.abs(s.colors[v * 3 + 1] - grey[1]) + Math.abs(s.colors[v * 3 + 2] - grey[2]) < 1e-4) scraps++;
+      }
+      expect(scraps).toBe(0);
+    });
+  }
+
+  it('a band of shirt between a vest over it and the hips under it stays', () => {
+    const boy = getFigure('paperboy')!;
+    const shirt = boy.parts.find((p) => p.name === 'torso')!.color;
+    for (const detail of [0.45, 0.6]) {
+      const s = sculpt(boy, { detail });
+      const band = edgeOf(s, shirt).filter((p) => p[1] > 0.45 && p[1] < 0.62);
+      expect(band.length).toBeGreaterThan(20);
+    }
+  });
+});
+
+describe('lighter seams', () => {
+  it('cut seams add few triangles and points, and alike colours are not cut at all', () => {
+    for (const key of ['people', 'man', 'tree']) {
+      const s = sculpt(getFigure(key)!, { detail: 0.6 });
+      const hullVerts = new Set(s.hull!).size;
+      expect(s.indices.length / s.hull!.length).toBeLessThan(key === 'tree' ? 1.03 : 1.12);
+      expect(s.positions.length / 3 / hullVerts).toBeLessThan(key === 'tree' ? 1.12 : 1.28);
+      // still one colour per triangle
+      for (let t = 0; t < s.indices.length; t += 3) {
+        const [a, b, c] = [s.indices[t], s.indices[t + 1], s.indices[t + 2]];
+        for (const k of [0, 1, 2]) expect(s.colors[a * 3 + k] === s.colors[b * 3 + k] && s.colors[a * 3 + k] === s.colors[c * 3 + k]).toBe(true);
+      }
+    }
+  });
+});
+
+describe('far-away models', () => {
+  it('a coarse model is never left without a skin when the near one has one (people far off on a phone)', () => {
+    const people = getFigure('people')!;
+    // phones: near 0.45, far 0.38 of that; at that detail nothing in the group was thick enough to melt in
+    const far = sculpt(people, { detail: 0.45 * 0.38 });
+    expect(far.indices.length).toBeGreaterThan(100);
+    // still a light, snapped model: no seam cuts, far fewer triangles than the near one
+    expect(far.indices.length).toBe(far.hull!.length);
+    expect(far.indices.length).toBeLessThan(sculpt(people, { detail: 0.45 }).indices.length / 4);
   });
 });

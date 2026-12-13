@@ -234,6 +234,9 @@ export class SceneView {
     this.flatGround.visible = !field;
     this.groundView = undefined;
     if (field) {
+      // the ground is painted for the look it is first seen in (set before the first sync, or a cel world would
+      // paint its big map twice: paper, then cel)
+      TERRAIN_CEL.value = this.look === 'cel' ? 1 : 0;
       this.terrain = new TerrainView(field, this.coarse);
       this.scene.add(this.terrain.group);
       this.groundView = { height: (x, z) => field.height(x, z), normal: (x, z) => field.normal(x, z) };
