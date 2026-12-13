@@ -223,10 +223,12 @@ function evict(): void {
     if (ready.size <= BUDGET) break;
     ready.delete(k);
     lastUse.delete(k);
-    const g = geoCache.get(k);
-    if (g) {
-      g.dispose();
-      geoCache.delete(k);
+    for (const cache of [geoCache, hullCache]) {
+      const g = cache.get(k);
+      if (g) {
+        g.dispose();
+        cache.delete(k);
+      }
     }
     const pc = pieceCache.get(k);
     if (pc) {
@@ -328,6 +330,22 @@ function skinGeometry(key: string, s: Sculpt): THREE.BufferGeometry {
   g.setIndex(new THREE.BufferAttribute(s.indices, 1));
   g.computeBoundingSphere();
   geoCache.set(key, g);
+  return g;
+}
+
+/** The outline's geometry: the skin's own vertex buffers, drawn with the triangles from before the colour seams
+ *  were cut (the outline has no colours), so it skins only the original vertices. */
+const hullCache = new Map<string, THREE.BufferGeometry>();
+function hullGeometry(key: string, s: Sculpt): THREE.BufferGeometry {
+  const skin = skinGeometry(key, s);
+  if (!s.hull) return skin;
+  const hit = hullCache.get(key);
+  if (hit) return hit;
+  const g = new THREE.BufferGeometry();
+  for (const name of ['position', 'normal', 'skinIndex', 'skinWeight']) g.setAttribute(name, skin.getAttribute(name));
+  g.setIndex(new THREE.BufferAttribute(s.hull, 1));
+  g.boundingSphere = skin.boundingSphere;
+  hullCache.set(key, g);
   return g;
 }
 
@@ -517,7 +535,7 @@ export class CelFigure {
     const lineMat = outlineMaterial(ink);
     this.mats.push(skinMat, lineMat);
     const skin = new THREE.SkinnedMesh(geo, skinMat);
-    const line = new THREE.SkinnedMesh(geo, lineMat);
+    const line = new THREE.SkinnedMesh(inked ? hullGeometry(cacheKey, s) : geo, lineMat);
     // a fixed sphere round the whole figure (with room for its moving parts) so off-screen figures are culled
     const reach = Math.hypot(H / 2, Math.max(fig.halfW, fig.halfD)) * 1.35 + ink;
     const sphere = new THREE.Sphere(new THREE.Vector3(0, H / 2, 0), reach);
