@@ -15,6 +15,7 @@ import { PaperFigure } from './paper';
 import type { GroundView } from '../sprites';
 import { ToonFigure } from './toon';
 import { CelFigure, sculptFor, unwantSculpt } from './cel';
+import { celShadowTexture } from '../textures';
 import { applyOverrides, partOverrides } from '../../../shared/figure/pose';
 
 export type FigureStyle = 'paper' | 'origami' | 'toon' | 'cel';
@@ -130,7 +131,8 @@ export class FigureView {
       this.inner.add(this.toon.group);
     }
     this.pivot.add(this.inner);
-    this.shadow = new THREE.Mesh(SHADOW, new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, opacity: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+    // the cel look's shadow is a flat, hard-edged pool, the others' a soft blur
+    this.shadow = new THREE.Mesh(SHADOW, new THREE.MeshBasicMaterial({ map: style === 'cel' ? celShadowTexture() : shadowTex, transparent: true, depthWrite: false, opacity: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     this.shadow.renderOrder = -1;
     this.shadowTilt.add(this.shadow);
     this.root.add(this.pivot, this.shadowTilt);

@@ -1,6 +1,6 @@
 /**
- * Cel style: a sculpted model per figure (one continuous, skinned mesh from shared/figure/sculpt) with hard
- * two-tone cel shading, a soft rim light, and an ink outline that follows the skin as it bends. Small, thin and
+ * Cel style: a sculpted model per figure (one continuous, skinned mesh from shared/figure/sculpt) with flat,
+ * hard two-tone cel shading, clean colour seams between parts, and an ink outline that follows the skin as it bends. Small, thin and
  * glowing details (eyes, claws, wing membranes, blades, a flame) ride on their bones as smooth pieces of their own.
  *
  * Sculpting takes a few dozen milliseconds per figure, so it runs in a worker; the 3D style stands in until the
@@ -232,6 +232,13 @@ function evict(): void {
 
 /* ----- materials ----- */
 
+/** The shadow side: linear colour raised to this power (a touch richer) times this (a clearly but mildly darker
+ *  shade: skin #e6bea0 shades to about #c5a085, a taxi yellow #f5c518 to #d3a60e, not to a grey-violet). */
+export const CEL_SHADOW = 0.72;
+export const CEL_SHADOW_POW = 1.08;
+/** Light wraps this far past the sun's terminator (a little more of each shape is lit than in shadow). */
+const CEL_TERMINATOR = 0.08;
+
 let ramp: THREE.DataTexture | null = null;
 /** Hard cel ramp: shadow and light, nothing in between. */
 function celRamp(): THREE.DataTexture {
@@ -243,9 +250,10 @@ function celRamp(): THREE.DataTexture {
 }
 
 /**
- * Cel shading of its own, independent of the soft sky fill the other styles use: each surface is either lit by the
- * sun or in shadow, with a crisp edge between, the shadow a cooler shade of the colour (the way painted anime and
- * Breath of the Wild style shadows go blue), and a thin rim of light along lit edges.
+ * Cel shading of its own, independent of the soft sky fill the other styles use: flat colour, each surface either
+ * lit by the sun or in shadow with a hard edge between (just wide enough, a pixel, not to stair-step), and the
+ * shadow a clean, mildly darker and slightly richer shade of the same colour (not a grey-blue wash over it). No
+ * rim glow and no gradients: the ink outline does the edges.
  */
 function celMaterial(color: string, vertexColors: boolean): THREE.MeshToonMaterial {
   const mat = new THREE.MeshToonMaterial({ color: vertexColors ? '#ffffff' : color, vertexColors, gradientMap: celRamp() });
@@ -253,14 +261,13 @@ function celMaterial(color: string, vertexColors: boolean): THREE.MeshToonMateri
     shader.fragmentShader = shader.fragmentShader.replace(
       'vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
       `#if NUM_DIR_LIGHTS > 0
-  float celN = dot( normal, directionalLights[ 0 ].direction );
+  float celN = dot( normal, directionalLights[ 0 ].direction ) + ${CEL_TERMINATOR.toFixed(3)};
 #else
   float celN = 1.0;
 #endif
-  float celLit = smoothstep( -0.03, 0.05, celN );
-  vec3 outgoingLight = mix( diffuseColor.rgb * vec3( 0.56, 0.6, 0.76 ), diffuseColor.rgb, celLit ) + totalEmissiveRadiance;
-  float celRim = 1.0 - clamp( dot( normalize( vViewPosition ), normal ), 0.0, 1.0 );
-  outgoingLight += diffuseColor.rgb * 0.32 * smoothstep( 0.62, 0.9, celRim ) * celLit;`,
+  float celLit = clamp( celN / max( fwidth( celN ), 1e-4 ) + 0.5, 0.0, 1.0 );
+  vec3 celShade = pow( max( diffuseColor.rgb, vec3( 0.0 ) ), vec3( ${CEL_SHADOW_POW.toFixed(2)} ) ) * ${CEL_SHADOW.toFixed(2)};
+  vec3 outgoingLight = mix( celShade, diffuseColor.rgb, celLit ) + totalEmissiveRadiance;`,
     );
   });
   return tinted(mat);

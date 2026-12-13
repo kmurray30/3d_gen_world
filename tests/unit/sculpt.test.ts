@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getFigure } from '../../src/shared/figure/items';
-import { sculpt, smin, triangleSdf } from '../../src/shared/figure/sculpt';
+import { cutSeams, sculpt, smin, triangleSdf } from '../../src/shared/figure/sculpt';
 
 describe('sculpted models', () => {
   it('distance helpers: a triangle is negative inside and positive outside; smin blends below the plain min', () => {
@@ -19,11 +19,18 @@ describe('sculpted models', () => {
       const nv = s.positions.length / 3;
       expect(nv).toBeGreaterThan(300);
       expect(s.indices.length % 3).toBe(0);
-      // closed surface: every edge is shared by exactly two triangles
+      // closed surface: every edge is shared by exactly two triangles (colour seams have one copy of each point
+      // per colour, so points are matched by where they are)
+      const at = new Map<string, number>();
+      const weld = (v: number) => {
+        const k = `${s.positions[v * 3].toFixed(6)},${s.positions[v * 3 + 1].toFixed(6)},${s.positions[v * 3 + 2].toFixed(6)}`;
+        if (!at.has(k)) at.set(k, v);
+        return at.get(k)!;
+      };
       const edges = new Map<string, number>();
       for (let t = 0; t < s.indices.length; t += 3)
         for (let e = 0; e < 3; e++) {
-          const a = s.indices[t + e], b = s.indices[t + ((e + 1) % 3)];
+          const a = weld(s.indices[t + e]), b = weld(s.indices[t + ((e + 1) % 3)]);
           const k = a < b ? `${a}_${b}` : `${b}_${a}`;
           edges.set(k, (edges.get(k) ?? 0) + 1);
         }
@@ -63,5 +70,61 @@ describe('sculpted models', () => {
       if (ids.includes(fore) && ids.includes(arm) && Math.min(...ws) > 0.15) shared++;
     }
     expect(shared).toBeGreaterThan(10);
+  });
+
+  it('colours do not blend: every vertex is exactly one part colour, and a shirt meets the skin in a clean edge', () => {
+    const f = getFigure('man')!;
+    const s = sculpt(f);
+    const lin = (c: number) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+    const palette = f.parts.map((p) => {
+      const n = parseInt(p.color.replace('#', '').padEnd(6, '0').slice(0, 6), 16);
+      return [lin(((n >> 16) & 255) / 255), lin(((n >> 8) & 255) / 255), lin((n & 255) / 255)];
+    });
+    const colours = new Set<string>();
+    for (let v = 0; v < s.positions.length / 3; v++) {
+      const c = [s.colors[v * 3], s.colors[v * 3 + 1], s.colors[v * 3 + 2]];
+      const hit = palette.some((q) => Math.abs(q[0] - c[0]) + Math.abs(q[1] - c[1]) + Math.abs(q[2] - c[2]) < 1e-5);
+      expect(hit).toBe(true);
+      colours.add(c.map((x) => x.toFixed(4)).join());
+    }
+    // more than one colour, and every triangle is a single colour (no gradient across a triangle)
+    expect(colours.size).toBeGreaterThan(2);
+    for (let t = 0; t < s.indices.length; t += 3) {
+      const [a, b, c] = [s.indices[t], s.indices[t + 1], s.indices[t + 2]];
+      for (const k of [0, 1, 2]) {
+        expect(s.colors[a * 3 + k]).toBe(s.colors[b * 3 + k]);
+        expect(s.colors[a * 3 + k]).toBe(s.colors[c * 3 + k]);
+      }
+    }
+  });
+
+  it('a triangle across two parts is cut where they are equally near, sharing the cut points', () => {
+    // two triangles sharing an edge (0-2): vertex 0 and 1 on part 0 (red), vertex 2 and 3 on part 1 (blue);
+    // the parts are equally near at x = 0.25
+    const positions = new Float32Array([0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0]);
+    const normals = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]);
+    const colors = new Float32Array([1, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1]);
+    const skinIndex = new Uint16Array([0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+    const skinWeight = new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]);
+    const owner = new Int32Array([0, 0, 1, 1]);
+    const dist = (v: number, part: number) => Math.abs(positions[v * 3] - (part === 0 ? -0.5 : 1));
+    const out = cutSeams({ positions, normals, colors, skinIndex, skinWeight, indices: [0, 2, 1, 1, 2, 3] }, owner, dist, [[1, 0, 0], [0, 0, 1]]);
+    const nv = out.positions.length / 3;
+    // edges 0-2 and 1-2 cut (one shared by both triangles), 1-3 too: three points, each in red and blue
+    expect(nv).toBe(4 + 6);
+    for (let v = 4; v < nv; v++) {
+      expect(out.positions[v * 3]).toBeCloseTo(0.25, 5);
+      // halfway skin between the bones of the two sides
+      expect(out.skinWeight[v * 4] + out.skinWeight[v * 4 + 1]).toBeCloseTo(1, 5);
+    }
+    for (let t = 0; t < out.indices.length; t += 3) {
+      const [a, b, c] = [out.indices[t], out.indices[t + 1], out.indices[t + 2]];
+      expect(out.colors[a * 3]).toBe(out.colors[b * 3]);
+      expect(out.colors[a * 3]).toBe(out.colors[c * 3]);
+      // winding kept: every piece still faces +z, as the two input triangles do
+      const ax = out.positions[a * 3], ay = out.positions[a * 3 + 1];
+      const cross = (out.positions[b * 3] - ax) * (out.positions[c * 3 + 1] - ay) - (out.positions[b * 3 + 1] - ay) * (out.positions[c * 3] - ax);
+      expect(cross).toBeGreaterThan(0);
+    }
   });
 });

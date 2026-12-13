@@ -14,7 +14,7 @@ import { MaterialTiles } from './materials';
 import { TextureStore, makeGroundTexture, makeShadowTexture } from './textures';
 import { ParticleSystem, shapeOfEntity } from './effects';
 import { BubbleLayer, NameTags } from './labels';
-import { TerrainView } from './terrain';
+import { TERRAIN_CEL, TerrainView } from './terrain';
 import { SkyView, haloTexture } from './sky';
 import { tinted } from './tint';
 import type { TerrainField } from '../../shared/terrain/field';
@@ -243,6 +243,8 @@ export class SceneView {
   sync(model: WorldModel, dt = 0, cam: CameraPose = this.lastCam): void {
     this.clock += dt;
     this.labelModel = model;
+    // the cel look's ground is shaded in flat tones like its figures
+    TERRAIN_CEL.value = this.look === 'cel' ? 1 : 0;
     this.lastCam = cam;
     const byId = model.entities;
     const seen = new Set<string>();

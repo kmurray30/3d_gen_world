@@ -437,6 +437,16 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
   const colors = new Float32Array(nv * 3);
   const skinIndex = new Uint16Array(nv * 4);
   const skinWeight = new Float32Array(nv * 4);
+  // parts of one colour (an arm and its forearm, a tree's leaf balls) count as one: no seam between them
+  const owner = new Int32Array(nv);
+  const groups: Array<{ rgb: Vec3; parts: Shape[] }> = [];
+  const groupOf = new Map<Shape, number>();
+  for (const s2 of melted) {
+    let g = groups.findIndex((x) => x.rgb[0] === s2.rgb[0] && x.rgb[1] === s2.rgb[1] && x.rgb[2] === s2.rgb[2]);
+    if (g < 0) g = groups.push({ rgb: s2.rgb, parts: [] }) - 1;
+    groups[g].parts.push(s2);
+    groupOf.set(s2, g);
+  }
   const bones = fig.parts.map((p) => p.name);
   const boneOf = new Map(bones.map((n, i) => [n, i]));
   const e = cell * 0.75;
@@ -458,24 +468,18 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
     let own = melted[0];
     let ownD = Infinity;
     const m = cell * 4;
-    const ds: Array<[Shape, number]> = [];
     for (const s2 of melted) {
       if (x < s2.lo[0] - m || x > s2.hi[0] + m || y < s2.lo[1] - m || y > s2.hi[1] + m || z < s2.lo[2] - m || z > s2.hi[2] + m) continue;
       const d = local(s2, x, y, z);
-      ds.push([s2, d]);
       if (d < ownD) {
         ownD = d;
         own = s2;
       }
     }
-    // colour: the nearest part's, softened across about half a cell where two parts meet, so seams do not zig-zag
-    let cr = 0, cg = 0, cb = 0, cw = 0;
-    for (const [s2, d] of ds) {
-      const w = Math.exp(-(d - ownD) / (cell * 0.3));
-      if (w < 0.02) continue;
-      cr += s2.rgb[0] * w, cg += s2.rgb[1] * w, cb += s2.rgb[2] * w, cw += w;
-    }
-    colors.set(cw > 0 ? [cr / cw, cg / cw, cb / cw] : own.rgb, v * 3);
+    // colour: exactly the nearest part's (no blending: a shirt stops where the sleeve meets the skin); the seams
+    // between parts are cut cleanly through the triangles below
+    colors.set(own.rgb, v * 3);
+    owner[v] = groupOf.get(own)!;
     const ws: Array<[number, number]> = [[boneOf.get(own.part.name)!, 1]];
     for (const bl of blends) {
       if (bl.a !== own && bl.b !== own) continue;
@@ -495,5 +499,155 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
       skinWeight[v * 4 + slot] = w / sum;
     });
   }
-  return { positions, normals, colors, skinIndex, skinWeight, indices: new Uint32Array(tris), bones, separate, cell };
+  // 5. hard colour seams: a triangle whose corners lie on different parts is cut where the parts are equally near
+  const cut = cutSeams({ positions, normals, colors, skinIndex, skinWeight, indices: tris }, owner, (v, g) => {
+    const x = positions[v * 3], y = positions[v * 3 + 1], z = positions[v * 3 + 2];
+    let d = Infinity;
+    for (const s2 of groups[g].parts) {
+      // a solid is no nearer than its bounding box: skip the ones whose box is already further than the best
+      const bx = Math.max(s2.lo[0] - x, 0, x - s2.hi[0]), by = Math.max(s2.lo[1] - y, 0, y - s2.hi[1]), bz = Math.max(s2.lo[2] - z, 0, z - s2.hi[2]);
+      if (bx * bx + by * by + bz * bz >= d * d && d < Infinity) continue;
+      d = Math.min(d, local(s2, x, y, z));
+    }
+    return d;
+  }, groups.map((g) => g.rgb));
+  return { ...cut, bones, separate, cell };
+}
+
+interface Mesh {
+  positions: Float32Array;
+  normals: Float32Array;
+  colors: Float32Array;
+  skinIndex: Uint16Array;
+  skinWeight: Float32Array;
+  indices: ArrayLike<number>;
+}
+
+/**
+ * Cut every triangle that spans parts along the line where its parts are equally near, so each part's colour ends
+ * in a clean edge instead of fading across the triangle (vertex colours blend over a whole grid cell, which
+ * smeared a green shirt into the skin and the trousers). Points on a cut are shared by the triangles on both
+ * sides (one copy per colour, same position, normal and skin), so the surface stays closed and bends as before.
+ * `owner[v]` is the colour (part, or group of same-coloured parts) vertex v lies on, `dist(v, c)` the distance
+ * from vertex v to that colour's solids, and `rgb[c]` the colour.
+ */
+export function cutSeams(m: Mesh, owner: Int32Array, dist: (v: number, part: number) => number, rgb: Vec3[]): Omit<Sculpt, 'bones' | 'separate' | 'cell'> {
+  const nv0 = m.positions.length / 3;
+  const G = rgb.length;
+  const pos: number[] = [], nor: number[] = [], col: number[] = [], si: number[] = [], sw: number[] = [];
+  const out: number[] = [];
+  // new points: position, normal and skin (up to 8 bone, weight pairs) before they are copied once per colour
+  const pp: number[] = [], pn: number[] = [];
+  const pskin: Array<number[]> = [];
+  const copies = new Map<number, number>();
+  const pointOf = new Map<number, number>();
+  /** Skin of a corner as [bone, weight, ...]. */
+  const skinOf = (v: number): number[] => {
+    const r: number[] = [];
+    for (let k = 0; k < 4; k++) if (m.skinWeight[v * 4 + k] > 0) r.push(m.skinIndex[v * 4 + k], m.skinWeight[v * 4 + k]);
+    return r;
+  };
+  const mixSkin = (list: Array<[number[], number]>): number[] => {
+    const r: number[] = [];
+    for (const [sk, k] of list)
+      for (let i = 0; i < sk.length; i += 2) {
+        let j = 0;
+        while (j < r.length && r[j] !== sk[i]) j += 2;
+        if (j < r.length) r[j + 1] += sk[i + 1] * k;
+        else r.push(sk[i], sk[i + 1] * k);
+      }
+    return r;
+  };
+  const addPoint = (p: Vec3, n: Vec3, skin: number[]): number => {
+    const l = len3(n[0], n[1], n[2]) || 1;
+    pp.push(p[0], p[1], p[2]);
+    pn.push(n[0] / l, n[1] / l, n[2] / l);
+    pskin.push(skin);
+    return pskin.length - 1;
+  };
+  /** A new point as a vertex in one colour. */
+  const copy = (pt: number, part: number): number => {
+    const key = pt * G + part;
+    const hit = copies.get(key);
+    if (hit !== undefined) return hit;
+    const v = nv0 + pos.length / 3;
+    pos.push(pp[pt * 3], pp[pt * 3 + 1], pp[pt * 3 + 2]);
+    nor.push(pn[pt * 3], pn[pt * 3 + 1], pn[pt * 3 + 2]);
+    col.push(rgb[part][0], rgb[part][1], rgb[part][2]);
+    // the four heaviest bones, renormalised
+    const sk = pskin[pt];
+    const order: number[] = [];
+    for (let i = 0; i < sk.length; i += 2) order.push(i);
+    order.sort((x, y) => sk[y + 1] - sk[x + 1]);
+    let sum = 0;
+    for (let k = 0; k < 4 && k < order.length; k++) sum += sk[order[k] + 1];
+    for (let k = 0; k < 4; k++) {
+      si.push(k < order.length ? sk[order[k]] : 0);
+      sw.push(k < order.length ? sk[order[k] + 1] / (sum || 1) : 0);
+    }
+    copies.set(key, v);
+    return v;
+  };
+  const P = m.positions, Nn = m.normals;
+  /** The point on edge a-b where a's colour and b's colour are equally near (shared by both triangles on the edge). */
+  const crossing = (a: number, b: number): number => {
+    const key = a < b ? a * nv0 + b : b * nv0 + a;
+    const hit = pointOf.get(key);
+    if (hit !== undefined) return hit;
+    const A = owner[a], B = owner[b];
+    // g = (distance to A) - (distance to B): below zero at a, above at b
+    const ga = Math.min(0, dist(a, A) - dist(a, B)), gb = Math.max(0, dist(b, A) - dist(b, B));
+    const t = clamp(ga - gb === 0 ? 0.5 : ga / (ga - gb), 0.04, 0.96);
+    const lerp = (arr: Float32Array, k: number) => arr[a * 3 + k] + (arr[b * 3 + k] - arr[a * 3 + k]) * t;
+    const pt = addPoint([lerp(P, 0), lerp(P, 1), lerp(P, 2)], [lerp(Nn, 0), lerp(Nn, 1), lerp(Nn, 2)], mixSkin([[skinOf(a), 1 - t], [skinOf(b), t]]));
+    pointOf.set(key, pt);
+    return pt;
+  };
+  /** Fan a convex polygon (in winding order) into triangles. */
+  const fan = (poly: number[]) => {
+    for (let k = 1; k + 1 < poly.length; k++) out.push(poly[0], poly[k], poly[k + 1]);
+  };
+  for (let t = 0; t < m.indices.length; t += 3) {
+    const i0 = m.indices[t], i1 = m.indices[t + 1], i2 = m.indices[t + 2];
+    if (owner[i0] === owner[i1] && owner[i1] === owner[i2]) {
+      out.push(i0, i1, i2);
+      continue;
+    }
+    const v = [i0, i1, i2];
+    const o = [owner[i0], owner[i1], owner[i2]];
+    if (o[0] !== o[1] && o[1] !== o[2] && o[0] !== o[2]) {
+      // three parts meet: each corner keeps the quarter between its two cuts and the middle
+      const x = [crossing(v[0], v[1]), crossing(v[1], v[2]), crossing(v[2], v[0])];
+      const avg = (arr: number[], k: number) => (arr[x[0] * 3 + k] + arr[x[1] * 3 + k] + arr[x[2] * 3 + k]) / 3;
+      const mid = addPoint([avg(pp, 0), avg(pp, 1), avg(pp, 2)], [avg(pn, 0), avg(pn, 1), avg(pn, 2)], mixSkin(x.map((i) => [pskin[i], 1 / 3] as [number[], number])));
+      for (let k = 0; k < 3; k++) fan([v[k], copy(x[k], o[k]), copy(mid, o[k]), copy(x[(k + 2) % 3], o[k])]);
+      continue;
+    }
+    // two parts: walk the corners in order, putting the cut points between corners of different parts, and
+    // split the ring into the run of each part
+    const ring: Array<{ pt: number; part: number; corner: boolean }> = [];
+    for (let k = 0; k < 3; k++) {
+      ring.push({ pt: v[k], part: o[k], corner: true });
+      const n = (k + 1) % 3;
+      if (o[k] !== o[n]) ring.push({ pt: crossing(v[k], v[n]), part: -1, corner: false });
+    }
+    // rotate so the ring starts on a cut point
+    const start = ring.findIndex((r) => !r.corner);
+    const rot = [...ring.slice(start), ...ring.slice(0, start)];
+    const second = rot.findIndex((r, i) => i > 0 && !r.corner);
+    const runs = [rot.slice(0, second + 1), [...rot.slice(second), rot[0]]];
+    for (const run of runs) {
+      const part = run.find((r) => r.corner)!.part;
+      fan(run.map((r) => (r.corner ? r.pt : copy(r.pt, part))));
+    }
+  }
+  const nv = nv0 + pos.length / 3;
+  const positions = new Float32Array(nv * 3), normals = new Float32Array(nv * 3), colors = new Float32Array(nv * 3);
+  const skinIndex = new Uint16Array(nv * 4), skinWeight = new Float32Array(nv * 4);
+  positions.set(m.positions), positions.set(pos, nv0 * 3);
+  normals.set(m.normals), normals.set(nor, nv0 * 3);
+  colors.set(m.colors), colors.set(col, nv0 * 3);
+  skinIndex.set(m.skinIndex), skinIndex.set(si, nv0 * 4);
+  skinWeight.set(m.skinWeight), skinWeight.set(sw, nv0 * 4);
+  return { positions, normals, colors, skinIndex, skinWeight, indices: new Uint32Array(out) };
 }
