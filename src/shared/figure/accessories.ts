@@ -4,7 +4,7 @@
  * Every helper returns an Extra: a function that adds parts to a person (or animal) in its own joint frames.
  */
 import { apply, euler, measure } from './math';
-import { FACE, FACE_ASPECT, FACE_LIFT, ellipsoidRadius, facePoint } from './face-layout';
+import { FACE, FACE_LIFT, ellipsoidRadius, facePoint } from './face-layout';
 import type { Figure, Vec3 } from './types';
 import { Parts, person, quadruped, type HairStyle, type PersonDims, type PersonOpts, type QuadOpts } from './kit';
 import { col } from './colors';
@@ -251,64 +251,49 @@ export function lensOver(f: FaceFrame, spot: { at: Vec3; n: Vec3 }, rx: number, 
   return { at: vadd(spot.at, vmul(spot.n, gap)), srot, R };
 }
 
+/** The moustache's height in the face box: between the nose (FACE.noseY) and the mouth (FACE.mouthY), nearer the nose. */
+export const MUSTACHE_Y = 0.705;
+
 export function face(kind: FaceKind, color?: string): Extra {
   return (p, d) => {
-    const W = d.headW, Hh = d.headH;
+    const W = d.headW, Hh = d.headH, D = d.headD, y = d.headY;
     const f = faceFrame(p, d);
     const add = (shape: Parameters<Parts['add']>[0]['shape'], size: Vec3, at: Vec3, o: Partial<Parameters<Parts['add']>[0]> = {}, tag = '') =>
       p.add({ name: nm(`face_${kind}${tag}`), parent: 'head', at, shape, size, color: col(color, '#3a2a20'), layer: 5, ...o });
-    /** A rod through these points: a capsule per stretch, round ends overlapping at the bends. */
-    const rod = (pts: Vec3[], th: number, o: Partial<Parameters<Parts['add']>[0]> = {}) => {
-      for (let i = 1; i < pts.length; i++) {
-        const a = pts[i - 1], b = pts[i];
-        const len = Math.hypot(...vsub(b, a));
-        if (len < 1e-5) continue;
-        add('capsule', [th, len + th, th], vmul(vadd(a, b), 0.5), { srot: turnAlong(vunit(vsub(b, a))), ...o });
-      }
+    /** A straight rod from a to b: one capsule. */
+    const rod = (a: Vec3, b: Vec3, th: number, o: Partial<Parameters<Parts['add']>[0]> = {}) => {
+      const len = Math.hypot(...vsub(b, a));
+      if (len > 1e-5) add('capsule', [th, len + th, th], vmul(vadd(a, b), 0.5), { srot: turnAlong(vunit(vsub(b, a))), ...o });
     };
-    /** Points from a to b, the ones between pushed out to `k` face radii so the rod hugs the head. */
-    const hug = (a: Vec3, b: Vec3, n: number, k: number): Vec3[] =>
-      Array.from({ length: n + 1 }, (_, i) => {
-        const q = vadd(a, vmul(vsub(b, a), i / n));
-        return i === 0 ? q : f.shell(q, k);
-      });
-    /** The skin of a cap on the face ball: a ball `k` times the face that bulges `bulge` face radii out, centred on
-     *  the direction of face-box spot (0, fyMid) and reaching up the face to (0, fyTop). Stretch it sideways by sx and
-     *  down (keeping its top) by sy. */
-    const cap = (fyTop: number, fyMid: number, bulge: number, sx = 1, sy = 1): { at: Vec3; size: Vec3 } => {
-      const top = vunit(vsub(f.spot(0, fyTop).at, f.c).map((v, i) => v / f.r[i]) as Vec3);
-      const mid = vunit(vsub(f.spot(0, fyMid).at, f.c).map((v, i) => v / f.r[i]) as Vec3);
-      const cosA = top[0] * mid[0] + top[1] * mid[1] + top[2] * mid[2];
-      const e = 1 + bulge;
-      const o = (e * e - 1) / (2 * (e - cosA));
-      const k = e - o;
-      const at = vadd(f.c, mid.map((v, i) => v * o * f.r[i]) as Vec3);
-      return { at: [at[0], at[1] - k * f.r[1] * (sy - 1), at[2]], size: [2 * k * f.r[0] * sx, 2 * k * f.r[1] * sy, 2 * k * f.r[2]] };
+    /** Whether the straight line a-b stays `k` face radii out from the face (sampled along it). */
+    const clears = (a: Vec3, b: Vec3, k: number) => {
+      for (let i = 1; i < 8; i++) if (ellipsoidRadius(vsub(vadd(a, vmul(vsub(b, a), i / 8)), f.c), f.r) < k) return false;
+      return true;
+    };
+    /** The face ball's slice through its centre in a plane tipped `roll` degrees about z (0 = level): its radii
+     *  across (along the tipped x) and front to back, times k. */
+    const slice = (roll: number, k: number): [number, number] => {
+      const a = roll / TO_DEG;
+      return [k / Math.hypot(Math.cos(a) / f.r[0], Math.sin(a) / f.r[1]), k * f.r[2]];
     };
     // the eyes as drawn ([+x, -x])
     const eyes = [f.spot(FACE.eyeX, FACE.eyeY), f.spot(-FACE.eyeX, FACE.eyeY)];
-    // just under a smiling mouth: a beard frames the mouth rather than hiding it
-    const chinTop = FACE.mouthY + 0.06;
     switch (kind) {
-      case 'beard': {
-        // the jaw and chin under the mouth, bushy
-        const b = cap(chinTop, 0.96, 0.34, 1.2, 1.5);
-        add('ball', b.size, b.at);
+      // beards and the mask are the big soft volumes they always were (their own outline, plainly a beard)
+      case 'beard':
+        add('ball', [W * 0.8, Hh * 0.45, D * 0.5], [0, y - Hh * 0.32, D * 0.25]);
         break;
-      }
-      case 'longbeard': {
-        const b = cap(chinTop, 1.0, 0.18, 1.1, 1.3);
-        add('ball', b.size, b.at, { color: col(color ?? 'white') });
-        const chin = f.spot(0, 1.02);
-        add('capsule', [W * 0.62, Hh * 0.85, f.r[2] * 0.7], [0, chin.at[1] - Hh * 0.32, chin.at[2] + f.r[2] * 0.12], { color: col(color ?? 'white') });
+      case 'longbeard':
+        add('capsule', [W * 0.7, Hh * 0.95, D * 0.35], [0, y - Hh * 0.55, D * 0.28], { color: col(color ?? 'white') });
         break;
-      }
       case 'mustache':
-        // on the upper lip, between the nose and the mouth
+        // a thin lip of hair pressed onto the face just under the nose, so the smile shows below it from the front and
+        // from the game camera up above (which sees the mouth almost edge on, so anything standing out hides it). No
+        // ink round it: the outline is as thick as the gap between nose and mouth and would black the mouth out.
         for (const s of [1, -1] as const) {
-          const sp = f.spot(s * 0.075, FACE.mouthY - 0.05);
+          const sp = f.spot(s * 0.085, MUSTACHE_Y);
           const t = turnToward(sp.n);
-          add('ball', [W * 0.26, Hh * 0.08, W * 0.1], vadd(sp.at, vmul(sp.n, W * 0.015)), { srot: [t[0], t[1], s * 12] });
+          add('ball', [W * 0.2, Hh * 0.065, W * 0.05], vadd(sp.at, vmul(sp.n, -W * 0.004)), { srot: [t[0], t[1], s * 10], noInk: true });
         }
         break;
       case 'glasses':
@@ -339,31 +324,32 @@ export function face(kind: FaceKind, color?: string): Extra {
           return vadd(L.at, apply(L.R, [out * s * rx * along * Math.cos(up), ry * along * Math.sin(up), 0]));
         };
         const bar = sun ? W * 0.035 : W * 0.03;
-        // the bridge over the nose, arched out clear of it
-        const inL = rimAt(0, -1, 0.35), inR = rimAt(1, -1, 0.35);
-        const mid = f.shell(vmul(vadd(inL, inR), 0.5), 1 + 0.02 + bar / f.r[2]);
-        rod([inL, mid, inR], bar, { color: frame, noInk: true });
+        // the bridge over the nose: one bar between the rims, brought forward if the face would poke through it
+        let inL = rimAt(0, -1, 0.35), inR = rimAt(1, -1, 0.35);
+        for (let i = 0; i < 40 && !clears(inL, inR, 1 + bar / f.r[2]); i++) (inL = vadd(inL, [0, 0, W * 0.004])), (inR = vadd(inR, [0, 0, W * 0.004]));
+        rod(inL, inR, bar, { color: frame, noInk: true });
         if (kind === 'goggles') {
-          // a strap from each frame round the back of the head
-          for (const j of [0, 1]) {
-            const s = j === 0 ? 1 : -1;
-            const hinge = rimAt(j, 1, 0);
-            const pts: Vec3[] = [hinge];
-            // round the head from the hinge's bearing to the back, rising a little
-            const a0 = Math.atan2(Math.abs(hinge[0] - f.c[0]) / f.r[0], (hinge[2] - f.c[2]) / f.r[2]);
-            for (let i = 1; i <= 4; i++) {
-              const a = a0 + (Math.PI - a0) * (i / 4);
-              const q: Vec3 = [f.c[0] + s * Math.sin(a) * f.r[0] * 0.5, hinge[1] + (f.c[1] + Hh * 0.08 - hinge[1]) * (i / 4), f.c[2] + Math.cos(a) * f.r[2] * 0.5];
-              pts.push(f.shell(q, 1.06));
-            }
-            rod(pts, W * 0.07, { color: frame, noInk: true });
-          }
+          // one strap round the back of the head, from frame to frame: part of a level ring just outside the head
+          const hinge = rimAt(0, 1, 0);
+          const q = Math.sqrt(Math.max(0.2, 1 - ((hinge[1] - f.c[1]) / f.r[1]) ** 2));
+          const r = W * 0.04;
+          const a = Math.max(f.r[0] * q * 1.08, Math.abs(hinge[0]) + r);
+          const back = f.c[2] - f.r[2] * q * 1.08;
+          const m = Math.sqrt(1 - (hinge[0] / a) ** 2);
+          const b = (hinge[2] - back) / (1 + m);
+          const cz = back + b;
+          // the ring's centre line is the ellipse (a across, b front to back); the band is r thick round it
+          const w = 2 * (a + r);
+          const arc = 2 * (180 - Math.asin(Math.min(1, Math.abs(hinge[0]) / a)) * TO_DEG);
+          add('arc', [w, (b * w) / a, Hh * 0.12], [0, hinge[1], cz], { srot: [-90, 0, 0], arc, tube: r / (a + r), color: frame, noInk: true }, '_strap');
         } else {
-          // arms from the hinges back over the ears
+          // an arm from each hinge back to the ear: one bar, swung out if the head would poke through it
           for (const j of [0, 1]) {
             const s = j === 0 ? 1 : -1;
             const hinge = rimAt(j, 1, 0.2);
-            rod(hug(hinge, f.shell(f.ear(s as 1 | -1), 1.04), 2, 1.04), W * 0.025, { color: frame, noInk: true });
+            let ear = f.shell(f.ear(s as 1 | -1), 1.04);
+            for (let i = 0; i < 40 && !clears(hinge, ear, 1.02); i++) ear = vadd(ear, [s * W * 0.005, 0, 0]);
+            rod(hinge, ear, W * 0.025, { color: frame, noInk: true });
           }
         }
         break;
@@ -371,22 +357,20 @@ export function face(kind: FaceKind, color?: string): Extra {
       case 'eyepatch': {
         const R = lensOver(f, eyes[1], W * 0.14, Hh * 0.13, W * 0.025, 1, 0.01);
         add('ball', [W * 0.28, Hh * 0.26, W * 0.05], R.at, { srot: R.srot, color: col(color ?? 'black'), noInk: true }, '_lens');
-        // the strap: from the patch's outer edge round the side, and from its inner top across the brow
-        const edge = (a: number): Vec3 => vadd(R.at, apply(R.R, [Math.cos(a) * W * 0.13, Math.sin(a) * Hh * 0.12, 0]));
-        const back: Vec3 = [0, f.c[1] + Hh * 0.12, f.c[2] - f.r[2]];
-        const strap = { color: col(color ?? 'black'), noInk: true };
-        rod(hug(edge(Math.PI * 1.05), f.shell(back, 1.03), 5, 1.03), W * 0.03, strap);
-        const brow = f.shell([W * 0.2, f.c[1] + Hh * 0.18, f.c[2] + f.r[2]], 1.03);
-        rod([...hug(edge(Math.PI * 0.2), brow, 2, 1.03), ...hug(brow, f.shell([W * 0.5, f.c[1] + Hh * 0.22, f.c[2]], 1.03), 2, 1.03).slice(1), ...hug(f.shell([W * 0.5, f.c[1] + Hh * 0.22, f.c[2]], 1.03), f.shell(back, 1.03), 3, 1.03).slice(1)], W * 0.03, strap);
+        // the strap: one tipped band round the head, across the patch and up over the other brow
+        const lift = Hh * 0.03;
+        const rel = vsub(R.at, f.c);
+        const roll = Math.atan2(-(rel[1] - lift), -rel[0]) * TO_DEG;
+        const [ru, rv] = slice(roll, 1.05);
+        const r = W * 0.018;
+        const w = 2 * (ru + r);
+        add('torus', [w, (rv * w) / ru, Hh * 0.05], [f.c[0], f.c[1] + lift, f.c[2]], { srot: [90, roll, 0], tube: r / (w / 2), color: col(color ?? 'black'), noInk: true }, '_strap');
         break;
       }
-      case 'mask': {
-        // over the nose and the mouth, from just under the eyes to under the chin
-        const eyeBottom = FACE.eyeY + FACE.eyeR * 1.25 * FACE_ASPECT;
-        const m = cap(eyeBottom + 0.035, 0.95, 0.07, 1.05);
-        add('ball', m.size, m.at, { color: col(color ?? 'skyblue') });
+      case 'mask':
+        // over the nose and the mouth, its top under the eyes (lower than it used to be, when it hid them)
+        add('ball', [W * 0.75, Hh * 0.38, D * 0.25], [0, y - Hh * 0.36, D * 0.37], { color: col(color ?? 'skyblue') });
         break;
-      }
       case 'clownnose': {
         const sp = f.spot(0, FACE.noseY + 0.015);
         add('ball', [W * 0.2, W * 0.2, W * 0.2], vadd(sp.at, vmul(sp.n, W * 0.06)), { color: col(color ?? 'red') });
@@ -398,7 +382,8 @@ export function face(kind: FaceKind, color?: string): Extra {
         const m0 = vadd(mouth.at, vmul(mouth.n, W * 0.03));
         const side = f.shell([f.r[0] * 0.8, m0[1], f.c[2] + f.r[2] * 0.35], 1.12);
         const top: Vec3 = [side[0] * 1.02, f.c[1] + Hh * 0.85, side[2] - f.r[2] * 0.15];
-        rod([m0, side, top], W * 0.08, { color: col(color ?? 'orange') });
+        rod(m0, side, W * 0.08, { color: col(color ?? 'orange') });
+        rod(side, top, W * 0.08, { color: col(color ?? 'orange') });
         break;
       }
     }

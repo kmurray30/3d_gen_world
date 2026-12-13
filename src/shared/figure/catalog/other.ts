@@ -1,7 +1,8 @@
 /** Catalog chunk other: the words in assign/other.tsv. */
 import { e, type CatalogEntry } from './types';
 import { A, around, m, withAct, type M } from '../dsl';
-import { ani, beast, face, hat, held, wear, who, type AniExtra, type Extra } from '../accessories';
+import { ani, beast, face, faceFrame, hat, held, lensOver, wear, who, type AniExtra, type Extra } from '../accessories';
+import { FACE } from '../face-layout';
 import { bird } from '../kit';
 import { measure } from '../math';
 import { col } from '../colors';
@@ -324,7 +325,13 @@ const scythe: Extra = (p, d) => {
 };
 const beakMask: Extra = (p, d) => {
   p.add({ name: 'beakMask', parent: 'head', at: [0, 0, 0], shape: 'cyl', taper: 0, size: [d.headW * 0.5, d.headH * 1.1, d.headW * 0.5], srot: [100, 0, 0], off: [0, d.headY - d.headH * 0.1, d.headD * 0.85], color: col('#efe6c8'), layer: 6 });
-  for (const s of [1, -1]) p.add({ name: `lens${s}`, parent: 'head', at: [0, 0, 0], shape: 'ball', size: [d.headW * 0.24, d.headW * 0.24, d.headW * 0.1], off: [s * d.headW * 0.2, d.headY + d.headH * 0.08, d.headD * 0.46], color: col('#2a2726'), layer: 6 });
+  // the dark lenses over the drawn eyes, placed the way face('glasses') places its lenses
+  const f = faceFrame(p, d);
+  const rx = d.headW * 0.12, t = d.headW * 0.05;
+  for (const s of [1, -1]) {
+    const L = lensOver(f, f.spot(s * FACE.eyeX, FACE.eyeY), rx, rx, t, 0.8);
+    p.add({ name: `lens${s}`, parent: 'head', at: L.at, shape: 'ball', size: [rx * 2, rx * 2, t * 2], srot: L.srot, color: col('#2a2726'), layer: 6 });
+  }
 };
 const fringe: Extra = (p, d) => {
   p.add({ name: 'fringe', parent: 'head', at: [0, 0, 0], shape: 'ball', size: [d.headW * 0.6, d.headH * 0.45, d.headD * 0.3], srot: [0, 0, -25], off: [d.headW * 0.16, d.headY + d.headH * 0.14, d.headD * 0.38], color: col('black'), layer: 6 });
