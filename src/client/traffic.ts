@@ -100,6 +100,10 @@ export interface TrafficCar {
   ghostOf: TrafficCar | null;
   /** What it stopped for last (a car that is waiting for it in turn: they are stuck in each other's way). */
   blocker: TrafficCar | null;
+  /** What kind of thing that was. */
+  why: 'car' | 'player' | 'ped' | 'parked' | null;
+  /** A command is moving it (it rejoins its lane, or parks, when that ends). */
+  claimed: boolean;
   honk: number;
   /** Waiting for the other lane to clear before swinging out round something parked. */
   yielding: boolean;
@@ -157,6 +161,8 @@ export class Traffic {
   player: Body | null = null;
   /** Cars the player drove and left: obstacles like anything parked. */
   readonly parked = new Set<string>();
+  /** The riders of cars out of traffic (parked, or being driven), so they keep turning with the car next time. */
+  readonly seated = new Map<string, Rider[]>();
   viewDistance: (e: Entity) => number;
   private readonly sprite: (word: string, kind: Kind) => SpriteRef | null;
   private readonly rng: () => number;
@@ -174,8 +180,14 @@ export class Traffic {
   /** Lanes inside a junction (between two of its nodes). */
   private readonly inside: boolean[];
   private readonly conflicts = new Map<string, number>();
-  private peds: Entity[] = [];
+  /** People and animals on foot (not riding), by 16 m cell: cars stop for them. */
+  private readonly peds = new Map<number, Entity[]>();
   private pedsAt = -1;
+  /** Where things came, went or moved (commands): lanes near them look again for what to swing round. */
+  private dirty: Array<[number, number]> = [];
+  private refreshAt = 0;
+  private sweepIn = 0;
+  private readonly off: () => void;
   private clock = 0;
   private recycleIn = 0;
   private serial = 0;
@@ -208,6 +220,27 @@ export class Traffic {
     g.edges.forEach((e, i) => close[i] && (up[find(e.a)] = find(e.b)));
     this.group = g.nodes.map((n) => find(n.id));
     this.inside = g.lanes.map((l) => close[l.edge]);
+    this.off = engine.on((ev) => {
+      if (ev.type === 'spawn' || ev.type === 'arrive' || ev.type === 'land' || ev.type === 'morph' || ev.type === 'attach' || ev.type === 'remove') this.touched(ev.id);
+    });
+  }
+
+  /** Stop listening to the engine (the town is left). */
+  dispose(): void {
+    this.off();
+  }
+
+  /** Something came, went or moved: cars look again round where it was and where it is now. */
+  private touched(id: string): void {
+    const e = this.engine.world.get(id);
+    if (e && !e.parent && onFoot(e)) {
+      // someone new on foot: into the list of people cars stop for at once
+      this.pedsAt = -1;
+      return;
+    }
+    const was = this.thingAt.get(id);
+    if (was) this.dirty.push(was);
+    if (e && !e.parent && !(e.state.traffic === true && e.state.parked !== true)) this.dirty.push([e.pos[0], e.pos[2]]);
   }
 
   /** Fill the streets round `focus` (the player) with cars. */
@@ -228,19 +261,52 @@ export class Traffic {
     if (dt <= 0) return;
     this.focus = focus;
     this.clock += dt;
-    if (this.clock - this.pedsAt > 4 || this.pedsAt < 0) {
+    const world = this.engine.world;
+    if (this.clock - this.pedsAt > 1 || this.pedsAt < 0) {
       this.pedsAt = this.clock;
-      this.peds = [];
-      for (const e of this.engine.world.entities.values())
-        if (e.state.wander === true && !e.parent && (e.kind === 'human' || e.kind === 'humanoid' || e.kind === 'animal')) this.peds.push(e);
+      this.peds.clear();
+      for (const e of world.entities.values()) {
+        if (e.parent || e.hidden || !onFoot(e)) continue;
+        const k = cellKey(Math.floor(e.pos[0] / CELL), Math.floor(e.pos[2] / CELL));
+        const list = this.peds.get(k);
+        if (list) list.push(e);
+        else this.peds.set(k, [e]);
+      }
     }
-    // cars that went away (removed by a command, a reset)
+    if (this.dirty.length && this.clock >= this.refreshAt) {
+      this.refreshAt = this.clock + 0.5;
+      const pts = this.dirty;
+      this.dirty = [];
+      this.indexThings();
+      for (const l of this.graph.lanes) if (pts.some(([x, z]) => distToPolyline(x, z, l.pts) <= 20 + l.width)) this.profiles[l.id] = undefined;
+    }
     for (let i = this.cars.length - 1; i >= 0; i--) {
       const c = this.cars[i];
-      if (this.engine.world.get(c.id) !== c.e) {
+      const cur = world.get(c.id);
+      // put back by an undo (the world reloads a snapshot, with a fresh copy of every car): carry on with the copy
+      if (cur && cur !== c.e && cur.state.traffic === true && cur.state.parked !== true && cur.state.driven !== true) c.e = cur;
+      // gone (removed by a command, a reset)
+      if (world.get(c.id) !== c.e) {
         this.unhold(c);
         this.cars.splice(i, 1);
+        continue;
       }
+      // hung on something by a command: out of traffic, where it is
+      if (c.e.parent) {
+        this.drop(c, i);
+        continue;
+      }
+      // a command moves it (make the car fly): it waits, then rejoins its lane, or stays where it was put
+      if (this.engine.scheduler.isClaimed(c.id, 'xz')) c.claimed = true;
+      else if (c.claimed) {
+        c.claimed = false;
+        if (!this.rejoin(c)) this.drop(c, i);
+      }
+    }
+    this.sweepIn -= dt;
+    if (this.sweepIn <= 0) {
+      this.sweepIn = 2;
+      this.sweepStrays();
     }
     for (const c of this.cars) {
       const far = Math.hypot(c.x - focus[0], c.z - focus[2]) > this.viewDistance(c.e) + 30;
@@ -279,6 +345,67 @@ export class Traffic {
     e.state.parked = true;
     this.refreshProfiles(e.pos[0], e.pos[2], 20);
     if (from) this.refreshProfiles(from[0], from[2], 20);
+  }
+
+  /** Out of traffic for good (a command took it): it stays where it is, parked, its riders still in it. */
+  private drop(c: TrafficCar, i: number): void {
+    this.unhold(c);
+    this.cars.splice(i, 1);
+    if (c.spinning) this.engine.operate(c.id, 'wheels', 'off');
+    if (c.riders.length) this.seated.set(c.id, c.riders);
+    this.park(c.id);
+  }
+
+  /**
+   * A command moved the car and let it go: back on its route if it is still on it (nudged along or a little aside),
+   * else false (it was put somewhere else).
+   */
+  private rejoin(c: TrafficCar): boolean {
+    const e = c.e;
+    const dx = e.pos[0] - c.x,
+      dz = e.pos[2] - c.z;
+    if (Math.hypot(dx, dz) < 0.3) return true;
+    const hx = Math.sin(c.heading),
+      hz = Math.cos(c.heading);
+    const along = dx * hx + dz * hz;
+    const aside = Math.abs(-dx * hz + dz * hx);
+    if (aside > 1.5 || along < -2 || along > 15 || e.pos[1] - this.engine.world.ground(e.pos[0], e.pos[2]) > 1) return false;
+    c.s = Math.max(0, c.s + along);
+    c.v = 0;
+    while (c.route.length > 1 && c.s >= c.route[0].len) {
+      c.s -= c.route[0].len;
+      c.route.shift();
+      this.extend(c);
+    }
+    return true;
+  }
+
+  /**
+   * Traffic things no car owns any more: an undo brings back cars as they were (some long gone from traffic), and
+   * the people from a car a command removed are left standing in the road. Cars go; people walk off.
+   */
+  private sweepStrays(): void {
+    const world = this.engine.world;
+    const mine = new Set(this.cars.map((c) => c.id));
+    const stray: Entity[] = [];
+    for (const e of world.entities.values()) {
+      if (e.state.traffic !== true || e.parent || mine.has(e.id) || e.state.driven === true) continue;
+      if (this.parked.has(e.id)) {
+        e.state.parked = true;
+        continue;
+      }
+      if (onFoot(e)) {
+        standUp(e);
+        delete e.state.traffic;
+        e.state.wander = true;
+        e.state.stay = true;
+        e.pos = [e.pos[0], world.ground(e.pos[0], e.pos[2]), e.pos[2]];
+      } else stray.push(e);
+    }
+    for (const e of stray) {
+      for (const k of world.children(e.id)) if (k.state.traffic === true || k.state.you === true) this.engine.removeEntity(k.id);
+      this.engine.removeEntity(e.id);
+    }
   }
 
   /* ---------------- one car ---------------- */
@@ -337,6 +464,7 @@ export class Traffic {
     // whatever is ahead
     const ob = this.ahead(c);
     c.blocker = ob.car ?? null;
+    c.why = ob.who;
     if (ob.gap < Infinity) vt = Math.min(vt, ob.gap < 1 ? 0 : Math.sqrt(2 * BRAKE * Math.max(0, ob.gap - 1)));
     if (c.v < vt) c.v = Math.min(vt, c.v + ACCEL * dt);
     else c.v = Math.max(vt, c.v - (vt < 0.5 && ob.gap < 2 ? 12 : 7) * dt);
@@ -352,8 +480,9 @@ export class Traffic {
       c.honk = 4;
       this.say(c, 'Beep!');
       this.stepAside(c, ob.ped);
-    } else if (ob.car && ((ob.car.blocker === c && c.uid < ob.car.uid && c.stuck > 6) || c.stuck > 30)) {
-      // jammed nose to nose (or for a long time): squeeze by that one
+    } else if (ob.car && ((ob.car.blocker === c && c.uid < ob.car.uid && c.stuck > 6) || (c.stuck > 30 && this.jammed(c)))) {
+      // jammed nose to nose (or in a ring of cars, for a long time): squeeze by that one. A queue behind you, someone
+      // in the road or a parked car waits: squeezing through would only leave two cars inside each other
       c.ghost = 4;
       c.ghostOf = ob.car;
       c.stuck = 0;
@@ -378,6 +507,17 @@ export class Traffic {
     }
   }
 
+  /** Whether the car is in a ring of cars each stopped for the next: nothing else will ever move first. */
+  private jammed(c: TrafficCar): boolean {
+    let o = c.blocker;
+    for (let k = 0; o && k < 40; k++) {
+      if (o === c) return true;
+      if (o.why !== 'car') return false;
+      o = o.blocker;
+    }
+    return false;
+  }
+
   /** Put the car's entity (and its riders) where its route says. */
   private place(c: TrafficCar, dt: number): void {
     const rear = this.at(c, c.s);
@@ -393,7 +533,7 @@ export class Traffic {
       dz = Math.cos(c.heading);
     }
     // round parked things: the lane's own sideways shift where the middle of the car is
-    const want = this.wantAt(c, c.s + c.wb / 2);
+    const want = this.wantFor(c, c.s + c.wb / 2);
     const rate = (0.5 + 0.35 * c.v) * dt;
     c.offset += Math.max(-rate, Math.min(rate, want - c.offset));
     c.heading = Math.atan2(dx, dz);
@@ -427,6 +567,11 @@ export class Traffic {
       m -= p.len;
     }
     return 0;
+  }
+
+  /** The car's own sideways shift there: the lane's (made for a car), a wider van or bus swinging that much wider. */
+  private wantFor(c: TrafficCar, m: number): number {
+    return this.wantAt(c, m) * (1 + Math.max(0, c.hw - 0.95) / CLEAR);
   }
 
   /** Pick turns and lanes ahead until the route reaches far enough. */
@@ -574,7 +719,7 @@ export class Traffic {
         dx = Math.sin(c.heading);
         dz = Math.cos(c.heading);
       }
-      const off = k === 0 ? c.offset : c.offset + Math.max(-0.35 * k, Math.min(0.35 * k, this.wantAt(c, c.s + c.wb / 2 + k) - c.offset));
+      const off = k === 0 ? c.offset : c.offset + Math.max(-0.35 * k, Math.min(0.35 * k, this.wantFor(c, c.s + c.wb / 2 + k) - c.offset));
       const x = (r.x + f.x) / 2 - dz * off,
         z = (r.z + f.z) / 2 + dx * off;
       P[k * 4] = x;
@@ -630,22 +775,25 @@ export class Traffic {
         other = undefined;
       }
     }
-    for (const p of this.peds) {
-      if (p.hidden || p.parent) continue;
-      const g = test({
-        x: p.pos[0],
-        z: p.pos[2],
-        hw: 0.35,
-        hl: 0.35,
-        heading: 0,
-      });
-      if (g < gap) {
-        gap = g;
-        who = 'ped';
-        ped = p;
-        other = undefined;
-      }
-    }
+    // people move a few metres between lookups of who is where: look a cell further
+    for (let i = Math.floor((minX - pad - 6) / CELL); i <= Math.floor((maxX + pad + 6) / CELL); i++)
+      for (let j = Math.floor((minZ - pad - 6) / CELL); j <= Math.floor((maxZ + pad + 6) / CELL); j++)
+        for (const p of this.peds.get(cellKey(i, j)) ?? []) {
+          if (p.hidden || p.parent) continue;
+          const g = test({
+            x: p.pos[0],
+            z: p.pos[2],
+            hw: 0.35,
+            hl: 0.35,
+            heading: 0,
+          });
+          if (g < gap) {
+            gap = g;
+            who = 'ped';
+            ped = p;
+            other = undefined;
+          }
+        }
     for (const id of this.parked) {
       const e = this.engine.world.get(id);
       if (!e || e.parent) continue;
@@ -840,6 +988,8 @@ export class Traffic {
       ghost: 0,
       ghostOf: null,
       blocker: null,
+      why: null,
+      claimed: false,
       honk: 0,
       yielding: false,
       riders: [],
@@ -892,12 +1042,18 @@ export class Traffic {
 
   /** Things on the ground by 16 m cell (no figures looked up yet), for finding what stands by a lane. */
   private things = new Map<number, Entity[]>();
+  /** Where each of those was when last looked at. */
+  private readonly thingAt = new Map<string, [number, number]>();
 
   private indexThings(): void {
     this.things.clear();
+    this.thingAt.clear();
     for (const e of this.engine.world.entities.values()) {
       if (e.parent || e.hidden || (e.state.traffic === true && e.state.parked !== true)) continue;
-      if (e.kind === 'human' || e.kind === 'humanoid' || e.kind === 'animal' || e.state.afloat) continue;
+      // the car you are driving is kept clear of as you, not swung round where it stood
+      if (e.state.driven === true && e.state.parked !== true) continue;
+      if (onFoot(e) || e.state.afloat) continue;
+      this.thingAt.set(e.id, [e.pos[0], e.pos[2]]);
       const k = cellKey(Math.floor(e.pos[0] / CELL), Math.floor(e.pos[2] / CELL));
       const list = this.things.get(k);
       if (list) list.push(e);
@@ -988,6 +1144,15 @@ interface Obstacle {
 }
 const CELL = 16;
 const cellKey = (i: number, j: number) => i * 100003 + j;
+/** People and animals: cars stop for them rather than drive round them. */
+const onFoot = (e: Entity) => e.kind === 'human' || e.kind === 'humanoid' || e.kind === 'animal';
+
+/** A rider out of their seat is their own size again (they are made smaller to fit under a car's roof). */
+export function standUp(e: Entity): void {
+  const f = figureFor(e.word);
+  if (f) e.heightM = f.heightM;
+  e.scale = 1;
+}
 
 /**
  * Whether two boxes on the ground meet: each a middle, the unit way it points (its length runs along it), and half
@@ -1074,7 +1239,8 @@ function laneProfile(lane: Lane, obstacles: Obstacle[]): Float32Array | null {
   }
   const n = Math.max(1, Math.ceil(lane.len) + 1);
   let need: Float32Array | null = null;
-  const maxLeft = lane.width / 4 + 0.5;
+  // as far as the middle of the oncoming lane (a wide van at the kerb): cars wait for that lane to clear first
+  const maxLeft = lane.width / 4 + 0.9;
   const maxRight = 0.5;
   const P = { x: 0, z: 0, dx: 0, dz: 1 };
   for (const o of obstacles) {
@@ -1110,8 +1276,9 @@ function laneProfile(lane: Lane, obstacles: Obstacle[]): Float32Array | null {
       }
       // the car's body here is about 5 m long
       if (amax < -2.5 || amin > 2.5 || bmax < -CLEAR || bmin > CLEAR) continue;
-      // mostly on the right (the kerb side): swing left; else right
-      const want = bmin + bmax > 0 ? Math.max(-maxLeft, bmin - CLEAR) : Math.min(maxRight, bmax + CLEAR);
+      // on the kerb's side of the road's middle (the lane is a quarter of the width right of it): swing left, out
+      // round it; else (something sticking out from the far side) right
+      const want = (bmin + bmax) / 2 > -lane.width / 4 ? Math.max(-maxLeft, bmin - CLEAR) : Math.min(maxRight, bmax + CLEAR);
       need ??= new Float32Array(n);
       if (Math.abs(want) > Math.abs(need[i])) need[i] = want;
     }

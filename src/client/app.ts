@@ -435,10 +435,12 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     const [lo, hi] = rig.pitchLimits;
     player.pitchLimits = [lo, hi];
     let moving = false;
-    const driving = !!drive?.active;
+    let driving = !!drive?.active;
     if (driving) {
       drive!.update(dt, driveInput(move, desktop.upAxis > 0));
       desktop.consumeJump();
+      // the car can go away under you (a command removed it, an undo): on foot from here
+      driving = !!drive?.active;
     } else if (rig.drivesPlayer) {
       const before: [number, number] = [p.pos[0], p.pos[2]];
       player.update(dt, move, look, sens, desktop.sprint, desktop.consumeJump());
@@ -461,7 +463,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       hud.setTarget(e ? e.label : null);
       hud.setCrosshair(desktop.locked, !!e);
     }
-    traffic?.update(dt, p.pos);
+    // cars stay round what is drawn: the camera (it flies free of you in the free view)
+    traffic?.update(dt, cam.pos);
     engine.update(dt);
     store.tick();
     if (scene.sky.time !== engine.world.sky) {

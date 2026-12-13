@@ -18,7 +18,7 @@ import { resolvePlayerCollisions, resolvePlayerVsStructures, type Bump } from '.
 import { structureRadius } from '../shared/structure/collide';
 import { makeEntity } from '../shared/engine/make-entity';
 import { defaultSprite } from '../shared/engine/sizing';
-import { placeRiders, seatSpots, type Body, type Rider, type Traffic } from './traffic';
+import { placeRiders, seatSpots, standUp, type Body, type Rider, type Traffic } from './traffic';
 
 const TOP_SPEED = 25;
 const REVERSE = 8;
@@ -189,11 +189,20 @@ export class DriveController {
     const e = w.get(id);
     const fig = e ? drivable(e) : null;
     if (!e || !fig) return false;
+    // a stand-in of you left in the seat (brought back by an undo) goes
+    for (const k of w.children(id)) if (k.state.you === true) this.engine.removeEntity(k.id);
     const from: Vec3 = [...e.pos];
     const tc = this.traffic?.release(id);
-    if (this.traffic?.parked.delete(id)) this.traffic.refreshProfiles(from[0], from[2], 20);
+    const riders = tc?.riders ?? this.traffic?.seated.get(id) ?? [];
+    this.traffic?.seated.delete(id);
+    // driven, it is kept clear of as you: the lanes stop swinging round where it stood
+    e.state.driven = true;
+    delete e.state.parked;
+    if (this.traffic) {
+      this.traffic.parked.delete(id);
+      if (!tc) this.traffic.refreshProfiles(from[0], from[2], 20);
+    }
     const seat = seatSpots(fig)[0].socket;
-    const riders = tc?.riders ?? [];
     // whoever sits at the wheel gets out
     const driver = w.children(id).find((k) => k.anchor === `@${seat}` && Math.hypot(k.pos[0], k.pos[1], k.pos[2]) < 1e-3);
     if (driver) this.hopOut(driver, e, fig);
@@ -221,8 +230,6 @@ export class DriveController {
       if (w.add(you) && w.attach(you.id, id, `@${seat}`)) car.you = you.id;
       else w.remove(you.id);
     }
-    e.state.driven = true;
-    delete e.state.parked;
     this.car = car;
     this.cam.reset();
     this.near = null;
@@ -238,16 +245,29 @@ export class DriveController {
     const w = this.engine.world;
     if (c.you) this.engine.removeEntity(c.you);
     const p = w.player;
-    if (w.has(c.e.id)) {
+    if (w.get(c.e.id) === c.e) {
       c.v = 0;
+      // down on its wheels (getting out in the middle of a hop off a kerb): nothing holds a parked car up
+      c.vy = 0;
+      c.e.pos = [c.e.pos[0], this.support(c, c.e.pos[0], c.e.pos[2]), c.e.pos[2]];
       const spot = this.besideSpot(c.e, c.fig, c.seat)!;
       p.pos = [spot[0], w.ground(spot[0], spot[2]), spot[2]];
       // looking the way the car points
       p.yaw = c.heading + Math.PI;
       p.pitch = -0.12;
+      if (c.riders.length) this.traffic?.seated.set(c.e.id, c.riders);
       this.traffic?.park(c.e.id);
     }
     this.opts.onChange?.(false);
+  }
+
+  /** What the car would stand on at (x, z): the ground, or a patio or deck under its middle. */
+  private support(c: Driven, x: number, z: number): number {
+    const w = this.engine.world;
+    const g = w.ground(x, z);
+    const pos: Vec3 = [x, c.e.pos[1], z];
+    const near = this.nearby(pos, c.hl + 4, new Set([c.e.id]));
+    return Math.max(g, resolvePlayerVsStructures(w, pos, g, Math.max(0.3, c.hw * 0.95), clamp(c.h, 1, 4), near).support);
   }
 
   /**
@@ -292,6 +312,8 @@ export class DriveController {
     const seat = p.anchor?.slice(1) ?? '';
     w.detach(p.id);
     p.hidden = false;
+    // made smaller to fit under the roof: their own size again
+    if (p.state.traffic === true) standUp(p);
     const spot = this.besideSpot(car, fig, seat, p, true);
     if (!spot) {
       this.engine.run([{ op: 'par', do: [{ op: 'effect', name: 'sparkle', id: p.id, dur: 0.8 }, { op: 'remove', id: p.id, how: 'pop' }] }], `drive_pop_${this.engine.nextKey()}`);
@@ -357,9 +379,16 @@ export class DriveController {
     if (!c) return;
     const w = this.engine.world;
     if (w.get(c.e.id) !== c.e || c.e.parent) {
-      // the car went away (a command removed it): you are on foot again
+      // the car went away (a command removed it, or an undo put back a copy of it as it was): you are on foot again
       this.car = null;
       if (c.you) this.engine.removeEntity(c.you);
+      const copy = w.get(c.e.id);
+      if (copy && !copy.parent) {
+        copy.state.driven = true;
+        // its riders came back with it (the same people): they keep their seats for next time
+        if (c.riders.length) this.traffic?.seated.set(copy.id, c.riders);
+        this.traffic?.park(copy.id);
+      }
       this.opts.onChange?.(false);
       return;
     }
@@ -393,7 +422,9 @@ export class DriveController {
       z *= lim / r;
       v *= 0.5;
     }
-    if (w.wet(x, z, c.hw)) {
+    // the nose and tail too: a long truck is not let out over the water
+    const reach = Math.max(0, c.hl - c.hw);
+    if (w.wet(x, z, c.hw) || w.wet(x + hx * reach, z + hz * reach, c.hw) || w.wet(x - hx * reach, z - hz * reach, c.hw)) {
       x = old[0];
       z = old[2];
       v = -v * 0.2;
@@ -463,7 +494,8 @@ export class DriveController {
 
   /** The chase camera for this frame. */
   camera(dt: number, look: [number, number], sens: number): CameraPose {
-    const c = this.car!;
+    const c = this.car;
+    if (!c) return this.cam.pose;
     return this.cam.update(dt, { x: c.e.pos[0], y: c.e.pos[1], z: c.e.pos[2], heading: c.heading, hl: c.hl, h: c.h, v: c.v }, look, sens);
   }
 }

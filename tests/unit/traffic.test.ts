@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
-import { Engine } from '../../src/shared/engine/index';
+import { Engine, resolveFromFigure } from '../../src/shared/engine/index';
 import { distToPolyline } from '../../src/shared/city/roads';
 import { Traffic, seatSpots, type TrafficCar } from '../../src/client/traffic';
 import { DriveController } from '../../src/client/drive';
@@ -153,5 +153,108 @@ describe('traffic', () => {
     const p = engine.world.player.pos;
     expect(Math.hypot(p[0] - c.e.pos[0], p[2] - c.e.pos[2])).toBeLessThan(c.hl + 3);
     expect(tr.parked.has(c.id)).toBe(true);
+  });
+
+  it('carries on after an undo: the cars put back are the same cars, none is left frozen in the road', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    const tr = new Traffic(engine, GRID, { count: 6, seed: 4 });
+    tr.spawnAll([0, 0, 0]);
+    const run = (s: number) => {
+      for (let t = 0; t < s; t += 0.05) {
+        tr.update(0.05, [0, 0, 0]);
+        engine.update(0.05);
+      }
+    };
+    run(1);
+    const size = engine.world.entities.size;
+    for (let i = 0; i < 4; i++) {
+      const snap = engine.snapshot();
+      run(2);
+      engine.world.load(snap);
+      run(3);
+    }
+    expect(engine.world.entities.size).toBe(size);
+    expect(tr.cars.length).toBe(6);
+    // every car in the world is one traffic drives, and it moves
+    const loose = [...engine.world.entities.values()].filter((e) => e.state.traffic === true && !e.parent && !tr.get(e.id));
+    expect(loose).toEqual([]);
+    for (const c of tr.cars) expect(engine.world.get(c.id)).toBe(c.e);
+    const at = tr.cars.map((c) => [c.x, c.z]);
+    run(3);
+    expect(tr.cars.filter((c, i) => Math.hypot(c.x - at[i][0], c.z - at[i][1]) > 2).length).toBeGreaterThan(3);
+  });
+
+  it('lets the people of a car a command removed walk off, their own size again', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    const tr = new Traffic(engine, GRID, { count: 3, seed: 5 });
+    tr.spawnAll([0, 0, 0]);
+    const c = tr.cars.find((k) => k.riders.length > 0)!;
+    const ids = c.riders.map((r) => r.id);
+    engine.removeEntity(c.id);
+    for (let t = 0; t < 3; t += 0.05) {
+      tr.update(0.05, [0, 0, 0]);
+      engine.update(0.05);
+    }
+    for (const id of ids) {
+      const e = engine.world.get(id)!;
+      expect(e.parent).toBeFalsy();
+      expect(e.state.traffic).toBeUndefined();
+      expect(e.state.wander).toBe(true);
+      expect(e.scale).toBe(1);
+    }
+  });
+
+  it('stops for an animal a command puts in the road', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    const tr = new Traffic(engine, [{ pts: [[-60, 0], [60, 0]], width: 7.8 }], { count: 1, seed: 2 });
+    tr.spawnAll([0, 0, 0]);
+    const c = tr.cars[0];
+    const step = () => {
+      tr.update(0.05, [0, 0, 0]);
+      engine.update(0.05);
+    };
+    const clear = () => 'turns' in c.route[0] && Math.abs(Math.sin(c.heading)) > 0.999 && Math.abs(c.x + Math.sin(c.heading) * 36) < 50;
+    for (let t = 0; t < 40 && !clear(); t += 0.05) step();
+    expect(clear()).toBe(true);
+    const hx = Math.sin(c.heading), hz = Math.cos(c.heading);
+    const res = resolveFromFigure('cow')!;
+    const cow = engine.spawn({ id: 'cow', word: 'cow', res, at: { rel: 'abs', pos: [c.x + hx * 25, 0, c.z + hz * 25] }, scale: 1 } as never);
+    expect(cow).toBeTruthy();
+    if (!cow) return;
+    // right in the car's lane
+    const cx = c.x + hx * 25, cz = c.z + hz * 25;
+    cow.pos = [cx, engine.world.ground(cx, cz), cz];
+    // it may wander a little: keep it where it was put
+    engine.idle.enabled = false;
+    let near = Infinity;
+    for (let t = 0; t < 8; t += 0.05) {
+      step();
+      near = Math.min(near, Math.hypot(cow.pos[0] - c.x, cow.pos[2] - c.z));
+    }
+    expect(near).toBeGreaterThan(c.hl);
+  });
+
+  it('gets you out of a car that went away under you (an undo), and keeps riders in their seats when you get back in', () => {
+    const engine = new Engine(emptyWorld(), 1);
+    const tr = new Traffic(engine, GRID, { count: 4, seed: 9 });
+    tr.spawnAll([0, 0, 0]);
+    const drive = new DriveController(engine, tr, { avatarWord: 'you' });
+    const c = tr.cars.find((k) => k.riders.length >= 2) ?? tr.cars[0];
+    const passengers = c.riders.slice(1).map((r) => r.id);
+    expect(drive.enter(c.id)).toBe(true);
+    const snap = engine.snapshot();
+    drive.update(0.05, { throttle: 1, steer: 0, handbrake: false });
+    engine.world.load(snap);
+    drive.update(0.05, { throttle: 1, steer: 0, handbrake: false });
+    expect(drive.active).toBe(false);
+    // the camera does not need a car to ask for a pose
+    expect(drive.camera(0.05, [0, 0], 0.002)).toBeTruthy();
+    expect(tr.parked.has(c.id)).toBe(true);
+    // in again (the stand-in of you the undo brought back goes), out, in: the passengers keep their seats
+    expect(drive.enter(c.id)).toBe(true);
+    expect(engine.world.children(c.id).filter((k) => k.state.you === true).length).toBe(1);
+    drive.exit();
+    expect(drive.enter(c.id)).toBe(true);
+    expect(drive.car!.riders.map((r) => r.id).sort()).toEqual(passengers.filter((id) => engine.world.get(id)?.parent === c.id).sort());
   });
 });

@@ -543,13 +543,25 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   const ponds: TerrainSpec['ponds'] = [{ x: 0, z: (seaZ + seaFar + 24) / 2, rx: half + 40, rz: (seaFar + 24 - seaZ) / 2, rot: 0, depth: 3 }];
   terrain.ponds = ponds;
 
+  /** How far a spot is from a segment of a street's centre line. */
+  const segDist = (x: number, z: number, [ax, az]: number[], [bx, bz]: number[]) => {
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
+    return Math.hypot(x - ax - dx * t, z - az - dz * t);
+  };
   // 6. street things along the avenues: furniture on the pavement, vehicles at the kerb, people walking
   const kerb: Array<{ x: number; z: number; yaw: number }> = [];
   for (const s of avenues) {
     const [[x0, z0], [x1, z1]] = s.pts as Array<[number, number]>;
     const len = Math.hypot(x1 - x0, z1 - z0);
     const ux = (x1 - x0) / len, uz = (z1 - z0) / len;
-    for (let t = 14; t < len - 14; t += 7) for (const side of [-1, 1]) kerb.push({ x: x0 + ux * t - uz * side * (s.width / 2 + 1.4), z: z0 + uz * t + ux * side * (s.width / 2 + 1.4), yaw: (Math.atan2(ux, uz) * 180) / Math.PI + (side > 0 ? 90 : -90) });
+    for (let t = 14; t < len - 14; t += 7)
+      for (const side of [-1, 1]) {
+        const x = x0 + ux * t - uz * side * (s.width / 2 + 1.4), z = z0 + uz * t + ux * side * (s.width / 2 + 1.4);
+        // not in the mouth of a side street: a van parked there sticks into the cars turning in and out
+        if (streets.some((o) => o !== s && o.pts.some((_, k) => k > 0 && segDist(x, z, o.pts[k - 1], o.pts[k]) < o.width / 2 + 7))) continue;
+        kerb.push({ x, z, yaw: (Math.atan2(ux, uz) * 180) / Math.PI + (side > 0 ? 90 : -90) });
+      }
   }
   // keep clear of the plaza
   const free = kerb.filter((k) => Math.hypot(k.x - plaza.x, k.z - plaza.z) > plaza.r + 4);
@@ -564,7 +576,8 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
     const along = it.fx >= it.fz;
     const yaw = vehicle ? (along ? k.yaw : k.yaw + 90) : k.yaw;
     // anything else big (an awning, a skip) steps back from the kerb so it stays off the road
-    const back = vehicle ? 2.6 + (along ? it.fz : it.fx) / 2 : big > 2 ? -(big / 2 - 1) : 0;
+    // (a vehicle hugs the kerb: its side is a hand's width in from the road's edge, 1.4 m in from the spot)
+    const back = vehicle ? 1.7 + (along ? it.fz : it.fx) / 2 : big > 2 ? -(big / 2 - 1) : 0;
     const r = (k.yaw * Math.PI) / 180;
     const sx = k.x + Math.sin(r) * back, sz = k.z + Math.cos(r) * back;
     const e = thing(it, sx, groundAt(sx, sz), sz, yaw, 'st');
@@ -642,12 +655,6 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   for (const { region, ox, oz: rz } of placed) mapsAt.push({ x: ox + region.w / 2 + (region.zone === 'downtown' ? PLAZA / 2 + 6 : 4), z: rz + region.d - (region.southStreet ? 0 : 1), yaw: 0 });
   for (const mp of mapsAt) entities.push(structureEntity(id('map'), 'map', mapBoard(decals, mp.x, mp.z, mp.yaw), [mp.x, groundAt(mp.x, mp.z), mp.z], mp.yaw, now, 'map'));
 
-  /** How far a spot is from a segment of a street's centre line. */
-  const segDist = (x: number, z: number, [ax, az]: number[], [bx, bz]: number[]) => {
-    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
-    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
-    return Math.hypot(x - ax - dx * t, z - az - dz * t);
-  };
   // 10. trees along the avenues, between the things on the pavements (they share one model each, and are only
   // scenery: no name tags)
   const TREES = ['tree', 'pine tree', 'tree', 'bush'].filter((w) => getFigure(w));
@@ -720,10 +727,14 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   terrain.streets = streets;
   terrain.surfaces = surfaces;
   terrain.paintHalf = size;
+  // you start at the south side of the plaza, on its paving: in from the street along its edge (cars use it), and
+  // short of the fountain
+  let startZ = plaza.z + plaza.r - 1;
+  while (startZ > plaza.z + 6 && streets.some((o) => o.pts.some((_, k) => k > 0 && segDist(plaza.x, startZ, o.pts[k - 1], o.pts[k]) < o.width / 2 + 1.5))) startZ -= 0.5;
   const world: World & { town: TownMap } = {
     slug: 'town',
     rev: 1,
-    player: { pos: [plaza.x, groundAt(plaza.x, plaza.z + plaza.r - 1), plaza.z + plaza.r - 1], yaw: 0, pitch: 0 },
+    player: { pos: [plaza.x, groundAt(plaza.x, startZ), startZ], yaw: 0, pitch: 0 },
     entities,
     createdAt: now,
     preset: 'town',
