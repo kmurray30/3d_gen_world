@@ -1181,7 +1181,9 @@ export class Traffic {
     c.route = [lane];
     c.s = Math.max(0, s - c.wb / 2);
     c.v = lane.speed * c.factor * 0.6;
-    c.offset = offset;
+    // (on the asphalt: no further right than the kerb, no further left than the far side of the street)
+    const w = isLane(lane) ? lane.width : this.graph.lanes[(lane as Turn).to].width;
+    c.offset = Math.max(-((3 * w) / 4 - c.hw - 0.2), Math.min(Math.max(0, w / 4 - c.hw - 0.1), offset));
     c.waited = 0;
     c.stuck = 0;
     this.extend(c);
