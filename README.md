@@ -176,34 +176,62 @@ word that has an entry as paper, origami, 3D or cel in every world; words withou
 ## Animation viewer and ratings
 
 The start screen (or Worlds) has **Animations** (`/anim`): one model at a time on a small stage, framed to its
-size (drag to turn, wheel or pinch to zoom). Search any word with a figure, then flip through words (`←` `→`) and
-their click entries (`↑` `↓`; "Click 2 of 3"). A word opens with its setup run (bread in the toaster) and plays
-click 1; `Space` (or a click on the model) plays the current click again from a fresh model, `R` resets it
-without playing. A later click starts from what the earlier ones made (the second toaster click finds toast).
-Rate each click entry 👎 😐 👍 (`1` `2` `3`) and leave an optional comment (`C`, `Enter` saves, `Esc` leaves the
-box); the filter shows all, unrated, thumbs-down or commented words. `?w=toaster&c=2` links to one entry.
+size (drag to turn, wheel or pinch to zoom). Search any word with a figure, then step through every animation with
+`Space` (the next click of this word, then the next word, wrapping round; `Shift`+`Space` goes back; the **Next**
+button on a phone). `←` `→` flip words and `↑` `↓` their click entries ("Click 2 of 3"). A word opens with its setup
+run (bread in the toaster) and plays click 1; `P` (or **Play**, or a click on the model) plays the current click
+again from a fresh model, `R` resets it without playing. A later click starts from what the earlier ones made (the
+second toaster click finds toast).
 
-Ratings live in SQLite, table `anim_ratings(word, click, score, comment, updated_at, act_hash)` in the server's
-database (`DB_PATH`: `data/world.db` locally, `/data/world.db` on Railway), one row per word and click entry
-(`score` is -1, 0, 1, or null for a comment alone; `act_hash` is 8 hex digits of the act's setup and that click's
-steps when the rating was last changed, so a later round can tell which ratings judged an act that has changed
-since). Read them through the API with the passcode cookie:
+There are two separate votes, each 👎 😐 👍 with its own optional comment:
+
+- **Motion**: the animation of this click entry (`1` `2` `3`, comment `C`), one per word and click.
+- **Look**: how the model itself looks, its visuals (`4` `5` `6`, comment `L`), one per word: the same vote shows on
+  every click of that word.
+
+In a comment box `Enter` saves and `Esc` leaves the box (keys typed there never step or vote). The filter shows all
+words, unrated (a click's motion or the look not rated yet), thumbs-down or commented ones (motion or look); with a
+filter on, `Space` stops only on the clicks the filter is about. "Next animation after a motion vote" steps on by
+itself. `?w=toaster&c=2` links to one entry.
+
+Ratings live in SQLite in the server's database (`DB_PATH`: `data/world.db` locally, `/data/world.db` on Railway):
+
+- motion: table `anim_ratings(word, click, score, comment, updated_at, act_hash)`, one row per word and click entry
+  (`act_hash` is 8 hex digits of the act's setup and that click's steps when the vote was last changed, so a later
+  round can tell which votes judged an act that has changed since);
+- look: table `anim_looks(word, score, comment, updated_at, look_hash)`, one row per word (`look_hash` is 8 hex digits
+  of the word's figure, everything but its act, when the vote was last changed; renderer changes do not show in it).
+
+`score` is -1, 0, 1, or null for a comment alone. Read them through the API with the passcode cookie; everything
+rated down or commented, motion and look:
 
 ```
 curl -s -c /tmp/pw.cookies -H 'content-type: application/json' -d '{"passcode":"<APP_PASSCODE>"}' https://<host>/api/auth
-curl -s -b /tmp/pw.cookies https://<host>/api/anim-ratings | jq '.ratings[] | select(.score == -1 or .comment != "")'
+curl -s -b /tmp/pw.cookies https://<host>/api/anim-ratings | jq '{motion: [.ratings[] | select(.score == -1 or .comment != "")], look: [.looks[] | select(.score == -1 or .comment != "")]}'
 ```
 
 The API's `click` counts from 0, while the viewer's "Click N" label and its `?c=` parameter count from 1: click 1
 in the API is "Click 2", `/anim?w=toaster&c=2`.
 
-`GET /api/anim-ratings` returns `{ count, total_words, total_clicks, ratings: [{ word, click, score, comment,
-updated_at, act_hash }] }` (sorted by word and click; `updated_at` in ms). `PUT /api/anim-ratings` takes
-`{ word, click, score?, comment? }` and changes only the fields given (the viewer sends just the one that changed,
-so a score never wipes a comment): `score` -1 / 0 / 1, or null to clear it; `comment` up to 1000 characters, or
-`""` to clear it. A rating left with no score and no comment is deleted (`{ "score": null, "comment": "" }` deletes
-it outright). `click` must be below the word's number of click entries (400 otherwise). Locally without a passcode
-a plain `curl -s localhost:8787/api/anim-ratings` does, or `sqlite3 data/world.db 'SELECT * FROM anim_ratings'`.
+`GET /api/anim-ratings` returns (sorted by word, then click; `updated_at` in ms):
+
+```
+{
+  "count": 2, "total_words": 3500, "total_clicks": 7400,
+  "ratings": [ { "word": "toaster", "click": 0, "score": 1, "comment": "nice pop", "updated_at": 1765000000000, "act_hash": "1a2b3c4d" } ],
+  "look_count": 1,
+  "looks":   [ { "word": "toaster", "score": -1, "comment": "no crumb tray", "updated_at": 1765000000000, "look_hash": "9f8e7d6c" } ]
+}
+```
+
+`ratings` (and `count`) are the motion votes, as before the look vote existed; `looks` (and `look_count`) the look
+votes. `PUT /api/anim-ratings` takes a motion vote `{ word, click, score?, comment? }`, `PUT /api/anim-ratings/look`
+a look vote `{ word, score?, comment? }`; both change only the fields given (the viewer sends just the one that
+changed, so a score never wipes a comment): `score` -1 / 0 / 1, or null to clear it; `comment` up to 1000
+characters, or `""` to clear it. A vote left with no score and no comment is deleted (`{ "score": null, "comment":
+"" }` deletes it outright). `click` must be below the word's number of click entries (400 otherwise). Locally
+without a passcode a plain `curl -s localhost:8787/api/anim-ratings` does, or
+`sqlite3 data/world.db 'SELECT * FROM anim_ratings; SELECT * FROM anim_looks'`.
 
 ## Run locally
 

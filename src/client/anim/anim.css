@@ -58,6 +58,14 @@ body.anim-view #scene:active { cursor: grabbing; }
 }
 .anim-panel .act[data-act="play"] { background: var(--accent); flex: 1.4; }
 .anim-panel .act[data-act="play"].on { background: #ffd28f; }
+.anim-panel .act[data-act="next"] { background: #d9ecff; }
+
+/* the two votes: Motion (this click) and Look (the model), each its buttons and its comment */
+.anim-vote { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 2px dashed #bbb; border-radius: 12px; }
+.anim-vote[data-kind="look"] { background: #fbf6ff; }
+.anim-vote-head { display: flex; align-items: baseline; gap: 8px; }
+.anim-vote-head b { font-size: 16px; }
+.anim-vote-head span { font-size: 12px; color: #666; }
 
 .anim-rate { display: flex; gap: 8px; }
 .anim-rate button {
@@ -87,7 +95,7 @@ body.anim-view #scene:active { cursor: grabbing; }
 .anim-progress { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #555; }
 .anim-progress .bar { height: 8px; border: 2px solid var(--ink); border-radius: 6px; overflow: hidden; background: #fff; }
 .anim-progress .bar i { display: block; height: 100%; width: 0; background: #6cc46c; }
-.anim-tally { letter-spacing: .3px; }
+.anim-tally { letter-spacing: .3px; white-space: pre-line; }
 
 .anim-steps { font-size: 12px; }
 .anim-steps summary { cursor: pointer; font-weight: 700; }
@@ -105,6 +113,8 @@ body.anim-view #scene:active { cursor: grabbing; }
   .anim-top h1 { font-size: 17px; }
   .anim-name { font-size: 19px; }
   .anim-keys { display: none; }
-  .anim-rate button { padding: 6px 0; }
+  .anim-rate button { padding: 6px 0; font-size: 22px; }
+  .anim-vote { padding: 6px; gap: 5px; }
+  .anim-comment { min-height: 44px; font-size: 16px; }
 }
 @media (hover: none) { .anim-keys, .anim-rate small { display: none; } }
