@@ -346,7 +346,15 @@ export function face(kind: FaceKind, color?: string): Extra {
           // the ring's centre line is the ellipse (a across, b front to back); the band is r thick round it
           const w = 2 * (a + r);
           const arc = 2 * (180 - Math.asin(Math.min(1, Math.abs(hinge[0]) / a)) * TO_DEG);
-          add('arc', [w, (b * w) / a, Hh * 0.12], [0, hinge[1], cz], { srot: [-90, 0, 0], arc, tube: r / (a + r), color: frame, noInk: true }, '_strap');
+          add('arc', [w, (b * w) / a, Hh * 0.12], [0, hinge[1], cz], { srot: [-90, 0, 0], arc, tube: r / (a + r), color: frame, noInk: true, onFace: undefined }, '_strap');
+          // where the strap meets each frame, a short piece along the strap: inside the band on the round head, and in
+          // origami (whose lenses shrink onto its smaller face while the strap stays round the head) it reaches from
+          // the frame out to the strap
+          for (const j of [0, 1]) {
+            const h = rimAt(j, 1, 0);
+            const th = Math.atan2((h[2] - cz) / b, h[0] / a) + (j === 0 ? -0.3 : 0.3);
+            rod(h, [a * Math.cos(th), h[1], cz + b * Math.sin(th)], r * 1.6, { color: frame, noInk: true, onFace: 'reach' });
+          }
         } else {
           // an arm from each hinge back to the ear: one bar, swung out if the head would poke through it
           for (const j of [0, 1]) {
@@ -354,7 +362,7 @@ export function face(kind: FaceKind, color?: string): Extra {
             const hinge = rimAt(j, 1, 0.2);
             let ear = f.shell(f.ear(s as 1 | -1), 1.04);
             for (let i = 0; i < 40 && !clears(hinge, ear, 1.02); i++) ear = vadd(ear, [s * W * 0.005, 0, 0]);
-            rod(hinge, ear, W * 0.025, { color: frame, noInk: true });
+            rod(hinge, ear, W * 0.025, { color: frame, noInk: true, onFace: 'reach' });
           }
         }
         break;
@@ -369,7 +377,7 @@ export function face(kind: FaceKind, color?: string): Extra {
         const [ru, rv] = slice(roll, 1.05);
         const r = W * 0.018;
         const w = 2 * (ru + r);
-        add('torus', [w, (rv * w) / ru, Hh * 0.05], [f.c[0], f.c[1] + lift, f.c[2]], { srot: [90, roll, 0], tube: r / (w / 2), color: col(color ?? 'black'), noInk: true }, '_strap');
+        add('torus', [w, (rv * w) / ru, Hh * 0.05], [f.c[0], f.c[1] + lift, f.c[2]], { srot: [90, roll, 0], tube: r / (w / 2), color: col(color ?? 'black'), noInk: true, onFace: undefined }, '_strap');
         break;
       }
       case 'mask':
@@ -387,8 +395,9 @@ export function face(kind: FaceKind, color?: string): Extra {
         const m0 = vadd(mouth.at, vmul(mouth.n, W * 0.03));
         const side = f.shell([f.r[0] * 0.8, m0[1], f.c[2] + f.r[2] * 0.35], 1.12);
         const top: Vec3 = [side[0] * 1.02, f.c[1] + Hh * 0.85, side[2] - f.r[2] * 0.15];
-        rod(m0, side, W * 0.08, { color: col(color ?? 'orange') });
-        rod(side, top, W * 0.08, { color: col(color ?? 'orange') });
+        // in origami the mouthpiece follows the smaller face and the tube still runs up the outside of the head
+        rod(m0, side, W * 0.08, { color: col(color ?? 'orange'), onFace: 'reach' });
+        rod(side, top, W * 0.08, { color: col(color ?? 'orange'), onFace: undefined });
         break;
       }
     }

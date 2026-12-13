@@ -257,8 +257,10 @@ const SLIVER_AREA = 0.012;
 const SLIVER_PROUD = 0.025;
 /** A colour seam passing within this share of a grid cell of a vertex goes through the vertex (fewer new points). */
 const SEAM_WELD = 0.2;
-/** Colours nearer than this (OKLab) are too alike to cut a clean seam between (see splitKin). */
-const KIN = 0.05;
+/** Colours nearer than this (OKLab, about one just-noticeable step) are too alike to cut a clean seam between
+ *  (see splitKin). Kept tight: two shades a viewer can tell apart in flat cel colour get a cut seam, or their
+ *  boundary shows as a triangle staircase (a tree's dark and light leaf clumps). */
+const KIN = 0.02;
 
 /** A part kept as its own piece rather than melted into the skin: sharp-edged parts, pieces that come off, and
  *  parts that move on their own (a melted door would stretch the skin when it swings). */
@@ -345,9 +347,17 @@ export function sculpt(fig: Figure, opts: SculptOptions = {}): Sculpt {
   // thickest part, or at most as fine as the near model (the far ones are made at 0.38 of its detail)
   const d = opts.detail;
   if (s.indices.length || d === undefined || d > SNAP_DETAIL || opts.preview || opts.resolution) return s;
+  // only when something would melt at the finest detail allowed: a prop whose near model is empty too (a table, a
+  // bench) is not sculpted again three times for nothing
+  const most = Math.min(1, d / 0.38);
+  const { all, lo, hi } = restShapes(fig, {});
+  const nearCell = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / (baseResolution(fig) * most);
+  if (!all.some((p) => melts(p.part, nearCell, fig))) return s;
+  let tried = d;
   for (const cells of [2.6, 3.4, Infinity]) {
-    const finer = skinDetail(fig, d, Math.min(1, d / 0.38), cells);
-    if (finer <= d) break;
+    const finer = skinDetail(fig, d, most, cells);
+    if (finer <= tried) continue;
+    tried = finer;
     const again = sculptAt(fig, { ...opts, detail: finer, seams: opts.seams ?? 'snap' });
     if (again.indices.length) return again;
   }
@@ -610,7 +620,8 @@ function sculptAt(fig: Figure, opts: SculptOptions): Sculpt {
   const lab = rgb.map(oklab);
   for (let i = 0; i < kin.length; i++)
     for (let j = 0; j < i; j++)
-      if (kin[i] === i && len3(lab[i][0] - lab[j][0], lab[i][1] - lab[j][1], lab[i][2] - lab[j][2]) < KIN) kin[i] = kin[j];
+      // measured against the group's first colour, never chained: five greens each a step apart are not one shade
+      if (kin[i] === i && kin[j] === j && len3(lab[i][0] - lab[j][0], lab[i][1] - lab[j][1], lab[i][2] - lab[j][2]) < KIN) kin[i] = j;
   if (kin.every((k, i) => k === i)) return { ...cutSeams(mesh, owner, groupDist, rgb, cell * SEAM_WELD), hull: new Uint32Array(tris), bones, separate, cell };
   const ownerKin = owner.map((g) => kin[g]);
   const kinDist = (x: number, y: number, z: number, k: number) => {

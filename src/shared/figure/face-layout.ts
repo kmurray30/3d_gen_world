@@ -10,6 +10,8 @@
 import type { Vec3 } from './types';
 import { apply, euler } from './math';
 
+const TO_DEG = 180 / Math.PI;
+
 /** The features in the face box: x as a fraction of the box width from the centre line, y of the box height from
  *  the top. The eye radius `eyeR` is a fraction of the box width (eyes are `eyeR` * 0.82 wide and * 1.25 tall). */
 export const FACE = {
@@ -120,6 +122,19 @@ export function origamiFrontZ(x: number, y: number): number | null {
   return best;
 }
 
+/** Whether a point (fractions of the head's size from its centre) is inside the folded head. */
+export function insideOrigamiHead(p: Vec3): boolean {
+  for (const [i, j, k] of ORIGAMI_BALL.f) {
+    const [a, b, c] = [ORIGAMI_BALL.v[i], ORIGAMI_BALL.v[j], ORIGAMI_BALL.v[k]];
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], w = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+    const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+    // outward: away from the centre
+    const out = Math.sign(n[0] * a[0] + n[1] * a[1] + n[2] * a[2]) || 1;
+    if (out * (n[0] * (p[0] - a[0]) + n[1] * (p[1] - a[1]) + n[2] * (p[2] - a[2])) > 0) return false;
+  }
+  return true;
+}
+
 /**
  * The origami face: the folded head is a smaller solid than the round head the other looks draw (its front outline a
  * hexagon 0.85 of the head across and tall, its chin a facet sloping away under the face), so its face is the solid
@@ -149,7 +164,7 @@ export function origamiFace(): { s: number; a: Vec3; box: { x: number; y: number
   return { s, a, box: { x: flat.x * s, y: map(flat.y), w: flat.w * s, h: flat.h * s }, eyeR: FACE.eyeR * ORIGAMI.eyeScale };
 }
 
-type FacePart = { name: string; parent?: string; role?: string; shape?: string; at: Vec3; size: Vec3; off?: Vec3; srot?: Vec3; onFace?: true | 'lens' };
+type FacePart = { name: string; parent?: string; role?: string; shape?: string; at: Vec3; size: Vec3; off?: Vec3; srot?: Vec3; onFace?: true | 'lens' | 'reach' };
 
 /**
  * The parts as origami builds them: the accessories worn on the face's features (`onFace`) shrunk onto its smaller
@@ -164,8 +179,49 @@ export function origamiParts<P extends FacePart>(parts: P[]): P[] {
   const c = face.off ?? [0, 0, 0];
   const size = face.size;
   const A = a.map((v, i) => c[i] + v * size[i]) as Vec3;
-  return parts.map((p) => {
-    if (!p.onFace || p.parent !== 'head') return p;
+  /** A rod from a feature out round the head (a glasses arm to the ear, a snorkel from the mouth): its front end
+   *  moves with the face and back onto the paper, as the lens it hangs from does, and its far end stays where it was
+   *  (outside the folded head). Straight between the two it would cut through the folded head's front corner, so it
+   *  bends once: out to the first point of its old line it can reach without going inside, then on along that line. */
+  const reach = (p: P): P[] => {
+    const half = (p.size[1] - p.size[0]) / 2;
+    const d = apply(euler(p.srot ?? [0, 0, 0]), [0, 1, 0]);
+    const ends: Vec3[] = [1, -1].map((k) => p.at.map((v, i) => v + d[i] * half * k) as Vec3);
+    const [front, far] = ends[0][2] >= ends[1][2] ? ends : [ends[1], ends[0]];
+    const f = front.map((v, i) => A[i] + (v - A[i]) * s) as Vec3;
+    const z = origamiFrontZ((f[0] - c[0]) / size[0], (f[1] - c[1]) / size[1]);
+    if (z !== null) f[2] = c[2] + z * size[2] + p.size[0] * 0.5 + size[0] * 0.012;
+    const rod = (a: Vec3, b: Vec3, name: string): P | null => {
+      const v: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const len = Math.hypot(...v);
+      if (len < 1e-5) return null;
+      const u = v.map((x) => x / len) as Vec3;
+      // the same turn the accessories give a rod (its long axis, y, along u)
+      const srot: Vec3 = [Math.atan2(u[2], u[1]) * TO_DEG, 0, Math.asin(Math.max(-1, Math.min(1, -u[0]))) * TO_DEG];
+      return { ...p, name, at: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], size: [p.size[0], len + p.size[0], p.size[2]], srot };
+    };
+    const lerp = (a: Vec3, b: Vec3, t: number) => a.map((x, i) => x + (b[i] - x) * t) as Vec3;
+    const clear = (a: Vec3, b: Vec3) => {
+      for (let i = 1; i < 12; i++) {
+        const q = lerp(a, b, i / 12);
+        if (insideOrigamiHead([(q[0] - c[0]) / size[0], (q[1] - c[1]) / size[1], (q[2] - c[2]) / size[2]])) return false;
+      }
+      return true;
+    };
+    let pieces: Array<P | null> = [rod(f, far, p.name)];
+    if (!clear(f, far))
+      for (let t = 0.1; t < 0.9; t += 0.05) {
+        const bend = lerp(front, far, t);
+        if (!clear(f, bend)) continue;
+        pieces = [rod(f, bend, p.name), rod(bend, far, `${p.name}_back`)];
+        break;
+      }
+    const out = pieces.filter((q): q is P => q !== null);
+    return out.length ? out : [p];
+  };
+  return parts.flatMap((p) => {
+    if (!p.onFace || p.parent !== 'head') return [p];
+    if (p.onFace === 'reach') return reach(p);
     const q: P = { ...p, at: p.at.map((v, i) => A[i] + (v - A[i]) * s) as Vec3, size: p.size.map((v) => v * s) as Vec3, off: p.off ? (p.off.map((v) => v * s) as Vec3) : undefined };
     if (p.onFace !== 'lens') {
       // a moustache pressed onto the round face would sink into the paper where the folded face is flat: it stands

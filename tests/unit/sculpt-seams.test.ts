@@ -175,12 +175,12 @@ describe('a part poking through the one over it', () => {
 });
 
 describe('lighter seams', () => {
-  it('cut seams add few triangles and points, and alike colours are not cut at all', () => {
+  it('cut seams add few triangles and points (a tree\'s leaf shades, each a visible step apart, are cut too)', () => {
     for (const key of ['people', 'man', 'tree']) {
       const s = sculpt(getFigure(key)!, { detail: 0.6 });
       const hullVerts = new Set(s.hull!).size;
-      expect(s.indices.length / s.hull!.length).toBeLessThan(key === 'tree' ? 1.03 : 1.12);
-      expect(s.positions.length / 3 / hullVerts).toBeLessThan(key === 'tree' ? 1.12 : 1.28);
+      expect(s.indices.length / s.hull!.length).toBeLessThan(1.12);
+      expect(s.positions.length / 3 / hullVerts).toBeLessThan(1.28);
       // still one colour per triangle
       for (let t = 0; t < s.indices.length; t += 3) {
         const [a, b, c] = [s.indices[t], s.indices[t + 1], s.indices[t + 2]];

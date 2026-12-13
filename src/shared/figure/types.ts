@@ -110,8 +110,9 @@ export interface FigPart {
   noInk?: boolean;
   /** Worn on the drawn face's features (glasses, an eyepatch, a moustache, a clown nose), placed for the round head;
    *  origami, whose folded head is smaller, shrinks it onto its own smaller face (origamiParts). 'lens': a lens, frame
-   *  or patch over an eye (origami paints the eye behind it; paper opens a frame's middle). */
-  onFace?: true | 'lens';
+   *  or patch over an eye (origami paints the eye behind it; paper opens a frame's middle). 'reach': a rod from a
+   *  feature round the head (a glasses arm, a snorkel's lower tube): origami moves only its front end. */
+  onFace?: true | 'lens' | 'reach';
   /** A see-through pane (a car's windows): translucent in the solid looks, so the people inside show, and never
    *  melted into the sculpted skin. */
   glass?: boolean;

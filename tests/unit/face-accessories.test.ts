@@ -14,7 +14,7 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import '../../src/shared/figure/catalog/index';
 import { catalog } from '../../src/shared/figure/catalog/registry';
-import { FACE, FACE_ASPECT, FACE_LIFT, FACE_WRAP, LENS_AIM, ORIGAMI, ORIGAMI_BALL, ORIGAMI_FRONT, ellipsoidRadius, facePoint, origamiEyes, origamiParts } from '../../src/shared/figure/face-layout';
+import { FACE, FACE_ASPECT, FACE_LIFT, FACE_WRAP, LENS_AIM, ORIGAMI, ORIGAMI_BALL, ORIGAMI_FRONT, ellipsoidRadius, facePoint, insideOrigamiHead, origamiEyes, origamiParts } from '../../src/shared/figure/face-layout';
 import { drawFlatFace, drawOrigamiFace } from '../../src/client/render/figure/face';
 import { paperRingHole } from '../../src/client/render/figure/paper';
 import { apply, euler, hull, mul, solve, viewMatrix } from '../../src/shared/figure/math';
@@ -331,8 +331,9 @@ describe('face accessories on the drawn face', () => {
       }
       total += w.parts.length;
     }
-    // 870 pieces when every arm and strap was a chain of rods (403 before glasses had arms at all)
-    expect(total).toBeLessThan(560);
+    // 870 pieces when every arm and strap was a chain of rods (403 before glasses had arms at all); goggles carry two
+    // short strap ends so origami's smaller lenses still meet the strap
+    expect(total).toBeLessThan(575);
   });
 
   it('the flat looks paint the eyes, nose and mouth where the accessories expect them', () => {
@@ -542,6 +543,43 @@ describe('the origami face on the folded head', () => {
     expect(bad).toEqual([]);
     expect(noses).toBeGreaterThan(1);
     expect(tashes).toBeGreaterThan(20);
+  });
+
+  it('glasses arms and snorkel tubes still run round the outside of the folded head; straps are not shrunk at all', () => {
+    const bad: string[] = [];
+    let rods = 0, straps = 0;
+    for (const w of all) {
+      const size = w.face.size;
+      const c = (w.face.off ?? [0, 0, 0]) as Vec3;
+      const before = new Map(w.fig.parts.map((p) => [p.name, p]));
+      for (const p of origamiParts(w.fig.parts)) {
+        if (p.parent !== 'head') continue;
+        const kind = /^face_/.test(p.name) ? kindOf(p) : '';
+        if (p.name.includes('_strap')) {
+          straps++;
+          if (p !== before.get(p.name)) bad.push(`${w.word} ${p.name}: the strap was moved`);
+          continue;
+        }
+        const arm = (kind === 'glasses' || kind === 'sunglasses') && p.shape === 'capsule' && !/bridge/.test(p.name) && p.onFace === 'reach';
+        if (!arm && !(kind === 'snorkel')) continue;
+        rods++;
+        // points along the rod's axis: most of it must be outside the folded head (only its front end, where it
+        // meets the lens or the mouth, may touch the paper)
+        const d = apply(euler(p.srot ?? [0, 0, 0]), [0, 1, 0]);
+        const half = (p.size[1] - p.size[0]) / 2;
+        let out = 0;
+        const N = 20;
+        for (let i = 0; i <= N; i++) {
+          const k = -1 + (2 * i) / N;
+          const q = p.at.map((v, j) => (v + d[j] * half * k - c[j]) / size[j]) as Vec3;
+          if (!insideOrigamiHead(q)) out++;
+        }
+        if (out / (N + 1) < 0.7) bad.push(`${w.word} ${p.name}: only ${Math.round((out / (N + 1)) * 100)}% outside the folded head`);
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(rods).toBeGreaterThan(10);
+    expect(straps).toBeGreaterThan(3);
   });
 });
 
