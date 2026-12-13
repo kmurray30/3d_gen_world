@@ -15,6 +15,7 @@ import { loftPower, loftSection, superCircle } from '../../../shared/figure/math
 import type { Expr, Pose } from '../../../shared/figure/anim';
 import type { FigPart, Figure, Vec3 } from '../../../shared/figure/types';
 import { drawFace } from './face';
+import { FACE_WRAP } from '../../../shared/figure/face-layout';
 import { chainShaderHook, tinted } from '../tint';
 import { labelFace } from './label';
 
@@ -247,9 +248,9 @@ function headTexture(fig: Figure, skin: string, expr: Expr, cache: Map<string, T
   ctx.fillRect(0, 0, W, H);
   // the face spans ~110 degrees across and down the front
   // as in the cel look: a face big enough for the head it is on
-  const fw = W * 0.4;
-  const fh = H * 0.74;
-  if (fig.face) drawFace(ctx, W * 0.25 - fw / 2, H * 0.152, fw, fh, fig.face, expr);
+  const fw = W * FACE_WRAP.uw;
+  const fh = H * FACE_WRAP.vh;
+  if (fig.face) drawFace(ctx, W * FACE_WRAP.u - fw / 2, H * FACE_WRAP.v0, fw, fh, fig.face, expr);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
