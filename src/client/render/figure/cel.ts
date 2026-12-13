@@ -193,6 +193,11 @@ export function sculptFrame(): void {
     }
 }
 
+/** Models asked for and not yet made (waiting or being sculpted): the scene is still loading while any are. */
+export function sculptPending(): number {
+  return wanted.size + inFlight.size;
+}
+
 /** A view stopped wanting a model (it was culled before the model arrived). */
 export function unwantSculpt(key: string): void {
   wanted.delete(key);

@@ -20,7 +20,7 @@ import { tinted } from './tint';
 import type { TerrainField } from '../../shared/terrain/field';
 import type { CameraPose } from '../app/camera';
 import { FigureView, coarseFrom, figureSize, setLodScale } from './figure/view';
-import { sculptFor, sculptFrame } from './figure/cel';
+import { sculptFor, sculptFrame, sculptPending } from './figure/cel';
 import { Interiors } from './interiors';
 import { figureFor } from '../../shared/figure/items';
 
@@ -35,6 +35,12 @@ export interface AvatarSpec {
   sprite: SpriteRef;
   heightM: number;
 }
+
+/** Adaptive resolution waits this long after the scene starts, and this long with nothing left to sculpt. */
+const LOAD_SECONDS = 4;
+const SETTLE_SECONDS = 1.5;
+/** Quick frames in a row (a second or two) before the pixel ratio steps back up. */
+const UP_AFTER = 90;
 
 export class SceneView {
   readonly renderer: THREE.WebGLRenderer;
@@ -70,14 +76,22 @@ export class SceneView {
   private readonly probe = new THREE.Sphere();
   private readonly buildingList: Entity[] = [];
   /** Device pixels per CSS pixel: the screen's, capped at 1.5 (past that the eye cannot tell, the GPU can), times
-   *  `resScale`, which drops while frames are slow and comes back when they are quick again. */
+   *  `resScale`, which drops while frames are slow and comes back when they are quick again, but never below one
+   *  device pixel per CSS pixel (under that everything goes soft: signs and the map board stop being readable). */
   private readonly basePixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
   resScale = 1;
-  /** Adaptive resolution: off for tests that measure frames. */
-  adaptive = true;
+  /** Adaptive resolution: off in the animation viewer (looks are judged there at full sharpness) and for tests
+   *  that measure frames. */
+  adaptive = location.pathname !== '/anim';
   private slowFrames = 0;
   private quickFrames = 0;
+  /** Quick frames in a row it takes to step back up; doubles when a step up is soon undone (no see-sawing). */
+  private upAfter = UP_AFTER;
+  private lastUp = -Infinity;
   private frameMs = 16;
+  /** Seconds the scene has been settled (nothing waiting to be sculpted), and whether the first load is over. */
+  private settledFor = 0;
+  private loaded = false;
   private labelModel: WorldModel | null = null;
   /** The viewer's Look setting; entities with their own `look` ignore it. */
   look: Look = 'sprites';
@@ -163,23 +177,41 @@ export class SceneView {
   }
 
   /**
-   * Adaptive resolution: a run of slow frames (under ~30 a second) lowers the pixel ratio a step, a long run of
-   * quick ones raises it back, never below about 0.75 of a CSS pixel nor above the capped screen ratio.
+   * Adaptive resolution: once the scene has settled (past loading, nothing waiting to be sculpted), a run of slow
+   * frames (under ~30 a second) lowers the pixel ratio a step and a run of quick ones (over ~36 a second) raises it
+   * back; never below one device pixel per CSS pixel nor above the capped screen ratio.
    */
   private adapt(dt: number): void {
     if (!this.adaptive || dt <= 0) return;
     // a lone hitch (a model arriving, a texture upload) counts for little; a run of slow frames for a lot
     this.frameMs += (Math.min(dt * 1000, Math.max(50, this.frameMs * 2)) - this.frameMs) * 0.1;
-    const floor = Math.min(1, 0.75 / this.basePixelRatio);
-    if (this.frameMs > 34 && this.resScale > floor) {
+    // loading (models still being sculpted and swapped in) is slow for a while and then over: not a reason to blur.
+    // Nothing is judged until the first load is done, and later a frame with models on their way (a car driving
+    // into view) neither counts as slow nor as quick
+    const pending = sculptPending() > 0;
+    this.settledFor = pending ? 0 : this.settledFor + Math.min(dt, 0.25);
+    if (!this.loaded) {
+      this.loaded = this.clock >= LOAD_SECONDS && this.settledFor >= SETTLE_SECONDS;
+      if (!this.loaded) return;
+    }
+    if (pending) return;
+    const floor = Math.min(1, 1 / this.basePixelRatio);
+    if (this.frameMs > 34 && this.resScale > floor + 1e-3) {
       this.quickFrames = 0;
-      if (++this.slowFrames > 45) this.setResScale(Math.max(floor, this.resScale - 0.15));
-    } else if (this.frameMs < 20 && this.resScale < 1) {
+      if (++this.slowFrames > 45) {
+        // a step up undone within a few seconds: wait longer before the next one
+        if (this.clock - this.lastUp < 8) this.upAfter = Math.min(UP_AFTER * 8, this.upAfter * 2);
+        this.setResScale(Math.max(floor, this.resScale - 0.15));
+      }
+    } else if (this.frameMs < 28 && this.resScale < 1) {
       this.slowFrames = 0;
-      if (++this.quickFrames > 240) this.setResScale(Math.min(1, this.resScale + 0.15));
+      if (++this.quickFrames > this.upAfter) {
+        this.lastUp = this.clock;
+        this.setResScale(Math.min(1, this.resScale + 0.15));
+      }
     } else {
       this.slowFrames = Math.max(0, this.slowFrames - 1);
-      this.quickFrames = 0;
+      this.quickFrames = Math.max(0, this.quickFrames - 1);
     }
   }
 
