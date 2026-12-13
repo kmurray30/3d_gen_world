@@ -14,8 +14,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { loftPower, loftSection, superCircle } from '../../../shared/figure/math';
 import type { Expr, Pose } from '../../../shared/figure/anim';
 import type { FigPart, Figure, Vec3 } from '../../../shared/figure/types';
-import { drawFace, drawFlatFace } from './face';
-import { FACE_WRAP } from '../../../shared/figure/face-layout';
+import { drawFace, drawOrigamiFace } from './face';
+import { FACE_WRAP, ORIGAMI, ORIGAMI_BALL, ORIGAMI_FRONT, origamiEyes, origamiParts } from '../../../shared/figure/face-layout';
 import { chainShaderHook, tinted } from '../tint';
 import { labelFace } from './label';
 
@@ -258,10 +258,8 @@ function headTexture(fig: Figure, skin: string, expr: Expr, cache: Map<string, T
   return tex;
 }
 
-/** How much of the head's front outline the origami face sticker covers (it stays inside the folded head). */
-const STICKER = 0.92;
-
-/** The face alone on transparent paper, for the origami head's sticker. */
+/** The face alone on transparent paper, for the origami head: the head's outline seen from the front, `cover` of it
+ *  across, centred. */
 function stickerTexture(fig: Figure, aspect: number, expr: Expr, cache: Map<string, THREE.Texture>): THREE.Texture {
   const key = `${fig.key}|${expr}|sticker`;
   const hit = cache.get(key);
@@ -271,8 +269,8 @@ function stickerTexture(fig: Figure, aspect: number, expr: Expr, cache: Map<stri
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
-  // the sticker covers STICKER of the head's outline, centred on it
-  if (fig.face) drawFlatFace(canvas.getContext('2d')!, W / 2, H / 2, W / STICKER, H / STICKER, fig.face, expr);
+  // the face where origami's accessories expect it, small enough for the folded head
+  if (fig.face) drawOrigamiFace(canvas.getContext('2d')!, W, H, fig.face, expr, origamiEyes(origamiParts(fig.parts)));
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   cache.set(key, tex);
@@ -280,7 +278,27 @@ function stickerTexture(fig: Figure, aspect: number, expr: Expr, cache: Map<stri
 }
 
 const faceCache = new Map<string, THREE.Texture>();
-const PLANE = new THREE.PlaneGeometry(1, 1);
+
+/** The origami head's forward facets (a unit ball, scaled to the head), mapped with the face drawing as seen from the
+ *  front: the face is drawn on the folded paper itself, so from above or the side it stays on the head (a flat
+ *  sticker in front of it slid off the chin onto the shirt). */
+let stickerGeo: THREE.BufferGeometry | null = null;
+function stickerGeometry(): THREE.BufferGeometry {
+  if (stickerGeo) return stickerGeo;
+  const pos: number[] = [];
+  const uv: number[] = [];
+  for (const tri of ORIGAMI_FRONT)
+    for (const i of tri) {
+      const [x, y, z] = ORIGAMI_BALL.v[i];
+      pos.push(x, y, z);
+      uv.push(0.5 + x / ORIGAMI.cover, 0.5 + y / ORIGAMI.cover);
+    }
+  stickerGeo = new THREE.BufferGeometry();
+  stickerGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  stickerGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  stickerGeo.computeVertexNormals();
+  return stickerGeo;
+}
 
 interface Joint {
   part: FigPart;
@@ -310,7 +328,8 @@ export class ToonFigure {
     const origami = mode === 'origami';
     const nodes = new Map<string, THREE.Object3D>();
     const outline = Math.min(0.025, Math.max(0.003, fig.heightM * 0.0085));
-    const parts = fig.parts.filter((p) => p.only !== 'paper' || (origami && p.role === 'face'));
+    // origami's folded head is smaller than the round one: what is worn on the face shrinks onto its smaller face
+    const parts = (origami ? origamiParts(fig.parts) : fig.parts).filter((p) => p.only !== 'paper' || (origami && p.role === 'face'));
     const byName = new Map(parts.map((p) => [p.name, p]));
     const build = (p: FigPart): THREE.Object3D => {
       const have = nodes.get(p.name);
@@ -329,15 +348,14 @@ export class ToonFigure {
       this.joints.push({ part: p, node, holder, rest, at: p.at });
 
       if (p.role === 'face') {
-        // origami: the face is drawn on a paper sticker just in front of the folded head
+        // origami: the face is drawn on the folded head's front facets, a hair over them
         const aspect = p.size[1] / p.size[0];
-        const mat = tinted(new THREE.MeshBasicMaterial({ map: stickerTexture(fig, aspect, 'neutral', faceCache), transparent: true, alphaTest: 0.3, depthWrite: false }));
+        const mat = tinted(new THREE.MeshBasicMaterial({ map: stickerTexture(fig, aspect, 'neutral', faceCache), transparent: true, alphaTest: 0.3, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4 }));
         mat.userData.keepTransparent = true;
         this.mats.push(mat);
         this.sticker = { mat, aspect };
-        const mesh = new THREE.Mesh(PLANE, mat);
-        mesh.scale.set(p.size[0] * STICKER, p.size[1] * STICKER, 1);
-        mesh.position.z = p.size[2] * 0.44;
+        const mesh = new THREE.Mesh(stickerGeometry(), mat);
+        mesh.scale.set(p.size[0] * 1.004, p.size[1] * 1.004, p.size[2] * 1.004);
         mesh.renderOrder = 2;
         holder.add(mesh);
         return node;

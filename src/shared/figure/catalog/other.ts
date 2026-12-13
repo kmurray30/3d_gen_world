@@ -330,7 +330,7 @@ const beakMask: Extra = (p, d) => {
   const rx = d.headW * 0.12, t = d.headW * 0.05;
   for (const s of [1, -1]) {
     const L = lensOver(f, f.spot(s * FACE.eyeX, FACE.eyeY), rx, rx, t, 0.8);
-    p.add({ name: `lens${s}`, parent: 'head', at: L.at, shape: 'ball', size: [rx * 2, rx * 2, t * 2], srot: L.srot, color: col('#2a2726'), layer: 6 });
+    p.add({ name: `lens${s}`, parent: 'head', at: L.at, shape: 'ball', size: [rx * 2, rx * 2, t * 2], srot: L.srot, color: col('#2a2726'), layer: 6, onFace: 'lens' });
   }
 };
 const fringe: Extra = (p, d) => {

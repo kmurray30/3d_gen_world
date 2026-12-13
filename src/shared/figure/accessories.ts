@@ -4,7 +4,7 @@
  * Every helper returns an Extra: a function that adds parts to a person (or animal) in its own joint frames.
  */
 import { apply, euler, measure } from './math';
-import { FACE, FACE_LIFT, ellipsoidRadius, facePoint } from './face-layout';
+import { FACE, FACE_LIFT, ellipsoidRadius, facePoint, lensAim } from './face-layout';
 import type { Figure, Vec3 } from './types';
 import { Parts, person, quadruped, type HairStyle, type PersonDims, type PersonOpts, type QuadOpts } from './kit';
 import { col } from './colors';
@@ -236,19 +236,21 @@ function rimPoints(c: Vec3, R: number[], rx: number, ry: number, t: number): Vec
 }
 
 /**
- * A lens (ring or disc of outer radii rx, ry, half thickness t) over a spot on the face: centred on the spot's normal
- * line, turned `wrap` of the way toward the normal (1 = flush with the face, 0 = facing straight ahead), and moved
- * out along the normal just far enough that its whole back clears the face ball by `clear` of its radius.
+ * A lens (ring or disc of outer radii rx, ry, half thickness t) over a spot on the face, seen from where faces are seen
+ * from (straight ahead to the game camera above): upright, turned `wrap` of the way toward the spot's normal sideways
+ * (1 = following the face round, 0 = facing straight ahead), standing off the spot along the normal tipped up a
+ * little (lensAim), just far enough out that its whole back clears the face ball by `clear` of its radius. (Leaning
+ * back with the face under the eyes, a frame looked squashed from above and the eye filled it.)
  */
 export function lensOver(f: FaceFrame, spot: { at: Vec3; n: Vec3 }, rx: number, ry: number, t: number, wrap: number, clear = 0.02): { at: Vec3; srot: Vec3; R: number[] } {
-  const full = turnToward(spot.n);
-  const srot: Vec3 = [full[0] * wrap, full[1] * wrap, 0];
+  const out = lensAim(spot.n);
+  const srot: Vec3 = [0, turnToward(spot.n)[1] * wrap, 0];
   const R = euler(srot);
   const fits = (at: Vec3) => rimPoints(at, R, rx, ry, t).every((q) => ellipsoidRadius(vsub(q, f.c), f.r) >= 1 + clear);
   const step = Math.max(rx, ry) * 0.01;
   let gap = t;
-  while (gap < Math.max(rx, ry) * 3 && !fits(vadd(spot.at, vmul(spot.n, gap)))) gap += step;
-  return { at: vadd(spot.at, vmul(spot.n, gap)), srot, R };
+  while (gap < Math.max(rx, ry) * 3 && !fits(vadd(spot.at, vmul(out, gap)))) gap += step;
+  return { at: vadd(spot.at, vmul(out, gap)), srot, R };
 }
 
 /** The moustache's height in the face box: between the nose (FACE.noseY) and the mouth (FACE.mouthY), nearer the nose. */
@@ -258,8 +260,10 @@ export function face(kind: FaceKind, color?: string): Extra {
   return (p, d) => {
     const W = d.headW, Hh = d.headH, D = d.headD, y = d.headY;
     const f = faceFrame(p, d);
+    // what sits on a drawn feature (not the big beards and the mask) moves with the face in origami
+    const onFace = kind !== 'beard' && kind !== 'longbeard' && kind !== 'mask' ? (true as const) : undefined;
     const add = (shape: Parameters<Parts['add']>[0]['shape'], size: Vec3, at: Vec3, o: Partial<Parameters<Parts['add']>[0]> = {}, tag = '') =>
-      p.add({ name: nm(`face_${kind}${tag}`), parent: 'head', at, shape, size, color: col(color, '#3a2a20'), layer: 5, ...o });
+      p.add({ name: nm(`face_${kind}${tag}`), parent: 'head', at, shape, size, color: col(color, '#3a2a20'), layer: 5, onFace, ...o });
     /** A straight rod from a to b: one capsule. */
     const rod = (a: Vec3, b: Vec3, th: number, o: Partial<Parameters<Parts['add']>[0]> = {}) => {
       const len = Math.hypot(...vsub(b, a));
@@ -302,8 +306,9 @@ export function face(kind: FaceKind, color?: string): Extra {
       case 'monocle': {
         const frame = col(color ?? (kind === 'goggles' ? 'teal' : kind === 'monocle' ? 'gold' : 'black'));
         const sun = kind === 'sunglasses';
-        // lens outer radii: round frames a little bigger than the drawn eye, dark lenses that cover it
-        const rx = W * (kind === 'goggles' ? 0.18 : sun ? 0.17 : 0.165);
+        // lens outer radii: round frames with room for the drawn eye inside from straight ahead and from the game
+        // camera above (the eye shows centred within about a hundredth of the head), dark lenses that cover it
+        const rx = W * (kind === 'goggles' ? 0.18 : sun ? 0.17 : 0.175);
         const ry = sun ? Hh * 0.135 : kind === 'goggles' ? W * 0.17 : rx;
         const tube = kind === 'goggles' ? 0.24 : 0.15;
         const t = sun ? W * 0.025 : kind === 'goggles' ? W * 0.04 : rx * tube;
@@ -312,8 +317,8 @@ export function face(kind: FaceKind, color?: string): Extra {
         const lenses = sides.map((i) => lensOver(f, eyes[i], rx, ry, t, wrap));
         sides.forEach((i, j) => {
           const L = lenses[j];
-          if (sun) add('ball', [rx * 2, ry * 2, t * 2], L.at, { srot: L.srot, color: frame, noInk: true }, '_lens');
-          else add('torus', [rx * 2, ry * 2, t * 2], L.at, { srot: L.srot, color: frame, tube, noInk: kind !== 'goggles' }, '_lens');
+          if (sun) add('ball', [rx * 2, ry * 2, t * 2], L.at, { srot: L.srot, color: frame, noInk: true, onFace: 'lens' }, '_lens');
+          else add('torus', [rx * 2, ry * 2, t * 2], L.at, { srot: L.srot, color: frame, tube, noInk: kind !== 'goggles', onFace: 'lens' }, '_lens');
         });
         if (kind === 'monocle') break;
         // where the frame meets the bridge and the arms: on the rim, a little above the middle
@@ -356,7 +361,7 @@ export function face(kind: FaceKind, color?: string): Extra {
       }
       case 'eyepatch': {
         const R = lensOver(f, eyes[1], W * 0.14, Hh * 0.13, W * 0.025, 1, 0.01);
-        add('ball', [W * 0.28, Hh * 0.26, W * 0.05], R.at, { srot: R.srot, color: col(color ?? 'black'), noInk: true }, '_lens');
+        add('ball', [W * 0.28, Hh * 0.26, W * 0.05], R.at, { srot: R.srot, color: col(color ?? 'black'), noInk: true, onFace: 'lens' }, '_lens');
         // the strap: one tipped band round the head, across the patch and up over the other brow
         const lift = Hh * 0.03;
         const rel = vsub(R.at, f.c);

@@ -7,7 +7,7 @@
 import * as THREE from 'three';
 import type { Expr, Pose } from '../../../shared/figure/anim';
 import type { FigPart, Figure, Vec3 } from '../../../shared/figure/types';
-import { apply, hull, mul, shapePoints, solve, viewMatrix, type M3 } from '../../../shared/figure/math';
+import { apply, euler, hull, mul, shapePoints, solve, viewMatrix, type M3 } from '../../../shared/figure/math';
 import { drawCrayonGrain } from '../crayon';
 import { drawFlatFace } from './face';
 import { inkFor, printText } from './label';
@@ -67,6 +67,17 @@ function paperPose(fig: Figure, pose: Pose): Pose {
   return j ? { ...pose, j } : pose;
 }
 
+/**
+ * How much of a part's outline paper cuts open in the middle (a fraction across), or undefined for none: only a ring
+ * worn over an eye (a glasses or goggles frame, a monocle) turned toward the paper (the ring's own axis, with its shape
+ * turn, mostly along the view), so the eye shows through it. A headband, a tiara, a hat's trim or a strap is a solid
+ * band whichever way it faces. `VR` turns the part's joint frame into the paper's.
+ */
+export function paperRingHole(p: FigPart, VR: M3): number | undefined {
+  if (p.shape !== 'torus' || p.onFace !== 'lens') return undefined;
+  return Math.abs(mul(VR, euler(p.srot))[8]) > 0.7 ? 1 - 2 * (p.tube ?? 0.25) : undefined;
+}
+
 function rowOf(m: M3, r: number): Vec3 {
   return [m[r * 3], m[r * 3 + 1], m[r * 3 + 2]];
 }
@@ -95,8 +106,8 @@ function layoutFigure(fig: Figure): Drawn {
     }
     const pad = ink * 0.75;
     const centroid: Vec3 = pts.reduce((s, q) => [s[0] + q[0] / pts.length, s[1] + q[1] / pts.length, s[2] + q[2] / pts.length], [0, 0, 0] as Vec3);
-    // a ring turned toward the paper (its own z mostly along the view): the outline is its rim, open in the middle
-    const hole = p.shape === 'torus' && Math.abs(VR[8]) > 0.7 ? 1 - 2 * (p.tube ?? 0.25) : undefined;
+    // a glasses frame seen face on is its rim, open in the middle so the eye shows
+    const hole = paperRingHole(p, VR);
     layout.set(p.name, { a, b, cu: (u0 + u1) / 2, cv: (v0 + v1) / 2, w: u1 - u0 + pad * 2, h: v1 - v0 + pad * 2, centroid, poly, hole });
   }
   const d: Drawn = { canvas: {}, layout, ppm, ink, textures: new Map() };

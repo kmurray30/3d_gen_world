@@ -14,9 +14,11 @@ import { describe, expect, it } from 'vitest';
 import * as THREE from 'three';
 import '../../src/shared/figure/catalog/index';
 import { catalog } from '../../src/shared/figure/catalog/registry';
-import { FACE, FACE_ASPECT, FACE_LIFT, FACE_WRAP, ellipsoidRadius, facePoint } from '../../src/shared/figure/face-layout';
-import { drawFlatFace } from '../../src/client/render/figure/face';
-import { apply, euler } from '../../src/shared/figure/math';
+import { FACE, FACE_ASPECT, FACE_LIFT, FACE_WRAP, LENS_AIM, ORIGAMI, ORIGAMI_BALL, ORIGAMI_FRONT, ellipsoidRadius, facePoint, origamiEyes, origamiParts } from '../../src/shared/figure/face-layout';
+import { drawFlatFace, drawOrigamiFace } from '../../src/client/render/figure/face';
+import { paperRingHole } from '../../src/client/render/figure/paper';
+import { apply, euler, hull, mul, solve, viewMatrix } from '../../src/shared/figure/math';
+import type { Expr } from '../../src/shared/figure/anim';
 import type { FigPart, Figure, Vec3 } from '../../src/shared/figure/types';
 
 const TEX_W = 512, TEX_H = 256;
@@ -85,7 +87,7 @@ describe('face accessories on the drawn face', () => {
     }
   });
 
-  it('every lens is centred on an eye and rests just in front of the face', () => {
+  it('every lens is centred on an eye (on its line of sight from a little above) and rests just in front of the face', () => {
     let lenses = 0;
     const kinds = new Set<string>();
     const bad: string[] = [];
@@ -97,11 +99,14 @@ describe('face accessories on the drawn face', () => {
       for (const p of w.parts.filter((q) => q.name.includes('_lens_'))) {
         lenses++;
         kinds.add(kindOf(p));
-        // the nearer eye; the lens centre must be on its line of sight (the face's normal there)
+        // the nearer eye; the lens centre must be on its line of sight: the face's normal there, tipped up LENS_AIM
+        // degrees toward where faces are seen from (straight ahead to the game camera above)
         const eye = eyes.reduce((a, b) => (len(sub(p.at, a.at)) < len(sub(p.at, b.at)) ? a : b));
         const d = sub(p.at, eye.at);
-        const gap = dot(d, eye.n);
-        const off = len(sub(d, eye.n.map((v) => v * gap) as Vec3));
+        const m = Math.hypot(eye.n[1], eye.n[2]);
+        const aim: Vec3 = [eye.n[0], m * Math.sin((LENS_AIM * Math.PI) / 180), m * Math.cos((LENS_AIM * Math.PI) / 180)];
+        const gap = dot(d, aim);
+        const off = len(sub(d, aim.map((v) => v * gap) as Vec3));
         // seen straight from the front (x and y only) it is over the eye as well
         const front = Math.hypot(d[0], d[1]);
         // and its back (the rim, with the lens's thickness) is outside the face
@@ -119,6 +124,38 @@ describe('face accessories on the drawn face', () => {
     expect(bad).toEqual([]);
     expect(lenses).toBeGreaterThan(150);
     expect([...kinds].sort()).toEqual([...EYE_KINDS].sort());
+  });
+
+  it('seen from straight ahead and from the game camera above, the eye shows inside its frame, near its middle', () => {
+    const bad: string[] = [];
+    let n = 0;
+    const eyeH = FACE.eyeR * 1.25 * FACE_ASPECT;
+    for (const w of all) {
+      const W = w.face.size[0];
+      for (const p of w.parts.filter((q) => q.name.includes('_lens_'))) {
+        const kind = kindOf(p);
+        const s = Math.sign(p.at[0]) || 1;
+        const eye = rendered(w.face, s * FACE.eyeX, FACE.eyeY).at;
+        const top = rendered(w.face, s * FACE.eyeX, FACE.eyeY - eyeH).at;
+        const bottom = rendered(w.face, s * FACE.eyeX, FACE.eyeY + eyeH).at;
+        // the lens's opening: a frame's inside, a dark lens or a patch all of it
+        const R = euler(p.srot);
+        const open = (p.size[1] / 2) * (p.shape === 'torus' ? 1 - 2 * (p.tube ?? 0.25) : 1);
+        const up = apply(R, [0, open, 0]);
+        n++;
+        for (const deg of [0, 15, 30]) {
+          const y = (q: Vec3) => viewY(q, deg);
+          const off = y(p.at) - y(eye);
+          if (Math.abs(off) > W * 0.017) bad.push(`${w.word} ${p.name} from ${deg} degrees: lens ${(off / W).toFixed(3)}W off the eye`);
+          // goggles' openings are smaller than the eye (a thick rubber frame): just centred
+          if (kind === 'goggles') continue;
+          const lt = y([p.at[0] + up[0], p.at[1] + up[1], p.at[2] + up[2]]), lb = y([p.at[0] - up[0], p.at[1] - up[1], p.at[2] - up[2]]);
+          if (y(top) > lt || y(bottom) < lb) bad.push(`${w.word} ${p.name} from ${deg} degrees: the eye pokes out of the frame (eye ${(y(top) - lt).toFixed(4)} over the top, ${(lb - y(bottom)).toFixed(4)} under the bottom)`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(n).toBeGreaterThan(150);
   });
 
   it('pairs of lenses sit on both eyes, as far apart as the eyes', () => {
@@ -335,6 +372,281 @@ describe('face accessories on the drawn face', () => {
     expect(lenses).toBeGreaterThan(150);
   });
 });
+
+describe('the origami face on the folded head', () => {
+  // the folded head: Three's icosahedron, as toon.ts folds every ball
+  const ico = new THREE.IcosahedronGeometry(0.5, 0);
+  const tris: Vec3[][] = [];
+  for (let i = 0; i < ico.attributes.position.count; i += 3) tris.push([0, 1, 2].map((k) => [ico.attributes.position.getX(i + k), ico.attributes.position.getY(i + k), ico.attributes.position.getZ(i + k)] as Vec3));
+  // seen from the front, in fractions of the head's width and height, y down
+  const outline = hull(tris.flat().map((q) => [q[0], -q[1]] as [number, number]));
+  /** The forward facet under a point seen from the front (fractions, y down) and its outward normal on a head of
+   *  this size, or null off the head. */
+  const facet = (size: Vec3, x: number, y: number): { z: number; n: Vec3 } | null => {
+    let best: { z: number; n: Vec3 } | null = null;
+    for (const [a, b, c] of tris) {
+      const det = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+      if (Math.abs(det) < 1e-9) continue;
+      const u = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (-y - a[1])) / det;
+      const v = ((b[0] - a[0]) * (-y - a[1]) - (x - a[0]) * (b[1] - a[1])) / det;
+      if (u < -1e-9 || v < -1e-9 || u + v > 1 + 1e-9) continue;
+      const z = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]);
+      if (best && best.z >= z) continue;
+      const [A, B, C] = [a, b, c].map((q) => q.map((t, i) => t * size[i]) as Vec3);
+      const e1 = sub(B, A), e2 = sub(C, A);
+      const nn: Vec3 = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      best = { z, n: nn.map((t) => t / len(nn)) as Vec3 };
+    }
+    return best;
+  };
+  const insideOutline = (x: number, y: number) => {
+    for (let i = 0; i < outline.length; i++) {
+      const [p, q] = [outline[i], outline[(i + 1) % outline.length]];
+      if ((q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0]) < 0) return false;
+    }
+    return true;
+  };
+  const faces = new Map<string, NonNullable<Figure['face']>>();
+  for (const [, en] of catalog()) {
+    const f = en.f().face;
+    if (f) faces.set(JSON.stringify(f), f);
+  }
+  const EXPRS: Expr[] = ['neutral', 'happy', 'laugh', 'surprised', 'angry', 'sad', 'scared', 'sleepy', 'wink', 'thinking', 'determined', 'love', 'blink', 'talk'];
+
+  it('the folded head is the ball toon.ts folds, and the painted facets face out', () => {
+    // every Three face is one of the shared layout's faces (the same three corners)
+    expect(tris.length).toBe(ORIGAMI_BALL.f.length);
+    const key = (t: Vec3[]) => t.map((q) => q.map((v) => v.toFixed(4)).join(',')).sort().join(' ');
+    const ours = new Set(ORIGAMI_BALL.f.map((f) => key(f.map((i) => ORIGAMI_BALL.v[i]))));
+    for (const t of tris) expect(ours.has(key(t))).toBe(true);
+    // the facets the face is painted on: the eight forward ones, wound counter-clockwise from outside
+    expect(ORIGAMI_FRONT.length).toBe(8);
+    for (const f of ORIGAMI_FRONT) {
+      const [a, b, c] = f.map((i) => ORIGAMI_BALL.v[i]);
+      const e1 = sub(b, a), e2 = sub(c, a);
+      const nn: Vec3 = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      expect(dot(nn, [a[0] + b[0] + c[0], a[1] + b[1] + c[1], a[2] + b[2] + c[2]])).toBeGreaterThan(0);
+      expect(nn[2]).toBeGreaterThan(0);
+    }
+  });
+
+  it('everything painted is inside the folded head seen from the front, for every face and expression', () => {
+    const bad = new Set<string>();
+    let pts = 0;
+    // every face in the catalog with its eyes where they go without lenses, and every wearer's behind their lenses
+    const runs: Array<[NonNullable<Figure['face']>, { x: number; y: number } | undefined]> = [...[...faces.values()].map((f) => [f, undefined] as [NonNullable<Figure['face']>, undefined]), ...all.map((w) => [w.fig.face!, origamiEyes(origamiParts(w.fig.parts))] as [NonNullable<Figure['face']>, { x: number; y: number }])];
+    for (const [f, eye] of runs)
+      for (const expr of EXPRS) {
+        for (const [x, y, what] of paintOrigami(f, expr, eye).all) {
+          pts++;
+          if (!insideOutline(x, y)) bad.add(`${expr} ${what} at (${x.toFixed(3)}, ${y.toFixed(3)})`);
+        }
+      }
+    expect([...bad]).toEqual([]);
+    expect(pts).toBeGreaterThan(10000);
+  });
+
+  it('the eyes, nose, mouth and cheeks are on facets the game camera sees, from straight ahead to 30 degrees up', () => {
+    const bad: string[] = [];
+    let n = 0;
+    for (const w of all.slice(0, 40)) {
+      const size = w.face.size;
+      for (const expr of ['neutral', 'happy'] as Expr[]) {
+        const pf = paintOrigami(w.fig.face!, expr, origamiEyes(origamiParts(w.fig.parts)));
+        const keys: Array<[string, [number, number]]> = [...pf.eyes.map((q) => ['eye', q] as [string, [number, number]]), ['nose', pf.nose], ...pf.smile.map((q) => ['mouth', q] as [string, [number, number]]), ...pf.cheeks.map((q) => ['cheek', q] as [string, [number, number]])];
+        for (const [what, [x, y]] of keys) {
+          n++;
+          const fc = facet(size, x, y);
+          if (!fc) {
+            bad.push(`${w.word} ${expr} ${what} off the head`);
+            continue;
+          }
+          for (const deg of [0, 30]) {
+            const a = (deg * Math.PI) / 180;
+            const facing = fc.n[1] * Math.sin(a) + fc.n[2] * Math.cos(a);
+            if (facing < 0.15) bad.push(`${w.word} ${expr} ${what} at (${x.toFixed(2)}, ${y.toFixed(2)}) on a facet turned away from ${deg} degrees up (${facing.toFixed(2)})`);
+          }
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(n).toBeGreaterThan(500);
+  });
+
+  it('the lenses sit on the painted eyes, from straight ahead and from the game camera above', () => {
+    const bad: string[] = [];
+    let n = 0;
+    for (const w of all) {
+      const [W, H, D] = w.face.size;
+      const c = (w.face.off ?? [0, 0, 0]) as Vec3;
+      const parts = origamiParts(w.fig.parts);
+      const pf = paintOrigami(w.fig.face!, 'neutral', origamiEyes(parts));
+      /** A painted point (fractions, y down) on the folded paper, in the head joint's frame. */
+      const onPaper = (x: number, y: number): Vec3 => [c[0] + x * W, c[1] - y * H, c[2] + facet(w.face.size, x, y)!.z * D];
+      for (const p of parts.filter((q) => q.onFace === 'lens' && q.parent === 'head')) {
+        n++;
+        const kind = kindOf(p);
+        const [ex, ey] = pf.eyes.reduce((a, b) => (Math.abs(c[0] + a[0] * W - p.at[0]) < Math.abs(c[0] + b[0] * W - p.at[0]) ? a : b));
+        const eye = onPaper(ex, ey);
+        const top = onPaper(ex, ey - pf.eyeHalf), bottom = onPaper(ex, ey + pf.eyeHalf);
+        if (Math.abs(eye[0] - p.at[0]) > W * 0.02) bad.push(`${w.word} ${p.name}: ${((p.at[0] - eye[0]) / W).toFixed(3)}W beside the painted eye`);
+        const R = euler(p.srot);
+        const open = (p.size[1] / 2) * (p.shape === 'torus' ? 1 - 2 * (p.tube ?? 0.25) : 1);
+        const up = apply(R, [0, open, 0]);
+        for (const deg of [0, 15, 30]) {
+          const y = (q: Vec3) => viewY(q, deg);
+          const off = y(p.at) - y(eye);
+          if (Math.abs(off) > W * 0.022) bad.push(`${w.word} ${p.name} from ${deg} degrees: lens ${(off / W).toFixed(3)}W off the painted eye`);
+          if (kind === 'goggles') continue;
+          const lt = y([p.at[0] + up[0], p.at[1] + up[1], p.at[2] + up[2]]), lb = y([p.at[0] - up[0], p.at[1] - up[1], p.at[2] - up[2]]);
+          if (y(top) > lt || y(bottom) < lb) bad.push(`${w.word} ${p.name} from ${deg} degrees: the painted eye pokes out of the frame`);
+        }
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(n).toBeGreaterThan(150);
+  });
+
+  it('a clown nose covers the painted nose; a moustache leaves the painted smile showing; nothing on the face is buried in the paper', () => {
+    const bad: string[] = [];
+    let noses = 0, tashes = 0;
+    for (const w of all) {
+      const [W, H, D] = w.face.size;
+      const c = (w.face.off ?? [0, 0, 0]) as Vec3;
+      const all = origamiParts(w.fig.parts);
+      const parts = all.filter((p) => p.onFace && p.parent === 'head');
+      const pf = paintOrigami(w.fig.face!, 'neutral', origamiEyes(all));
+      const onPaper = (x: number, y: number): Vec3 => [c[0] + x * W, c[1] - y * H, c[2] + facet(w.face.size, x, y)!.z * D];
+      for (const p of parts) {
+        const kind = kindOf(p);
+        if (kind === 'clownnose') {
+          noses++;
+          if (!rayHitsBall(p, onPaper(...pf.nose), [0, 0, 1])) bad.push(`${w.word}: the clown nose misses the painted nose`);
+        }
+        if (kind === 'mustache') {
+          tashes++;
+          for (const q of pf.smile)
+            for (const deg of [0, 30]) {
+              const a = (deg * Math.PI) / 180;
+              if (rayHitsBall(p, onPaper(...q), [0, Math.sin(a), Math.cos(a)], 1.05)) bad.push(`${w.word} ${p.name} hides the painted smile at (${q[0].toFixed(2)}, ${q[1].toFixed(2)}) from ${deg} degrees up`);
+            }
+        }
+        // lenses, bridges, moustaches, noses stand in front of the paper (arms and straps go round the head)
+        if (p.shape === 'capsule' && !/bridge/.test(p.name) && Math.abs(p.at[0] - c[0]) > W * 0.1) continue;
+        if (p.name.includes('_strap_') || kind === 'snorkel') continue;
+        const x = (p.at[0] - c[0]) / W, y = -(p.at[1] - c[1]) / H;
+        const fc = facet(w.face.size, x, y);
+        if (fc && p.at[2] - c[2] < fc.z * D) bad.push(`${w.word} ${p.name}: its middle is inside the folded head`);
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(noses).toBeGreaterThan(1);
+    expect(tashes).toBeGreaterThan(20);
+  });
+});
+
+describe('paper cuts the middle out of glasses frames only', () => {
+  it('lens rings seen face on are open; headbands, tiaras, trims and straps stay solid', () => {
+    let open = 0, solid = 0;
+    const bad: string[] = [];
+    for (const [word, en] of catalog()) {
+      const fig = en.f();
+      const V = viewMatrix(fig.view);
+      const rest = solve(fig);
+      for (const p of fig.parts) {
+        if (p.shape !== 'torus' || p.only === 'toon') continue;
+        const hole = paperRingHole(p, mul(V, rest.get(p.name)!.R));
+        const lens = /^face_(glasses|goggles|monocle)_lens_\d+$/.test(p.name);
+        if (hole !== undefined) open++;
+        else solid++;
+        if (hole !== undefined && !lens) bad.push(`${word} ${p.name} gets a hole`);
+        if (lens && fig.view === 'front' && hole === undefined) bad.push(`${word} ${p.name} stays a filled disc`);
+      }
+    }
+    expect(bad).toEqual([]);
+    expect(open).toBeGreaterThan(100);
+    expect(solid).toBeGreaterThan(100);
+  });
+
+  it("uses the ring's own axis: a lens ring turned edge on to the paper is not cut open", () => {
+    const ring = { name: 'face_glasses_lens_0', shape: 'torus', size: [0.1, 0.1, 0.01], at: [0, 0, 0], color: '#000', tube: 0.15, onFace: 'lens' } as FigPart;
+    const I = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+    expect(paperRingHole(ring, I)).toBeCloseTo(0.7);
+    expect(paperRingHole({ ...ring, srot: [90, 0, 0] }, I)).toBeUndefined();
+    expect(paperRingHole({ ...ring, srot: [0, 80, 0] }, I)).toBeUndefined();
+    // a joint that faces the paper does not open a ring that its shape turn lays flat (a headband)
+    expect(paperRingHole({ ...ring, name: 'hat_band_3', onFace: undefined }, I)).toBeUndefined();
+  });
+});
+
+/** Screen height of a point seen from `deg` degrees above straight ahead (a far camera: no perspective). */
+function viewY(q: Vec3, deg: number): number {
+  const a = (deg * Math.PI) / 180;
+  return q[1] * Math.cos(a) - q[2] * Math.sin(a);
+}
+
+/** Run the origami painter on a recording canvas: everything it draws as points (fractions of the head's outline
+ *  from its centre, y down), and its eyes, nose, smile and cheeks. */
+function paintOrigami(face: NonNullable<Figure['face']>, expr: Expr, eye?: { x: number; y: number }): { all: Array<[number, number, string]>; eyes: Array<[number, number]>; nose: [number, number]; smile: Array<[number, number]>; cheeks: Array<[number, number]>; eyeHalf: number } {
+  const W = 1000, H = 1000;
+  const fx = (px: number) => ((px - W / 2) / W) * ORIGAMI.cover, fy = (py: number) => ((py - H / 2) / H) * ORIGAMI.cover;
+  const all: Array<[number, number, string]> = [];
+  const eyes: Array<[number, number]> = [];
+  const cheeks: Array<[number, number]> = [];
+  const smile: Array<[number, number]> = [];
+  let nose: [number, number] = [NaN, NaN];
+  let eyeHalf = 0;
+  let last: [number, number] = [0, 0];
+  const put = (x: number, y: number, what: string) => all.push([fx(x), fy(y), what]);
+  const ctx = {
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 1,
+    globalAlpha: 1,
+    ellipse(x: number, y: number, rx: number, ry: number, _r: number, a0: number, a1: number) {
+      for (let i = 0; i <= 16; i++) {
+        const a = a0 + ((a1 - a0) * i) / 16;
+        put(x + Math.cos(a) * rx, y + Math.sin(a) * ry, 'ellipse');
+      }
+      if (this.fillStyle === '#2b2118' && eyes.length < 2 && ry > rx) {
+        eyes.push([fx(x), fy(y)]);
+        eyeHalf = (ry / H) * ORIGAMI.cover;
+      }
+      if (this.fillStyle.startsWith('rgba') && cheeks.length < 2 && Math.abs(fx(x)) > 0.15) cheeks.push([fx(x), fy(y)]);
+    },
+    arc(x: number, y: number, r: number, a0: number, a1: number) {
+      for (let i = 0; i <= 16; i++) {
+        const a = a0 + ((a1 - a0) * i) / 16;
+        put(x + Math.cos(a) * r, y + Math.sin(a) * r, 'arc');
+      }
+      if (Math.abs(fx(x)) < 1e-6) nose = [fx(x), fy(y)];
+    },
+    moveTo(x: number, y: number) {
+      last = [x, y];
+      put(x, y, 'line');
+    },
+    lineTo(x: number, y: number) {
+      last = [x, y];
+      put(x, y, 'line');
+    },
+    quadraticCurveTo(cx: number, cy: number, x: number, y: number) {
+      for (let i = 1; i <= 8; i++) {
+        const t = i / 8;
+        put((1 - t) ** 2 * last[0] + 2 * (1 - t) * t * cx + t * t * x, (1 - t) ** 2 * last[1] + 2 * (1 - t) * t * cy + t * t * y, 'curve');
+      }
+      if (!smile.length) smile.push([fx(last[0]), fy(last[1])], [fx((last[0] + 2 * cx + x) / 4), fy((last[1] + 2 * cy + y) / 4)], [fx(x), fy(y)]);
+      last = [x, y];
+    },
+    bezierCurveTo(c1x: number, c1y: number, c2x: number, c2y: number, x: number, y: number) {
+      put(c1x, c1y, 'curve'), put(c2x, c2y, 'curve'), put(x, y, 'curve');
+      last = [x, y];
+    },
+  };
+  const noop = () => {};
+  const rec = new Proxy(ctx as Record<string, unknown>, { get: (t, k) => (k in t ? t[k as string] : noop), set: (t, k, v) => ((t[k as string] = v), true) });
+  drawOrigamiFace(rec as unknown as CanvasRenderingContext2D, W, H, face, expr, eye);
+  return { all, eyes, nose, smile, cheeks, eyeHalf };
+}
 
 /** Whether a point is inside a part's ellipsoid (scaled by k). */
 function inBall(p: FigPart, q: Vec3, k = 1): boolean {

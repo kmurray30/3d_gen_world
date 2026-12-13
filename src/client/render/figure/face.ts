@@ -6,17 +6,25 @@
 import type { Expr } from '../../../shared/figure/anim';
 import type { FaceSpec } from '../../../shared/figure/types';
 import { hexNum } from '../../../shared/figure/colors';
-import { FACE, flatFaceBox } from '../../../shared/figure/face-layout';
+import { FACE, ORIGAMI, flatFaceBox, origamiFace } from '../../../shared/figure/face-layout';
 
 const INK = '#2b2118';
 
+/** Changes to the shared layout for one look: the eyes (and their brows) at `eyeX`, `eyeY` in the box (as FACE's),
+ *  their radius `eyeR` box widths (origami, whose face is painted a little behind its glasses). */
+export interface FaceTweak {
+  eyeX?: number;
+  eyeY?: number;
+  eyeR?: number;
+}
+
 /** Draw a face filling the box (x, y, w, h): the box is the head seen from the front. */
-export function drawFace(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, f: FaceSpec, expr: Expr): void {
+export function drawFace(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, f: FaceSpec, expr: Expr, tweak: FaceTweak = {}): void {
   const cx = x + w / 2;
   // the layout is shared with the accessories that sit on the features (glasses, a moustache, a clown nose)
-  const eyeY = y + h * FACE.eyeY;
-  const eyeDX = w * FACE.eyeX;
-  const er = w * FACE.eyeR;
+  const eyeY = y + h * (tweak.eyeY ?? FACE.eyeY);
+  const eyeDX = w * (tweak.eyeX ?? FACE.eyeX);
+  const er = w * (tweak.eyeR ?? FACE.eyeR);
   const lw = Math.max(1.5, w * 0.032);
   ctx.save();
   ctx.lineCap = 'round';
@@ -215,11 +223,20 @@ export function drawFace(ctx: CanvasRenderingContext2D, x: number, y: number, w:
 /**
  * Draw a face on a flat head seen from the front (the paper cutout, the origami sticker): the head's outline is w x h
  * centred on (cx, cy). The features go where the solid looks show them from the front (a little wider and lower than
- * filling the outline), so the glasses, moustache and clown nose that fit the solid looks fit here too.
+ * filling the outline), so the glasses, moustache and clown nose that fit the solid looks fit here too. `b` is the
+ * face box in fractions of the outline, `tweak` changes to the layout (origami passes its own, for its smaller
+ * folded head).
  */
-export function drawFlatFace(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number, f: FaceSpec, expr: Expr): void {
-  const b = flatFaceBox();
-  drawFace(ctx, cx + b.x * w, cy + b.y * h, b.w * w, b.h * h, f, expr);
+export function drawFlatFace(ctx: CanvasRenderingContext2D, cx: number, cy: number, w: number, h: number, f: FaceSpec, expr: Expr, b = flatFaceBox(), tweak: FaceTweak = {}): void {
+  drawFace(ctx, cx + b.x * w, cy + b.y * h, b.w * w, b.h * h, f, expr, tweak);
+}
+
+/** Draw the origami head's face on a W x H canvas that is ORIGAMI.cover of the head's outline seen from the front,
+ *  centred: smaller than the other looks' face, and higher, for the folded head (origamiFace), its eyes at `eye` in
+ *  the face box (origamiEyes: behind the figure's lenses). */
+export function drawOrigamiFace(ctx: CanvasRenderingContext2D, W: number, H: number, f: FaceSpec, expr: Expr, eye: { x: number; y: number } = { x: FACE.eyeX, y: FACE.eyeY }): void {
+  const o = origamiFace();
+  drawFlatFace(ctx, W / 2, H / 2, W / ORIGAMI.cover, H / ORIGAMI.cover, f, expr, o.box, { eyeX: eye.x, eyeY: eye.y, eyeR: o.eyeR });
 }
 
 function hexA(hex: string, a: number): string {
