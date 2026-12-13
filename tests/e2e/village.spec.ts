@@ -68,11 +68,21 @@ test('village preset: structures load, views cycle, walls fade, the player walks
       p.pos = [w[0], 0, w[2]];
       p.yaw = Math.atan2(-(wd[0] - w[0]), -(wd[2] - w[2]));
     });
+    // inside its four walls by half a metre, in the house's own frame (standing in the doorway is not inside: with
+    // quick frames the walk could stop on the threshold and the next step go along the front of the house)
     const isInside = () => {
       const g = (window as any).__game;
       const h = g.engine.world.get('house_1');
       const p = g.engine.world.player.pos;
-      return Math.hypot(p[0] - h.pos[0], p[2] - h.pos[2]) < Math.min(h.structure.bounds.w, h.structure.bounds.d) / 2 - 0.3;
+      const r = (h.yaw * Math.PI) / 180;
+      const dx = p[0] - h.pos[0];
+      const dz = p[2] - h.pos[2];
+      const lx = dx * Math.cos(r) - dz * Math.sin(r);
+      const lz = dx * Math.sin(r) + dz * Math.cos(r);
+      const walls = h.structure.parts.filter((q: any) => q.t === 'wall');
+      const xs = walls.filter((w: any) => Math.abs((w.rot ?? 0) % 180) === 90).map((w: any) => w.pos[0]);
+      const zs = walls.filter((w: any) => (w.rot ?? 0) % 180 === 0).map((w: any) => w.pos[2]);
+      return lx > Math.min(...xs) + 0.5 && lx < Math.max(...xs) - 0.5 && lz > Math.min(...zs) + 0.5 && lz < Math.max(...zs) - 0.5;
     };
     await page.keyboard.down('KeyW');
     await page.waitForFunction(isInside, null, { timeout: 10000 }).catch(() => undefined);
