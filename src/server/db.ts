@@ -12,6 +12,18 @@ export interface CommandLog {
   errors: string[];
 }
 
+/** A verdict on one click entry of a word's act, from the animation viewer. */
+export interface AnimRating {
+  word: string;
+  /** Which click entry, from 0. */
+  click: number;
+  /** -1 thumbs down, 0 neutral, 1 thumbs up; null when only a comment was left. */
+  score: number | null;
+  comment: string;
+  /** ms since the epoch. */
+  updated_at: number;
+}
+
 /** SQLite via node:sqlite (no native build step). One file, WAL mode, opened at startup. */
 export class Db {
   private readonly db: DatabaseSync;
@@ -39,6 +51,15 @@ export class Db {
         model TEXT NOT NULL,
         errors TEXT NOT NULL,
         created_at INTEGER NOT NULL
+      );
+      -- the animation viewer's verdicts: one per click entry of a word's act (score -1, 0, 1, or null for a comment alone)
+      CREATE TABLE IF NOT EXISTS anim_ratings (
+        word TEXT NOT NULL,
+        click INTEGER NOT NULL,
+        score INTEGER,
+        comment TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (word, click)
       );
     `);
   }
@@ -94,6 +115,25 @@ export class Db {
     this.db
       .prepare('INSERT INTO commands (slug, text, steps, ms, model, errors, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(c.slug, c.text, c.steps, c.ms, c.model, JSON.stringify(c.errors), Date.now());
+  }
+
+  /** Every animation rating, by word and click. */
+  animRatings(): AnimRating[] {
+    const rows = this.db.prepare('SELECT word, click, score, comment, updated_at FROM anim_ratings ORDER BY word, click').all() as unknown as AnimRating[];
+    return rows.map((r) => ({ word: r.word, click: r.click, score: r.score, comment: r.comment, updated_at: r.updated_at }));
+  }
+
+  /** Store a rating (latest wins); no score and no comment deletes it. Returns what is stored, or null. */
+  putAnimRating(r: { word: string; click: number; score: number | null; comment: string }): AnimRating | null {
+    if (r.score === null && !r.comment) {
+      this.db.prepare('DELETE FROM anim_ratings WHERE word = ? AND click = ?').run(r.word, r.click);
+      return null;
+    }
+    const now = Date.now();
+    this.db
+      .prepare('INSERT INTO anim_ratings (word, click, score, comment, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(word, click) DO UPDATE SET score = excluded.score, comment = excluded.comment, updated_at = excluded.updated_at')
+      .run(r.word, r.click, r.score, r.comment, now);
+    return { ...r, updated_at: now };
   }
 
   close(): void {

@@ -173,6 +173,31 @@ models cost nothing to make at runtime: they are built in the browser when they 
 web workers, nearest first, with a memory budget) and use whatever look is on. The Look setting draws any
 word that has an entry as paper, origami, 3D or cel in every world; words without one keep their sprite.
 
+## Animation viewer and ratings
+
+The start screen (or Worlds) has **Animations** (`/anim`): one model at a time on a small stage, framed to its
+size (drag to turn, wheel or pinch to zoom). Search any word with a figure, then flip through words (`←` `→`) and
+their click entries (`↑` `↓`; "Click 2 of 3"). A word opens with its setup run (bread in the toaster) and plays
+click 1; `Space` (or a click on the model) plays the current click again from a fresh model, `R` resets it
+without playing. A later click starts from what the earlier ones made (the second toaster click finds toast).
+Rate each click entry 👎 😐 👍 (`1` `2` `3`) and leave an optional comment (`C`, `Enter` saves, `Esc` leaves the
+box); the filter shows all, unrated, thumbs-down or commented words. `?w=toaster&c=2` links to one entry.
+
+Ratings live in SQLite, table `anim_ratings(word, click, score, comment, updated_at)` in the server's database
+(`DB_PATH`: `data/world.db` locally, `/data/world.db` on Railway), one row per word and click entry (`click`
+counts from 0; `score` is -1, 0, 1, or null for a comment alone). Read them through the API with the passcode
+cookie:
+
+```
+curl -s -c /tmp/pw.cookies -H 'content-type: application/json' -d '{"passcode":"<APP_PASSCODE>"}' https://<host>/api/auth
+curl -s -b /tmp/pw.cookies https://<host>/api/anim-ratings | jq '.ratings[] | select(.score == -1 or .comment != "")'
+```
+
+`GET /api/anim-ratings` returns `{ count, total_words, total_clicks, ratings: [{ word, click, score, comment,
+updated_at }] }` (sorted by word and click; `updated_at` in ms); `PUT /api/anim-ratings` takes `{ word, click,
+score, comment }` (a null score with an empty comment deletes the row). Locally without a passcode a plain
+`curl -s localhost:8787/api/anim-ratings` does, or `sqlite3 data/world.db 'SELECT * FROM anim_ratings'`.
+
 ## Run locally
 
 ```

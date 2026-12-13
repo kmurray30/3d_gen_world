@@ -13,7 +13,7 @@ const SHORT = 'public, max-age=60, must-revalidate';
  *  - /audio/manifest.json, /audio/<cue>/<n>.mp3        -> assets/audio (sounds and music; see words_and_images/audio)
  *  - everything else                                 -> dist/client (Vite output; hashed bundles are immutable and
  *    sent as the brotli/gzip copies the build writes next to them)
- *  - /w/<slug>                                       -> dist/client/index.html (SPA)
+ *  - /w/<slug>, /town, /anim                         -> dist/client/index.html (SPA)
  * Roots are relative to the process working directory (repo root locally, /app in the container).
  */
 export function mountStatic(app: Hono): void {
@@ -71,6 +71,8 @@ export function mountStatic(app: Hono): void {
   );
   app.get('/w/*', serveStatic({ path: './dist/client/index.html', precompressed: true }));
   app.get('/town', serveStatic({ path: './dist/client/index.html', precompressed: true }));
+  // the animation viewer
+  app.get('/anim', serveStatic({ path: './dist/client/index.html', precompressed: true }));
   // the Atlas grew into the Town
   app.get('/atlas', (c) => c.redirect('/town', 301));
 }

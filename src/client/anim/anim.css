@@ -1,0 +1,110 @@
+/* The animation viewer (/anim): the stage on the left (on top on a phone), the panel on the right (below). */
+/* (a canvas does not stretch between left and right like a div: it needs its size) */
+body.anim-view #scene { inset: 0 auto 0 0; width: calc(100% - 360px); height: 100%; cursor: grab; }
+body.anim-view #scene:active { cursor: grabbing; }
+
+.anim-panel {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 360px; overflow-y: auto; overscroll-behavior: contain;
+  padding: max(12px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+  background: var(--paper); border-left: 3px solid var(--ink);
+  display: flex; flex-direction: column; gap: 10px; font-size: 14px;
+}
+.anim-panel > * { flex-shrink: 0; }
+.anim-panel button { font: inherit; color: var(--ink); cursor: pointer; }
+.anim-top { display: flex; align-items: center; gap: 8px; }
+.anim-top h1 { margin: 0; font-size: 20px; flex: 1; }
+.anim-home { text-decoration: none; color: var(--ink); font-weight: 800; font-size: 20px; padding: 0 4px; }
+.anim-pos { font-size: 12px; color: #666; white-space: nowrap; }
+
+.anim-search { position: relative; }
+.anim-search input {
+  width: 100%; font: inherit; font-size: 16px; padding: 8px 10px; border: 3px solid var(--ink); border-radius: 10px; background: #fff;
+}
+.anim-suggest {
+  position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 5; margin: 0; padding: 4px; list-style: none;
+  background: #fff; border: 3px solid var(--ink); border-radius: 10px; box-shadow: 3px 4px 0 rgba(43,43,43,.25);
+  max-height: 50dvh; overflow-y: auto;
+}
+.anim-suggest li { display: flex; flex-direction: column; padding: 6px 8px; border-radius: 7px; cursor: pointer; }
+.anim-suggest li span { font-size: 12px; color: #666; }
+.anim-suggest li.on, .anim-suggest li:hover { background: #fff1d6; }
+.anim-suggest li.rated b::after { content: ' \2713'; color: #3a8f3a; }
+
+.anim-word { display: flex; align-items: center; gap: 8px; }
+.anim-title { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.anim-name { font-size: 22px; line-height: 1.15; overflow-wrap: anywhere; }
+.anim-where { font-size: 12px; color: #666; }
+.anim-panel .nav {
+  width: 44px; height: 44px; flex: none; border: 3px solid var(--ink); border-radius: 50%; background: #fff;
+  box-shadow: 2px 3px 0 rgba(43,43,43,.25); font-size: 16px; line-height: 1;
+}
+.anim-panel .nav.small { width: 36px; height: 36px; font-size: 13px; }
+.anim-panel .nav:active, .anim-panel .act:active, .anim-rate button:active { transform: translate(1px, 1px); box-shadow: none; }
+.anim-msg { min-height: 1.1em; margin-top: -6px; font-size: 13px; font-style: italic; text-align: center; color: #7a3b00; }
+
+.anim-clickrow { display: flex; align-items: center; gap: 6px; }
+.anim-clickinfo { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; }
+.anim-click { font-weight: 800; white-space: nowrap; }
+.anim-dots { display: flex; gap: 4px; }
+.anim-dots i { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--ink); background: #fff; }
+.anim-dots i.at { outline: 2px solid var(--accent); outline-offset: 1px; }
+.anim-dots i.up { background: #6cc46c; }
+.anim-dots i.mid { background: #f2d15c; }
+.anim-dots i.down { background: #ec6b6b; }
+.anim-actions { display: flex; gap: 8px; }
+.anim-panel .act {
+  flex: 1; border: 3px solid var(--ink); border-radius: 10px; background: #fff; padding: 7px 9px; font-weight: 800; white-space: nowrap;
+  box-shadow: 2px 3px 0 rgba(43,43,43,.25);
+}
+.anim-panel .act[data-act="play"] { background: var(--accent); flex: 1.4; }
+.anim-panel .act[data-act="play"].on { background: #ffd28f; }
+
+.anim-rate { display: flex; gap: 8px; }
+.anim-rate button {
+  flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 0; font-size: 26px; line-height: 1;
+  border: 3px solid var(--ink); border-radius: 12px; background: #fff; box-shadow: 2px 3px 0 rgba(43,43,43,.25);
+}
+.anim-rate small { font-size: 11px; color: #888; align-self: flex-end; }
+.anim-rate button.down[aria-pressed="true"] { background: #ffb3b3; }
+.anim-rate button.mid[aria-pressed="true"] { background: #ffe58a; }
+.anim-rate button.up[aria-pressed="true"] { background: #b5e8a5; }
+.anim-rate button[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--ink); }
+
+.anim-comment {
+  width: 100%; font: inherit; font-size: 15px; padding: 8px 10px; border: 3px solid var(--ink); border-radius: 10px; resize: vertical;
+  min-height: 58px; background: #fff;
+}
+.anim-save { min-height: 1em; margin-top: -6px; font-size: 12px; color: #3a8f3a; text-align: right; }
+.anim-save.saving { color: #888; }
+.anim-save.error { color: #b00020; }
+
+.anim-filter { display: flex; border: 3px solid var(--ink); border-radius: 10px; overflow: hidden; }
+.anim-filter button { flex: 1; border: 0; border-left: 2px solid var(--ink); background: #fff; padding: 7px 2px; font-weight: 700; font-size: 13px; }
+.anim-filter button:first-child { border-left: 0; }
+.anim-filter button[aria-pressed="true"] { background: var(--accent); }
+.anim-auto { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+
+.anim-progress { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #555; }
+.anim-progress .bar { height: 8px; border: 2px solid var(--ink); border-radius: 6px; overflow: hidden; background: #fff; }
+.anim-progress .bar i { display: block; height: 100%; width: 0; background: #6cc46c; }
+.anim-tally { letter-spacing: .3px; }
+
+.anim-steps { font-size: 12px; }
+.anim-steps summary { cursor: pointer; font-weight: 700; }
+.anim-steps ol { margin: 6px 0 0; padding-left: 20px; font-family: ui-monospace, Menlo, monospace; font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+.anim-steps .setup { margin-top: 6px; font-family: ui-monospace, Menlo, monospace; font-size: 11px; line-height: 1.35; color: #555; overflow-wrap: anywhere; }
+.anim-steps .setup:empty { display: none; }
+.anim-steps li.warn { color: #b00020; }
+.anim-keys { margin: 0; font-size: 11px; color: #777; line-height: 1.8; }
+.anim-keys kbd { display: inline-block; min-width: 18px; padding: 0 4px; border: 1.5px solid #999; border-radius: 4px; background: #fff; font: inherit; text-align: center; line-height: 1.4; }
+
+/* phones: the stage on top, the panel below it */
+@media (max-width: 760px) {
+  body.anim-view #scene { inset: 0 auto auto 0; width: 100%; height: 46dvh; }
+  .anim-panel { top: 46dvh; width: auto; left: 0; border-left: 0; border-top: 3px solid var(--ink); padding-top: 10px; gap: 8px; }
+  .anim-top h1 { font-size: 17px; }
+  .anim-name { font-size: 19px; }
+  .anim-keys { display: none; }
+  .anim-rate button { padding: 6px 0; }
+}
+@media (hover: none) { .anim-keys, .anim-rate small { display: none; } }

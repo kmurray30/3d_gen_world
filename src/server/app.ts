@@ -7,6 +7,7 @@ import type { LlmProvider } from './llm/provider';
 import { RateLimiter, clientIp } from './ratelimit';
 import { commandRoutes } from './routes/command';
 import { worldsRoutes } from './routes/worlds';
+import { animRatingsRoutes } from './routes/anim-ratings';
 import { townWorld } from '../shared/city/town';
 import { extraWords, type TownWord, type Tag } from '../shared/city/items';
 import TOWN_TAGS from '../shared/city/tags.json';
@@ -68,6 +69,9 @@ export function createApp(deps: AppDeps): Hono {
 
   app.use('/api/worlds/*', requireAuth(deps.auth));
   app.use('/api/worlds', requireAuth(deps.auth));
+  // the animation viewer's ratings (see README, "Animation viewer")
+  app.use('/api/anim-ratings', requireAuth(deps.auth));
+  app.route('/api/anim-ratings', animRatingsRoutes(deps.db));
   for (const path of ['/api/town', '/api/atlas']) {
     app.use(path, requireAuth(deps.auth));
     app.use(path, compress());

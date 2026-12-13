@@ -35,6 +35,8 @@ declare global {
 const VIEW_NAMES: Record<ViewMode, string> = { first: '1st person', third: '3rd person', free: 'free cam' };
 
 export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement): Promise<void> {
+  // the animation viewer: one model at a time, every act to play and rate (src/client/anim)
+  if (location.pathname === '/anim') return (await import('./anim/viewer')).startAnimViewer(canvas, hudRoot);
   const coarse = isTouchFirst();
   const hud = new Hud(hudRoot, {
     onCommand: (text) => void onCommand(text),
@@ -87,6 +89,9 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
         fresh = true;
       } else if (choice === 'town') {
         location.assign('/town');
+        return;
+      } else if (choice === 'anim') {
+        location.assign('/anim');
         return;
       }
     }

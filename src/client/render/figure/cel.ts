@@ -378,7 +378,9 @@ export class CelFigure {
     readonly coarse = false,
   ) {
     const H = fig.heightM;
-    const ink = Math.min(0.03, Math.max(0.004, H * 0.009));
+    // about 1% of its height, at least 4 mm on anything bigger than a hand (a thin line stays visible), never
+    // more than 4% of it (an ant would be an ink blob)
+    const ink = Math.min(0.03, Math.max(Math.min(0.004, H * 0.04), H * 0.009));
     // a bone per part, bound in the pose the model was sculpted in (arms out), then posed like the joints of
     // the other styles
     const bind = bindPose(fig);

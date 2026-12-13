@@ -13,7 +13,7 @@ export interface HudHandlers {
   onSound?: () => void;
 }
 
-export type StartChoice = 'village' | 'gallery' | 'town' | 'meadow' | 'continue';
+export type StartChoice = 'village' | 'gallery' | 'town' | 'anim' | 'meadow' | 'continue';
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -218,6 +218,7 @@ export class Hud {
         <button type="button" data-start="village" class="start-btn village"><b>Story village</b><span>Houses to walk into, villagers, a witch's hut and a lighthouse. Type what happens next.</span></button>
         <button type="button" data-start="gallery" class="start-btn gallery"><b>Visuals demo</b><span>Things drawn by code, each as its old sprite, a paper cutout and 3D. Click them to make them react.</span></button>
         <button type="button" data-start="town" class="start-btn atlas"><b>Everytown</b><span>Every thing there is, real size, where you'd find it: shops, houses, a zoo, an airport, a castle. Click anything to see what it does.</span></button>
+        <button type="button" data-start="anim" class="start-btn anim"><b>Animations</b><span>One thing at a time: search, flip through every act, and rate each one.</span></button>
         <button type="button" data-start="meadow" class="start-btn meadow"><b>Empty meadow</b><span>A fresh little meadow of your own.</span></button>
         ${lastName ? `<button type="button" data-start="continue" class="start-btn continue"><b>Continue</b><span>${escapeHtml(lastName)}</span></button>` : ''}
       </div>`;

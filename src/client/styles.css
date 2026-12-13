@@ -155,6 +155,7 @@ body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
 .new-row .new-village { background: #bfe3f7; }
 .new-row .new-gallery { background: #f7c9e0; }
 .new-row .open-atlas { background: #ffe3a8; }
+.new-row .open-anim { background: #d7ccf5; }
 .new-row { flex-wrap: wrap; }
 .card.start { max-width: 420px; width: 100%; display: flex; flex-direction: column; gap: 10px; padding: 18px; }
 .card.start h2 { margin: 0; }
@@ -166,6 +167,7 @@ body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
 .start-btn.gallery { background: #f7c9e0; }
 .start-btn.meadow { background: #d9f2c4; }
 .start-btn.atlas { background: #ffe3a8; }
+.start-btn.anim { background: #d7ccf5; }
 .start-btn.continue { background: var(--accent); }
 .start-btn:hover, .start-btn:focus-visible { transform: translateY(-1px); box-shadow: 0 3px 0 var(--ink); }
 .world-list { display: flex; flex-direction: column; gap: 6px; }
