@@ -13,8 +13,8 @@ const scope = self as unknown as { onmessage: ((ev: MessageEvent<{ fig: Figure; 
 
 const DB_PREFIX = 'pw-sculpt|';
 const STORE = 'models';
-/** Past this many models the store is emptied and filled again (a few hundred MB at most). */
-const MAX_MODELS = 2500;
+/** Past this many models the store is emptied and filled again (a hundred MB or so at most). */
+const MAX_MODELS = 1500;
 const persistent = !import.meta.env.DEV && typeof indexedDB !== 'undefined';
 let dbp: Promise<IDBDatabase | null> | null = null;
 

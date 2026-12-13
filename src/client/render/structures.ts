@@ -143,7 +143,14 @@ export class StructureView {
     private readonly assets: StructureAssets,
   ) {
     this.root.userData.entityId = id;
+    // a structure mostly stands still: its matrix (and its fixed pieces') is worked out when it moves, not each frame
+    this.root.matrixAutoUpdate = false;
   }
+
+  /** Where the root was last put (x, y, z, yaw, scale), to redo its matrix only when it moves. */
+  private placed = [NaN, NaN, NaN, NaN, NaN];
+  /** Rebuilt since it was last placed: new pieces need the crayon scale. */
+  private rebuilt = false;
 
   /** The meshes a raycaster can hit (for targeting). A wall faded out of the way (in third person, between the
    *  camera and the player) is not one: clicks go through it to what is inside. */
@@ -155,6 +162,7 @@ export class StructureView {
   private build(s: Structure): void {
     this.clear();
     this.built = s;
+    this.rebuilt = true;
     const data = buildStructureMesh(s);
     for (const j of s.joints ?? []) this.addJoint(j);
     const windowOf = new Map(windowParts(s).map((part, n) => [part, n]));
@@ -212,6 +220,7 @@ export class StructureView {
     const lines = new LineSegments2(geo, this.lineMat!);
     lines.renderOrder = 1;
     lines.frustumCulled = false;
+    lines.matrixAutoUpdate = false;
     parent.add(lines);
     return lines;
   }
@@ -289,6 +298,11 @@ export class StructureView {
       mesh.userData.piece = door.name;
       this.hingeDoor(piece, geo, door.key);
       delete piece.group;
+    }
+    if (!jv && !door) {
+      // fixed to the structure: placed once
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
     }
     this.pieces.push(piece);
     if (n !== undefined) {
@@ -425,11 +439,20 @@ export class StructureView {
         q.obj.rotation.set(q.spin.x * amt, q.spin.y * amt, q.spin.z * amt);
       }
     }
-    this.root.position.set(pos[0], pos[1], pos[2]);
-    this.root.rotation.set(0, (e.yaw ?? 0) * DEG, 0);
     const sc = Math.max(0.001, e.scale);
-    this.root.scale.set(sc, sc, sc);
-    for (const p of this.pieces) (p.mat.userData.crayonUpdate as (() => void) | undefined)?.();
+    const at = this.placed;
+    const yaw = e.yaw ?? 0;
+    if (at[0] !== pos[0] || at[1] !== pos[1] || at[2] !== pos[2] || at[3] !== yaw || at[4] !== sc || this.rebuilt) {
+      this.root.position.set(pos[0], pos[1], pos[2]);
+      this.root.rotation.set(0, yaw * DEG, 0);
+      this.root.scale.set(sc, sc, sc);
+      this.root.updateMatrix();
+      // the crayon grain keeps its size on a scaled thing
+      for (const p of this.pieces) (p.mat.userData.crayonUpdate as (() => void) | undefined)?.();
+      for (const m of this.merged?.mats ?? []) (m.userData.crayonUpdate as (() => void) | undefined)?.();
+      this.placed = [pos[0], pos[1], pos[2], yaw, sc];
+      this.rebuilt = false;
+    }
     this.root.visible = !e.hidden;
     const base = e.alpha ?? 1;
     let anyFaded = false;
@@ -547,7 +570,6 @@ export class StructureView {
           m.needsUpdate = true;
         }
         m.opacity = alpha;
-        (m.userData.crayonUpdate as (() => void) | undefined)?.();
       }
   }
 
@@ -613,12 +635,15 @@ export class StructureView {
       mesh.userData.entityId = this.id;
       mesh.visible = false;
       mesh.matrixAutoUpdate = false;
+      (mat.userData.crayonUpdate as (() => void) | undefined)?.();
       this.root.add(mesh);
       meshes.push(mesh);
       mats.push(mat);
     }
     this.merged = { meshes, mats, pieces };
     this.showingMerged = false;
+    // new children of a root whose matrix is only redone when it moves: have their world matrices worked out
+    this.root.updateMatrix();
   }
 
   private dropMerged(): void {
