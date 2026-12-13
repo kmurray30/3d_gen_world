@@ -537,7 +537,10 @@ export class AnimViewer {
     // search with suggestions
     const input = this.$('.anim-search input') as HTMLInputElement;
     const list = this.$('.anim-suggest') as HTMLUListElement;
-    input.placeholder = `Search ${this.words.size.toLocaleString('en')} words${matchMedia('(hover: hover)').matches ? ' (/)' : ''}`;
+    const keyboard = matchMedia('(hover: hover)').matches;
+    input.placeholder = `Search ${this.words.size.toLocaleString('en')} words${keyboard ? ' (/)' : ''}`;
+    // a comment box is one short line until it is typed in (on a phone a small box at the end of its vote's row)
+    for (const b of [box, lookBox]) b.placeholder = keyboard ? `💬 ${b.dataset.name} comment (${b.dataset.key}). Enter saves.` : '💬 Comment';
     const choose = (word: string | undefined) => {
       if (!word) return;
       input.value = '';
@@ -849,14 +852,17 @@ export function fmtStep(s: unknown): string {
 
 const FILTER_NAMES: Record<Filter, string> = { all: 'here', unrated: 'unrated', down: 'thumbs down', commented: 'commented' };
 
-/** One vote's row: its name, what it is about, the three buttons (keys `keys`) and its comment box (key `key`). */
-function voteHtml(kind: VoteKind, name: string, about: string, keys: [string, string, string], key: string): string {
+/**
+ * One vote's row: its name and what it is about, the three buttons (keys `keys`), and its comment box (key `key`),
+ * one line until you type in it.
+ */
+function voteHtml(kind: VoteKind, name: string, short: string, about: string, keys: [string, string, string], key: string): string {
   const btn = (score: number, cls: string, emoji: string, label: string, k: string) =>
     `<button type="button" data-score="${score}" class="${cls}" title="${name}: ${label.toLowerCase()} (${k})" aria-label="${name}: ${label}">${emoji}<small>${k}</small></button>`;
-  return `<section class="anim-vote" data-kind="${kind}" aria-label="${name} vote">
-    <div class="anim-vote-head"><b>${name}</b><span>${about}</span></div>
+  return `<section class="anim-vote" data-kind="${kind}" aria-label="${name} vote" title="${name}: ${about}">
+    <div class="anim-vote-head"><b>${name}</b><span>${short}</span></div>
     <div class="anim-rate">${btn(-1, 'down', '👎', 'Thumbs down', keys[0])}${btn(0, 'mid', '😐', 'Neutral', keys[1])}${btn(1, 'up', '👍', 'Thumbs up', keys[2])}</div>
-    <textarea class="anim-comment" name="anim-comment-${kind}" maxlength="1000" rows="2" placeholder="${name} comment (${key}). Enter saves, Esc leaves the box."></textarea>
+    <textarea class="anim-comment" name="anim-comment-${kind}" maxlength="1000" rows="1" data-name="${name}" data-key="${key}" aria-label="${name} comment" title="${name} comment (${key}). Enter saves, Esc leaves the box."></textarea>
   </section>`;
 }
 
@@ -912,18 +918,17 @@ const PANEL_HTML = `
   <div class="anim-top">
     <a class="anim-home" href="/" title="Back to the start">&larr;</a>
     <h1>Animations</h1>
+    <div class="anim-search">
+      <input type="search" name="anim-search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="Search words" />
+      <ul class="anim-suggest" role="listbox" hidden></ul>
+    </div>
     <span class="anim-pos"></span>
-  </div>
-  <div class="anim-search">
-    <input type="search" name="anim-search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="Search words" />
-    <ul class="anim-suggest" role="listbox" hidden></ul>
   </div>
   <div class="anim-word">
     <button type="button" class="nav" data-act="prev-word" title="Previous word (Left arrow)" aria-label="Previous word">&#9664;</button>
-    <div class="anim-title"><b class="anim-name"></b><span class="anim-where"></span></div>
+    <div class="anim-title"><b class="anim-name"></b><span class="anim-where"></span><span class="anim-msg" aria-live="polite"></span></div>
     <button type="button" class="nav" data-act="next-word" title="Next word (Right arrow)" aria-label="Next word">&#9654;</button>
   </div>
-  <div class="anim-msg" aria-live="polite"></div>
   <div class="anim-clickrow">
     <button type="button" class="nav small" data-act="prev-click" title="Previous click (Up arrow)" aria-label="Previous click">&#9650;</button>
     <div class="anim-clickinfo"><span class="anim-click"></span><span class="anim-dots"></span></div>
@@ -934,8 +939,8 @@ const PANEL_HTML = `
     <button type="button" class="act" data-act="reset" title="Fresh model, setup run again (R)">&#8634; Reset</button>
     <button type="button" class="act" data-act="next" title="Next animation (Space; Shift+Space goes back)">Next &#9197;</button>
   </div>
-  ${voteHtml('motion', 'Motion', 'this click&rsquo;s animation', ['1', '2', '3'], 'C')}
-  ${voteHtml('look', 'Look', 'how the model looks (one vote per word)', ['4', '5', '6'], 'L')}
+  ${voteHtml('motion', 'Motion', 'this click', 'this click&rsquo;s animation', ['1', '2', '3'], 'C')}
+  ${voteHtml('look', 'Look', 'the model', 'how the model looks (one vote per word)', ['4', '5', '6'], 'L')}
   <div class="anim-save" aria-live="polite"></div>
   <div class="anim-filter" role="group" aria-label="Which words">
     <button type="button" data-filter="all" title="Every word">All</button>
@@ -944,7 +949,7 @@ const PANEL_HTML = `
     <button type="button" data-filter="commented" title="Words with a comment, motion or look">Commented</button>
   </div>
   <label class="anim-auto"><input type="checkbox" /> Next animation after a motion vote</label>
+  <p class="anim-keys"><kbd>Space</kbd> next animation (<kbd>Shift</kbd>+<kbd>Space</kbd> back) <kbd>&larr;</kbd><kbd>&rarr;</kbd> word <kbd>&uarr;</kbd><kbd>&darr;</kbd> click <kbd>P</kbd> play again <kbd>R</kbd> reset <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> motion <kbd>4</kbd><kbd>5</kbd><kbd>6</kbd> look <kbd>C</kbd> motion comment <kbd>L</kbd> look comment <kbd>/</kbd> search. Drag to turn, wheel or pinch to zoom.</p>
   <div class="anim-progress"><div class="bar"><i></i></div><span></span><div class="anim-tally"></div></div>
   <details class="anim-steps"><summary>Steps</summary><div class="setup"></div><ol></ol></details>
-  <p class="anim-keys"><kbd>Space</kbd> next animation (<kbd>Shift</kbd>+<kbd>Space</kbd> back) <kbd>&larr;</kbd><kbd>&rarr;</kbd> word <kbd>&uarr;</kbd><kbd>&darr;</kbd> click <kbd>P</kbd> play again <kbd>R</kbd> reset <kbd>1</kbd><kbd>2</kbd><kbd>3</kbd> motion <kbd>4</kbd><kbd>5</kbd><kbd>6</kbd> look <kbd>C</kbd> motion comment <kbd>L</kbd> look comment <kbd>/</kbd> search. Drag to turn, wheel or pinch to zoom.</p>
 `;
