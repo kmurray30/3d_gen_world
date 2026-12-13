@@ -7,71 +7,50 @@
  * The cars stay round the player: one that falls far behind (well out of sight) is moved to a lane ahead of you,
  * also out of sight, so the streets near you are always busy. Headless (no DOM): tests step it directly.
  */
-import type { Engine } from "../shared/engine/index";
-import type { Entity, Kind, SpriteRef, Vec3 } from "../shared/types";
-import type { PathSpec } from "../shared/terrain/field";
-import type { FigPart, Figure } from "../shared/figure/types";
-import {
-  buildRoadGraph,
-  distToPolyline,
-  pathAt,
-  type Lane,
-  type P2,
-  type RoadGraph,
-  type RoadPath,
-  type Turn,
-} from "../shared/city/roads";
-import { figureFor } from "../shared/figure/items";
-import { restFacing } from "../shared/figure/pose";
-import { figureOfEntity } from "../shared/engine/transform";
-import { makeEntity } from "../shared/engine/make-entity";
-import { defaultSprite, renderHeight } from "../shared/engine/sizing";
-import { structureRadius } from "../shared/structure/collide";
-import { makeRng } from "../shared/engine/math";
+import type { Engine } from '../shared/engine/index';
+import type { Entity, Kind, SpriteRef, Vec3 } from '../shared/types';
+import type { PathSpec } from '../shared/terrain/field';
+import type { FigPart, Figure } from '../shared/figure/types';
+import { buildRoadGraph, distToPolyline, pathAt, type Lane, type P2, type RoadGraph, type RoadPath, type Turn } from '../shared/city/roads';
+import { figureFor } from '../shared/figure/items';
+import { restFacing } from '../shared/figure/pose';
+import { figureOfEntity } from '../shared/engine/transform';
+import { makeEntity } from '../shared/engine/make-entity';
+import { defaultSprite, renderHeight } from '../shared/engine/sizing';
+import { structureRadius } from '../shared/structure/collide';
+import { makeRng } from '../shared/engine/math';
 
 /** Vehicle words and how often each turns up. */
 export const TRAFFIC_WORDS: Array<[string, number]> = [
-  ["car", 6],
-  ["cab", 3],
-  ["suv", 3],
-  ["minivan", 2],
-  ["station wagon", 2],
-  ["sports car", 1.5],
-  ["police car", 1],
-  ["van", 2],
-  ["vintage car", 0.7],
-  ["limo", 0.6],
-  ["motorcycle", 1],
-  ["ambulance", 0.7],
-  ["ice cream truck", 0.6],
-  ["bus", 1],
-  ["school bus", 0.8],
-  ["truck", 1],
-  ["moving truck", 0.6],
-  ["tow truck", 0.6],
-  ["fire engine", 0.4],
+  ['car', 6],
+  ['cab', 3],
+  ['suv', 3],
+  ['minivan', 2],
+  ['station wagon', 2],
+  ['sports car', 1.5],
+  ['police car', 1],
+  ['van', 2],
+  ['vintage car', 0.7],
+  ['limo', 0.6],
+  ['motorcycle', 1],
+  ['ambulance', 0.7],
+  ['ice cream truck', 0.6],
+  ['bus', 1],
+  ['school bus', 0.8],
+  ['truck', 1],
+  ['moving truck', 0.6],
+  ['tow truck', 0.6],
+  ['fire engine', 0.4],
 ];
 /** People who ride: everyday folk, and the crew some vehicles come with. */
-export const RIDERS = [
-  "man",
-  "woman",
-  "boy",
-  "girl",
-  "teenager",
-  "tourist",
-  "businessman",
-  "student",
-  "grandmother",
-  "grandfather",
-  "mother",
-];
+export const RIDERS = ['man', 'woman', 'boy', 'girl', 'teenager', 'tourist', 'businessman', 'student', 'grandmother', 'grandfather', 'mother'];
 const CREW: Record<string, string> = {
-  "police car": "police officer",
-  ambulance: "paramedic",
-  "tow truck": "mechanic",
+  'police car': 'police officer',
+  ambulance: 'paramedic',
+  'tow truck': 'mechanic',
 };
 const PASSENGERS: Record<string, string[]> = {
-  "school bus": ["student", "boy", "girl"],
+  'school bus': ['student', 'boy', 'girl'],
 };
 
 /** Something cars keep clear of: centre, half width and half length, and the way it points (radians). */
@@ -112,6 +91,8 @@ export interface TrafficCar {
   heading: number;
   /** The junctions it is allowed through (or is in), and the turns it takes there. */
   holds: Hold[];
+  /** The turns it is waiting to take (cars that have waited longer go first). */
+  wants: { group: number; turns: Turn[] } | null;
   waited: number;
   stuck: number;
   ghost: number;
@@ -155,8 +136,8 @@ const SWEEP = 48;
 const ACCEL = 2.6;
 /** The car's body plus a little air, for driving round parked things. */
 const CLEAR = 1.25;
-const isTurn = (p: RoadPath): p is Turn => "node" in p;
-const isLane = (p: RoadPath): p is Lane => "turns" in p;
+const isTurn = (p: RoadPath): p is Turn => 'node' in p;
+const isLane = (p: RoadPath): p is Lane => 'turns' in p;
 
 export interface TrafficOptions {
   count?: number;
@@ -188,6 +169,7 @@ export class Traffic {
   }> = [];
   /** Cars holding each junction: junctions only a few metres apart (a staggered crossroads) count as one. */
   private readonly holds = new Map<number, Set<TrafficCar>>();
+  private readonly waiting = new Map<number, Set<TrafficCar>>();
   private readonly group: number[];
   /** Lanes inside a junction (between two of its nodes). */
   private readonly inside: boolean[];
@@ -220,16 +202,9 @@ export class Traffic {
     this.profiles = this.graph.lanes.map(() => undefined);
     const g = this.graph;
     const up = g.nodes.map((n) => n.id);
-    const find = (i: number): number =>
-      up[i] === i ? i : (up[i] = find(up[i]));
-    const widest = (n: number) =>
-      Math.max(0, ...g.nodes[n].edges.map((id) => g.edges[id].width));
-    const close = g.edges.map(
-      (e) =>
-        g.nodes[e.a].edges.length > 1 &&
-        g.nodes[e.b].edges.length > 1 &&
-        e.len < Math.max(widest(e.a), widest(e.b)) + 8,
-    );
+    const find = (i: number): number => (up[i] === i ? i : (up[i] = find(up[i])));
+    const widest = (n: number) => Math.max(0, ...g.nodes[n].edges.map((id) => g.edges[id].width));
+    const close = g.edges.map((e) => g.nodes[e.a].edges.length > 1 && g.nodes[e.b].edges.length > 1 && e.len < Math.max(widest(e.a), widest(e.b)) + 8);
     g.edges.forEach((e, i) => close[i] && (up[find(e.a)] = find(e.b)));
     this.group = g.nodes.map((n) => find(n.id));
     this.inside = g.lanes.map((l) => close[l.edge]);
@@ -257,12 +232,7 @@ export class Traffic {
       this.pedsAt = this.clock;
       this.peds = [];
       for (const e of this.engine.world.entities.values())
-        if (
-          e.state.wander === true &&
-          !e.parent &&
-          (e.kind === "human" || e.kind === "humanoid" || e.kind === "animal")
-        )
-          this.peds.push(e);
+        if (e.state.wander === true && !e.parent && (e.kind === 'human' || e.kind === 'humanoid' || e.kind === 'animal')) this.peds.push(e);
     }
     // cars that went away (removed by a command, a reset)
     for (let i = this.cars.length - 1; i >= 0; i--) {
@@ -273,9 +243,7 @@ export class Traffic {
       }
     }
     for (const c of this.cars) {
-      const far =
-        Math.hypot(c.x - focus[0], c.z - focus[2]) >
-        this.viewDistance(c.e) + 30;
+      const far = Math.hypot(c.x - focus[0], c.z - focus[2]) > this.viewDistance(c.e) + 30;
       let step = dt;
       if (far) {
         c.owed += dt;
@@ -299,7 +267,7 @@ export class Traffic {
     const c = this.cars[i];
     this.unhold(c);
     this.cars.splice(i, 1);
-    if (c.spinning) this.engine.operate(c.id, "wheels", "off");
+    if (c.spinning) this.engine.operate(c.id, 'wheels', 'off');
     return c;
   }
 
@@ -318,7 +286,7 @@ export class Traffic {
   private step(c: TrafficCar, dt: number): void {
     const eng = this.engine;
     // a command is moving it (make the car fly): leave it be
-    if (eng.scheduler.isClaimed(c.id, "xz")) return;
+    if (eng.scheduler.isClaimed(c.id, 'xz')) return;
     this.extend(c);
     const front = c.wb / 2 + c.hl;
     // the speed limit here and, braking in time, at every slower path ahead
@@ -334,13 +302,7 @@ export class Traffic {
     const sw = this.swingAhead(c);
     c.yielding = sw !== null && this.oncoming(c, sw);
     // (in a junction already, or past the line, it is too late to wait: the others wait for it instead)
-    if (
-      c.yielding &&
-      c.route
-        .slice(0, sw!.at + 1)
-        .some((p) => isTurn(p) && c.holds.some((h) => h.turns.includes(p)))
-    )
-      c.yielding = false;
+    if (c.yielding && c.route.slice(0, sw!.at + 1).some((p) => isTurn(p) && c.holds.some((h) => h.turns.includes(p)))) c.yielding = false;
     let wait = c.yielding;
     // the next junction: through it only when nothing crossing is in it (and, when the car would swing out just
     // past it, waiting at the line rather than in it)
@@ -371,16 +333,11 @@ export class Traffic {
       }
       d0 += p.len;
     }
-    if (wait)
-      vt = Math.min(vt, Math.sqrt(2 * BRAKE * Math.max(0, sw!.zone - 1)));
+    if (wait) vt = Math.min(vt, Math.sqrt(2 * BRAKE * Math.max(0, sw!.zone - 1)));
     // whatever is ahead
     const ob = this.ahead(c);
     c.blocker = ob.car ?? null;
-    if (ob.gap < Infinity)
-      vt = Math.min(
-        vt,
-        ob.gap < 1 ? 0 : Math.sqrt(2 * BRAKE * Math.max(0, ob.gap - 1)),
-      );
+    if (ob.gap < Infinity) vt = Math.min(vt, ob.gap < 1 ? 0 : Math.sqrt(2 * BRAKE * Math.max(0, ob.gap - 1)));
     if (c.v < vt) c.v = Math.min(vt, c.v + ACCEL * dt);
     else c.v = Math.max(vt, c.v - (vt < 0.5 && ob.gap < 2 ? 12 : 7) * dt);
     // stuck behind something: honk at people, and (rarely) squeeze past a jam
@@ -388,18 +345,14 @@ export class Traffic {
     else c.stuck = 0;
     c.honk -= dt;
     c.ghost = Math.max(0, c.ghost - dt);
-    if (ob.who === "player" && c.stuck > 2.5 && c.honk <= 0) {
+    if (ob.who === 'player' && c.stuck > 2.5 && c.honk <= 0) {
       c.honk = 5;
-      this.say(c, "Beep beep!");
-    } else if (ob.who === "ped" && ob.ped && c.stuck > 1.5 && c.honk <= 0) {
+      this.say(c, 'Beep beep!');
+    } else if (ob.who === 'ped' && ob.ped && c.stuck > 1.5 && c.honk <= 0) {
       c.honk = 4;
-      this.say(c, "Beep!");
+      this.say(c, 'Beep!');
       this.stepAside(c, ob.ped);
-    } else if (
-      ob.car &&
-      ((ob.car.blocker === c && c.uid < ob.car.uid && c.stuck > 6) ||
-        c.stuck > 30)
-    ) {
+    } else if (ob.car && ((ob.car.blocker === c && c.uid < ob.car.uid && c.stuck > 6) || c.stuck > 30)) {
       // jammed nose to nose (or for a long time): squeeze by that one
       c.ghost = 4;
       c.ghostOf = ob.car;
@@ -421,7 +374,7 @@ export class Traffic {
     this.place(c, dt);
     if (c.wheels && c.v > 0.3 !== c.spinning) {
       c.spinning = c.v > 0.3;
-      eng.operate(c.id, "wheels", c.spinning ? "on" : "off");
+      eng.operate(c.id, 'wheels', c.spinning ? 'on' : 'off');
     }
   }
 
@@ -448,17 +401,13 @@ export class Traffic {
     c.z = (rear.z + fr.z) / 2 + dx * c.offset;
     const e = c.e;
     e.pos = [c.x, this.engine.world.ground(c.x, c.z), c.z];
-    e.yaw = (c.heading * 180) / Math.PI + (c.fig.view === "side" ? 90 : 0);
+    e.yaw = (c.heading * 180) / Math.PI + (c.fig.view === 'side' ? 90 : 0);
     e.flip = false;
     placeRiders(this.engine, e, c.fig, c.riders);
   }
 
   /** The point at distance d along the car's route. */
-  private at(
-    c: TrafficCar,
-    d: number,
-    out?: { x: number; z: number; dx: number; dz: number },
-  ) {
+  private at(c: TrafficCar, d: number, out?: { x: number; z: number; dx: number; dz: number }) {
     let i = 0;
     while (i < c.route.length - 1 && d > c.route[i].len) {
       d -= c.route[i].len;
@@ -473,9 +422,7 @@ export class Traffic {
       if (m <= p.len) {
         if (!isLane(p)) return 0;
         const prof = this.profileOf(p);
-        return prof
-          ? prof[Math.max(0, Math.min(prof.length - 1, Math.round(m)))]
-          : 0;
+        return prof ? prof[Math.max(0, Math.min(prof.length - 1, Math.round(m)))] : 0;
       }
       m -= p.len;
     }
@@ -488,9 +435,7 @@ export class Traffic {
     for (const p of c.route) left += p.len;
     while (left < 90 && c.route.length < 10) {
       const last = c.route[c.route.length - 1];
-      const next = isLane(last)
-        ? this.pickTurn(c, last)
-        : this.graph.lanes[(last as Turn).to];
+      const next = isLane(last) ? this.pickTurn(c, last) : this.graph.lanes[(last as Turn).to];
       if (!next) break;
       c.route.push(next);
       left += next.len;
@@ -498,8 +443,8 @@ export class Traffic {
   }
 
   /** Whether a lane is wide enough for the car (buses keep to the avenues). */
-  private fits(c: TrafficCar, lane: Lane): boolean {
-    return 2 * c.hw <= lane.width / 2 + 0.3;
+  private fits(c: Pick<TrafficCar, 'hw'>, lane: Lane): boolean {
+    return 2 * c.hw <= lane.width / 2 + 0.1;
   }
 
   private pickTurn(c: TrafficCar, lane: Lane): Turn | null {
@@ -507,8 +452,7 @@ export class Traffic {
     if (!all.length) return null;
     let options = all.filter((t) => this.fits(c, this.graph.lanes[t.to]));
     if (!options.length) options = all;
-    const weight = (t: Turn) =>
-      Math.abs(t.angle) < 30 ? 2 : Math.abs(t.angle) > 150 ? 0.15 : 1;
+    const weight = (t: Turn) => (Math.abs(t.angle) < 30 ? 2 : Math.abs(t.angle) > 150 ? 0.15 : 1);
     let r = this.rng() * options.reduce((s, t) => s + weight(t), 0);
     for (const t of options) {
       r -= weight(t);
@@ -523,42 +467,37 @@ export class Traffic {
     const gid = this.group[turns[0].node];
     let set = this.holds.get(gid);
     if (!set) this.holds.set(gid, (set = new Set()));
-    // a long vehicle's corners sweep wide of its path as it turns (but two cars going opposite ways along the same
-    // streets keep to their own sides)
-    const lanes = this.graph.lanes;
-    const sweep = (car: TrafficCar, t: Turn) =>
-      Math.abs(t.angle) > 25 ? 0.15 * Math.max(0, car.hl - 2.5) : 0;
-    const room = (o: TrafficCar, t: Turn, ot: Turn) =>
-      c.hw +
-      o.hw +
-      0.3 +
-      (lanes[t.from].opposite === ot.to && lanes[ot.from].opposite === t.to
-        ? 0
-        : sweep(c, t) + sweep(o, ot));
-    const clash = (o: TrafficCar) =>
-      o.holds.some(
-        (h) =>
-          h.group === gid &&
-          h.turns.some((ot) =>
-            turns.some((t) => this.conflict(ot, t, room(o, t, ot))),
-          ),
-      );
+    // a long vehicle's corners sweep wide of its path as it turns
+    const sweep = (car: TrafficCar, t: Turn) => (Math.abs(t.angle) > 25 ? 0.15 * Math.max(0, car.hl - 2.5) : 0);
+    const room = (o: TrafficCar, t: Turn, ot: Turn) => c.hw + o.hw + 0.3 + sweep(c, t) + sweep(o, ot);
+    const clash = (o: TrafficCar) => o.holds.some((h) => h.group === gid && h.turns.some((ot) => turns.some((t) => this.conflict(ot, t, room(o, t, ot)))));
     if (!force && c.waited <= 30) {
-      if ([...set].some((o) => o !== c && clash(o))) return false;
-      // into the junction only when there is room on the far side of it
-      const out = turns[turns.length - 1].to;
-      if (
-        this.cars.some(
-          (o) =>
-            o !== c &&
-            isLane(o.route[0]) &&
-            o.route[0].id === out &&
-            o.v < 1 &&
-            o.s + o.wb / 2 - o.hl < 2 * c.hl + 1.5,
-        )
-      )
+      // whoever has waited longer for a turn that crosses this one goes first
+      const first = (o: TrafficCar) =>
+        o !== c && o.waited > c.waited + 0.5 && !!o.wants && o.wants.turns.some((ot) => turns.some((t) => this.conflict(ot, t, room(o, t, ot))));
+      if ([...set].some((o) => o !== c && clash(o)) || [...(this.waiting.get(gid) ?? [])].some(first)) {
+        if (c.wants?.group !== gid) {
+          this.unwant(c);
+          let q = this.waiting.get(gid);
+          if (!q) this.waiting.set(gid, (q = new Set()));
+          q.add(c);
+        }
+        c.wants = { group: gid, turns };
         return false;
+      }
+      const lanes = this.graph.lanes;
+      const out = turns[turns.length - 1].to;
+      const front = (o: TrafficCar) => o.s + o.wb / 2 + o.hl;
+      for (const o of this.cars) {
+        if (o === c || !isLane(o.route[0])) continue;
+        const l = o.route[0];
+        // into the junction only when there is room on the far side of it
+        if (l.id === out && o.v < 1 && front(o) - 2 * o.hl < 2 * c.hl + 1.5) return false;
+        // a long one turns wide: only when nobody waits at the line beside where it turns in
+        if (c.hl > 3 && turns.some((t) => Math.abs(t.angle) > 25 && lanes[t.to].opposite === l.id) && l.len - front(o) < c.hl - 1.5) return false;
+      }
     }
+    this.unwant(c);
     set.add(c);
     const have = c.holds.find((h) => h.group === gid);
     if (have) {
@@ -576,6 +515,12 @@ export class Traffic {
   private unhold(c: TrafficCar): void {
     for (const h of c.holds) this.holds.get(h.group)?.delete(c);
     c.holds = [];
+    this.unwant(c);
+  }
+
+  private unwant(c: TrafficCar): void {
+    if (c.wants) this.waiting.get(c.wants.group)?.delete(c);
+    c.wants = null;
   }
 
   /** Two turns through one junction cross, end in the same lane or pass closer than `room`: cars on them would meet. */
@@ -586,10 +531,8 @@ export class Traffic {
     let near = this.conflicts.get(key);
     if (near === undefined) {
       near = Infinity;
-      for (const p of a.pts)
-        near = Math.min(near, distToPolyline(p[0], p[1], b.pts));
-      for (const p of b.pts)
-        near = Math.min(near, distToPolyline(p[0], p[1], a.pts));
+      for (const p of a.pts) near = Math.min(near, distToPolyline(p[0], p[1], b.pts));
+      for (const p of b.pts) near = Math.min(near, distToPolyline(p[0], p[1], a.pts));
       this.conflicts.set(key, near);
     }
     return near < room;
@@ -604,7 +547,7 @@ export class Traffic {
    */
   private ahead(c: TrafficCar): {
     gap: number;
-    who: "car" | "player" | "ped" | "parked" | null;
+    who: 'car' | 'player' | 'ped' | 'parked' | null;
     ped?: Entity;
     car?: TrafficCar;
   } {
@@ -631,14 +574,7 @@ export class Traffic {
         dx = Math.sin(c.heading);
         dz = Math.cos(c.heading);
       }
-      const off =
-        k === 0
-          ? c.offset
-          : c.offset +
-            Math.max(
-              -0.35 * k,
-              Math.min(0.35 * k, this.wantAt(c, c.s + c.wb / 2 + k) - c.offset),
-            );
+      const off = k === 0 ? c.offset : c.offset + Math.max(-0.35 * k, Math.min(0.35 * k, this.wantAt(c, c.s + c.wb / 2 + k) - c.offset));
       const x = (r.x + f.x) / 2 - dz * off,
         z = (r.z + f.z) / 2 + dx * off;
       P[k * 4] = x;
@@ -654,18 +590,12 @@ export class Traffic {
       hl = c.hl + 0.3;
     const pad = hl + hw + 0.5;
     let gap = Infinity;
-    let who: "car" | "player" | "ped" | "parked" | null = null;
+    let who: 'car' | 'player' | 'ped' | 'parked' | null = null;
     let ped: Entity | undefined;
     let other: TrafficCar | undefined;
     const test = (b: Body): number => {
       const reach = pad + b.hl + b.hw;
-      if (
-        b.x < minX - reach ||
-        b.x > maxX + reach ||
-        b.z < minZ - reach ||
-        b.z > maxZ + reach
-      )
-        return Infinity;
+      if (b.x < minX - reach || b.x > maxX + reach || b.z < minZ - reach || b.z > maxZ + reach) return Infinity;
       const bfx = Math.sin(b.heading),
         bfz = Math.cos(b.heading);
       for (let k = 0; k < n && k < gap; k++) {
@@ -674,8 +604,7 @@ export class Traffic {
         if (Math.abs(b.x - x) > reach || Math.abs(b.z - z) > reach) continue;
         const fx = P[k * 4 + 2],
           fz = P[k * 4 + 3];
-        if (!boxesMeet(x, z, fx, fz, hw, hl, b.x, b.z, bfx, bfz, b.hw, b.hl))
-          continue;
+        if (!boxesMeet(x, z, fx, fz, hw, hl, b.x, b.z, bfx, bfz, b.hw, b.hl)) continue;
         // touching already: only what is in front counts (driving on gets away from the rest)
         if (k === 0 && (b.x - x) * fx + (b.z - z) * fz <= 0) return Infinity;
         return k;
@@ -684,10 +613,12 @@ export class Traffic {
     };
     for (const o of this.cars) {
       if (o === c || (c.ghost > 0 && o === c.ghostOf)) continue;
-      const g = test(o);
+      // one coming the other way while swinging out round something: keep clear of the whole stretch it swings over
+      const swing = Math.cos(o.heading - c.heading) < -0.5 && o.offset < -0.3 ? this.swingLeft(o) : 0;
+      const g = swing ? test({ x: o.x + Math.sin(o.heading) * swing * 0.5, z: o.z + Math.cos(o.heading) * swing * 0.5, hw: o.hw, hl: o.hl + swing * 0.5, heading: o.heading }) : test(o);
       if (g < gap) {
         gap = g;
-        who = "car";
+        who = 'car';
         other = o;
       }
     }
@@ -695,7 +626,7 @@ export class Traffic {
       const g = test(this.player);
       if (g < gap) {
         gap = g;
-        who = "player";
+        who = 'player';
         other = undefined;
       }
     }
@@ -710,7 +641,7 @@ export class Traffic {
       });
       if (g < gap) {
         gap = g;
-        who = "ped";
+        who = 'ped';
         ped = p;
         other = undefined;
       }
@@ -724,7 +655,7 @@ export class Traffic {
       const g = test(b);
       if (g < gap) {
         gap = g;
-        who = "parked";
+        who = 'parked';
         other = undefined;
       }
     }
@@ -738,10 +669,12 @@ export class Traffic {
    */
   private swingAhead(c: TrafficCar): Swing | null {
     const mid = c.s + c.wb / 2;
-    const look = Math.max(16, (c.v * c.v) / (2 * BRAKE) + 10);
+    // braking distance and a bit, and always past the next junction (it waits before that, not in it)
+    let look = Math.max(16, (c.v * c.v) / (2 * BRAKE) + 10);
     let base = 0;
     for (let i = 0; i < c.route.length && base - mid < look; i++) {
       const p = c.route[i];
+      if (isTurn(p) && !c.holds.some((h) => h.turns.includes(p))) look = Math.max(look, base + p.len - mid + 12);
       if (isLane(p)) {
         const prof = this.profileOf(p);
         if (prof) {
@@ -768,25 +701,23 @@ export class Traffic {
     return null;
   }
 
+  /** How much further a car that is swinging out keeps out of its lane (metres, up to 20). */
+  private swingLeft(c: TrafficCar): number {
+    const mid = c.s + c.wb / 2;
+    let k = 0;
+    while (k < 20 && this.wantAt(c, mid + k + 1) < -0.3) k++;
+    return k;
+  }
+
   /** A car coming the other way past where this one would swing out (one that is waiting too, and older, goes first). */
   private oncoming(c: TrafficCar, sw: Swing): boolean {
     for (const o of this.cars) {
-      if (
-        o === c ||
-        Math.sin(o.heading) * sw.dx + Math.cos(o.heading) * sw.dz > -0.5
-      )
-        continue;
+      if (o === c || Math.sin(o.heading) * sw.dx + Math.cos(o.heading) * sw.dz > -0.5) continue;
       const rx = o.x - sw.x,
         rz = o.z - sw.z;
       const f = rx * sw.dx + rz * sw.dz;
       const lat = -rx * sw.dz + rz * sw.dx;
-      if (
-        f < -(c.hl + o.hl + 4) ||
-        f > 25 + 2 * o.v + o.hl ||
-        lat > 0.5 ||
-        lat < -(sw.width / 2 + 2)
-      )
-        continue;
+      if (f < -(c.hl + o.hl + 4) || f > 25 + 2 * o.v + o.hl || lat > 0.5 || lat < -(sw.width / 2 + 2)) continue;
       if (o.yielding && c.uid < o.uid) continue;
       return true;
     }
@@ -794,15 +725,12 @@ export class Traffic {
   }
 
   private say(c: TrafficCar, text: string): void {
-    this.engine.run(
-      [{ op: "say", id: c.id, text, dur: 1.2 }],
-      `traffic_say_${this.engine.nextKey()}`,
-    );
+    this.engine.run([{ op: 'say', id: c.id, text, dur: 1.2 }], `traffic_say_${this.engine.nextKey()}`);
   }
 
   /** Someone standing in the road steps off it, to the kerb on the car's right. */
   private stepAside(c: TrafficCar, p: Entity): void {
-    if (this.engine.scheduler.isClaimed(p.id, "xz")) return;
+    if (this.engine.scheduler.isClaimed(p.id, 'xz')) return;
     const hx = Math.sin(c.heading),
       hz = Math.cos(c.heading);
     const lane = c.route.find(isLane);
@@ -815,11 +743,11 @@ export class Traffic {
     this.engine.run(
       [
         {
-          op: "move",
+          op: 'move',
           id: p.id,
-          to: { rel: "near", of: "player", height: "ground" },
-          speed: "run",
-          style: "walk",
+          to: { rel: 'near', of: 'player', height: 'ground' },
+          speed: 'run',
+          style: 'walk',
           dest: [x, this.engine.world.ground(x, z), z],
         },
       ],
@@ -843,29 +771,16 @@ export class Traffic {
   }
 
   /** A free spot on a lane the car fits, between r0 and r1 from the player. */
-  private findSpot(
-    c: Pick<TrafficCar, "hw" | "id">,
-    r0: number,
-    r1: number,
-  ): { lane: Lane; s: number } | null {
+  private findSpot(c: Pick<TrafficCar, 'hw' | 'id'>, r0: number, r1: number): { lane: Lane; s: number } | null {
     const f = this.focus;
     const ok = this.samples.filter((p) => {
       const d = Math.hypot(p.x - f[0], p.z - f[2]);
-      return d >= r0 && d <= r1 && 2 * c.hw <= p.lane.width / 2 + 0.3;
+      return d >= r0 && d <= r1 && this.fits(c, p.lane);
     });
     for (let tries = 0; tries < 40 && ok.length; tries++) {
       const p = ok[Math.floor(this.rng() * ok.length)];
-      if (
-        this.cars.some(
-          (o) => o.id !== c.id && Math.hypot(o.x - p.x, o.z - p.z) < 18,
-        )
-      )
-        continue;
-      if (
-        this.player &&
-        Math.hypot(this.player.x - p.x, this.player.z - p.z) < 12
-      )
-        continue;
+      if (this.cars.some((o) => o.id !== c.id && Math.hypot(o.x - p.x, o.z - p.z) < 18)) continue;
+      if (this.player && Math.hypot(this.player.x - p.x, this.player.z - p.z) < 12) continue;
       return { lane: p.lane, s: p.s };
     }
     return null;
@@ -884,15 +799,13 @@ export class Traffic {
   }
 
   private pickWord(): string {
-    const list = TRAFFIC_WORDS.filter(([w]) =>
-      figureFor(w)?.sockets?.some((s) => s.kind === "seat"),
-    );
+    const list = TRAFFIC_WORDS.filter(([w]) => figureFor(w)?.sockets?.some((s) => s.kind === 'seat'));
     let r = this.rng() * list.reduce((s, [, k]) => s + k, 0);
     for (const [w, k] of list) {
       r -= k;
       if (r <= 0) return w;
     }
-    return list[0]?.[0] ?? "car";
+    return list[0]?.[0] ?? 'car';
   }
 
   /** A new car with its riders, on a lane round the player: anywhere near at the start, out of sight later. */
@@ -902,11 +815,7 @@ export class Traffic {
     const fig = figureFor(word);
     if (!fig) return null;
     const id = eng.uniqueId(`traffic_${this.serial++}`);
-    const e = makeEntity(
-      { id, word, kind: "object", heightM: fig.heightM, pos: [0, 0, 0] },
-      (w, k) => this.sprite(w, k) ?? defaultSprite(k),
-      eng.time,
-    );
+    const e = makeEntity({ id, word, kind: 'object', heightM: fig.heightM, pos: [0, 0, 0] }, (w, k) => this.sprite(w, k) ?? defaultSprite(k), eng.time);
     e.state = { traffic: true, stay: true };
     const c: TrafficCar = {
       id,
@@ -925,6 +834,7 @@ export class Traffic {
       z: 0,
       heading: 0,
       holds: [],
+      wants: null,
       waited: 0,
       stuck: 0,
       ghost: 0,
@@ -933,16 +843,12 @@ export class Traffic {
       honk: 0,
       yielding: false,
       riders: [],
-      wheels: fig.parts.some(
-        (p) => p.mover?.kind === "spin" && /^wheel/i.test(p.name),
-      ),
+      wheels: fig.parts.some((p) => p.mover?.kind === 'spin' && /^wheel/i.test(p.name)),
       spinning: false,
       owed: 0,
     };
     const vd = this.viewDistance(e);
-    const spot = start
-      ? (this.findSpot(c, 8, vd + 100) ?? this.findSpot(c, 0, Infinity))
-      : this.findSpot(c, vd + 10, vd + 110);
+    const spot = start ? (this.findSpot(c, 8, vd + 100) ?? this.findSpot(c, 0, Infinity)) : this.findSpot(c, vd + 10, vd + 110);
     if (!spot || !eng.world.add(e)) return null;
     this.cars.push(c);
     this.putOn(c, spot.lane, spot.s);
@@ -957,25 +863,15 @@ export class Traffic {
     const seats = seatSpots(c.fig);
     if (!seats.length) return;
     const roll = this.rng();
-    const want = Math.min(
-      seats.length,
-      roll < 0.35 ? 1 : roll < 0.7 ? 2 : roll < 0.9 ? 3 : 4,
-    );
+    const want = Math.min(seats.length, roll < 0.35 ? 1 : roll < 0.7 ? 2 : roll < 0.9 ? 3 : 4);
     const crew = CREW[c.e.word];
     const pool = (PASSENGERS[c.e.word] ?? RIDERS).filter((w) => figureFor(w));
     for (let k = 0; k < want; k++) {
-      const word =
-        k === 0 && crew && figureFor(crew)
-          ? crew
-          : pool[Math.floor(this.rng() * pool.length)];
+      const word = k === 0 && crew && figureFor(crew) ? crew : pool[Math.floor(this.rng() * pool.length)];
       const f = word ? figureFor(word) : null;
       if (!f) continue;
       const rid = eng.uniqueId(`${c.id}_p${k}`);
-      const re = makeEntity(
-        { id: rid, word, kind: "human", heightM: f.heightM, pos: [0, 0, 0] },
-        (w, kd) => this.sprite(w, kd) ?? defaultSprite(kd),
-        eng.time,
-      );
+      const re = makeEntity({ id: rid, word, kind: 'human', heightM: f.heightM, pos: [0, 0, 0] }, (w, kd) => this.sprite(w, kd) ?? defaultSprite(kd), eng.time);
       re.state = { traffic: true, stay: true };
       if (!eng.world.add(re)) break;
       eng.world.attach(rid, c.id, `@${seats[k].socket}`);
@@ -995,23 +891,9 @@ export class Traffic {
   private indexThings(): void {
     this.things.clear();
     for (const e of this.engine.world.entities.values()) {
-      if (
-        e.parent ||
-        e.hidden ||
-        (e.state.traffic === true && e.state.parked !== true)
-      )
-        continue;
-      if (
-        e.kind === "human" ||
-        e.kind === "humanoid" ||
-        e.kind === "animal" ||
-        e.state.afloat
-      )
-        continue;
-      const k = cellKey(
-        Math.floor(e.pos[0] / CELL),
-        Math.floor(e.pos[2] / CELL),
-      );
+      if (e.parent || e.hidden || (e.state.traffic === true && e.state.parked !== true)) continue;
+      if (e.kind === 'human' || e.kind === 'humanoid' || e.kind === 'animal' || e.state.afloat) continue;
+      const k = cellKey(Math.floor(e.pos[0] / CELL), Math.floor(e.pos[2] / CELL));
       const list = this.things.get(k);
       if (list) list.push(e);
       else this.things.set(k, [e]);
@@ -1033,16 +915,8 @@ export class Traffic {
     for (let k = 0; k + 1 < lane.pts.length; k++) {
       const [ax, az] = lane.pts[k];
       const [bx, bz] = lane.pts[k + 1];
-      for (
-        let i = Math.floor((Math.min(ax, bx) - 10) / CELL);
-        i <= Math.floor((Math.max(ax, bx) + 10) / CELL);
-        i++
-      )
-        for (
-          let j = Math.floor((Math.min(az, bz) - 10) / CELL);
-          j <= Math.floor((Math.max(az, bz) + 10) / CELL);
-          j++
-        )
+      for (let i = Math.floor((Math.min(ax, bx) - 10) / CELL); i <= Math.floor((Math.max(ax, bx) + 10) / CELL); i++)
+        for (let j = Math.floor((Math.min(az, bz) - 10) / CELL); j <= Math.floor((Math.max(az, bz) + 10) / CELL); j++)
           for (const e of this.things.get(cellKey(i, j)) ?? []) {
             if (seen.has(e)) continue;
             seen.add(e);
@@ -1083,10 +957,7 @@ export class Traffic {
               [x1, z1],
               [x0, z1],
             ]) {
-              corners.push([
-                e.pos[0] + lx * Math.cos(a) + lz * Math.sin(a),
-                e.pos[2] - lx * Math.sin(a) + lz * Math.cos(a),
-              ]);
+              corners.push([e.pos[0] + lx * Math.cos(a) + lz * Math.sin(a), e.pos[2] - lx * Math.sin(a) + lz * Math.cos(a)]);
               r = Math.max(r, Math.hypot(lx, lz));
             }
             obstacles.push({ corners, x: e.pos[0], z: e.pos[2], r });
@@ -1100,9 +971,7 @@ export class Traffic {
   /** Things moved (a car parked, or taken away): lanes near (x, z) (all, without a point) look again. */
   refreshProfiles(x?: number, z?: number, r = 0): void {
     this.indexThings();
-    for (const l of this.graph.lanes)
-      if (x === undefined || distToPolyline(x, z!, l.pts) <= r + l.width)
-        this.profiles[l.id] = undefined;
+    for (const l of this.graph.lanes) if (x === undefined || distToPolyline(x, z!, l.pts) <= r + l.width) this.profiles[l.id] = undefined;
   }
 }
 
@@ -1169,13 +1038,9 @@ function lowBox(fig: Figure): [number, number, number, number] | null {
   const below = 1.6;
   for (const p of fig.parts) {
     const j = joint(p);
-    const turned = [...(p.rot ?? []), ...(p.srot ?? [])].some(
-      (v) => Math.abs(v) > 1,
-    );
+    const turned = [...(p.rot ?? []), ...(p.srot ?? [])].some((v) => Math.abs(v) > 1);
     const big = Math.max(...p.size) / 2;
-    const [hx, hy, hz] = turned
-      ? [big, big, big]
-      : [p.size[0] / 2, p.size[1] / 2, p.size[2] / 2];
+    const [hx, hy, hz] = turned ? [big, big, big] : [p.size[0] / 2, p.size[1] / 2, p.size[2] / 2];
     const cx = j[0] + (p.off?.[0] ?? 0),
       cy = j[1] + (p.off?.[1] ?? 0),
       cz = j[2] + (p.off?.[2] ?? 0);
@@ -1208,13 +1073,7 @@ function laneProfile(lane: Lane, obstacles: Obstacle[]): Float32Array | null {
   const maxRight = 0.5;
   const P = { x: 0, z: 0, dx: 0, dz: 1 };
   for (const o of obstacles) {
-    if (
-      o.x + o.r < minX - CLEAR - 1 ||
-      o.x - o.r > maxX + CLEAR + 1 ||
-      o.z + o.r < minZ - CLEAR - 1 ||
-      o.z - o.r > maxZ + CLEAR + 1
-    )
-      continue;
+    if (o.x + o.r < minX - CLEAR - 1 || o.x - o.r > maxX + CLEAR + 1 || o.z + o.r < minZ - CLEAR - 1 || o.z - o.r > maxZ + CLEAR + 1) continue;
     if (distToPolyline(o.x, o.z, lane.pts) > o.r + CLEAR + 0.5) continue;
     // the metres of lane beside it
     let best = 0,
@@ -1228,11 +1087,7 @@ function laneProfile(lane: Lane, obstacles: Obstacle[]): Float32Array | null {
       }
     }
     const span = Math.ceil(o.r + 3.5);
-    for (
-      let i = Math.max(0, best - span);
-      i <= Math.min(n - 1, best + span);
-      i++
-    ) {
+    for (let i = Math.max(0, best - span); i <= Math.min(n - 1, best + span); i++) {
       pathAt(lane, i, P);
       const rx = -P.dz,
         rz = P.dx;
@@ -1251,10 +1106,7 @@ function laneProfile(lane: Lane, obstacles: Obstacle[]): Float32Array | null {
       // the car's body here is about 5 m long
       if (amax < -2.5 || amin > 2.5 || bmax < -CLEAR || bmin > CLEAR) continue;
       // mostly on the right (the kerb side): swing left; else right
-      const want =
-        bmin + bmax > 0
-          ? Math.max(-maxLeft, bmin - CLEAR)
-          : Math.min(maxRight, bmax + CLEAR);
+      const want = bmin + bmax > 0 ? Math.max(-maxLeft, bmin - CLEAR) : Math.min(maxRight, bmax + CLEAR);
       need ??= new Float32Array(n);
       if (Math.abs(want) > Math.abs(need[i])) need[i] = want;
     }
@@ -1264,33 +1116,25 @@ function laneProfile(lane: Lane, obstacles: Obstacle[]): Float32Array | null {
   const out = new Float32Array(n);
   for (const sign of [1, -1]) {
     const f = new Float32Array(n);
-    for (let i = 0; i < n; i++)
-      f[i] = Math.max(0, sign * need[i], i ? f[i - 1] - 0.3 : 0);
+    for (let i = 0; i < n; i++) f[i] = Math.max(0, sign * need[i], i ? f[i - 1] - 0.3 : 0);
     for (let i = n - 2; i >= 0; i--) f[i] = Math.max(f[i], f[i + 1] - 0.3);
-    for (let i = 0; i < n; i++)
-      if (f[i] > Math.abs(out[i])) out[i] = sign * f[i];
+    for (let i = 0; i < n; i++) if (f[i] > Math.abs(out[i])) out[i] = sign * f[i];
   }
   return out;
 }
 
 /** Where people sit in a vehicle: its seat sockets (driver first), then made-up seats beside and behind them. */
 export function seatSpots(fig: Figure): Array<{ socket: string; delta: Vec3 }> {
-  const real = (fig.sockets ?? []).filter((s) => s.kind === "seat");
+  const real = (fig.sockets ?? []).filter((s) => s.kind === 'seat');
   if (!real.length) return [];
-  real.sort(
-    (a, b) => (b.name === "driver" ? 1 : 0) - (a.name === "driver" ? 1 : 0),
-  );
-  const out: Array<{ socket: string; delta: Vec3; at: Vec3 }> = real.map(
-    (s) => ({ socket: s.name, delta: [0, 0, 0] as Vec3, at: s.at }),
-  );
+  real.sort((a, b) => (b.name === 'driver' ? 1 : 0) - (a.name === 'driver' ? 1 : 0));
+  const out: Array<{ socket: string; delta: Vec3; at: Vec3 }> = real.map((s) => ({ socket: s.name, delta: [0, 0, 0] as Vec3, at: s.at }));
   const base = real.find((s) => !s.part);
   if (base) {
-    const taken = (p: Vec3) =>
-      out.some((o) => Math.hypot(o.at[0] - p[0], o.at[2] - p[2]) < 0.5);
+    const taken = (p: Vec3) => out.some((o) => Math.hypot(o.at[0] - p[0], o.at[2] - p[2]) < 0.5);
     const add = (p: Vec3) => {
       if (out.length >= 4 || taken(p)) return;
-      if (Math.abs(p[0]) > fig.halfW - 0.25 || Math.abs(p[2]) > fig.halfD - 0.5)
-        return;
+      if (Math.abs(p[0]) > fig.halfW - 0.25 || Math.abs(p[2]) > fig.halfD - 0.5) return;
       out.push({
         socket: base.name,
         delta: [p[0] - base.at[0], p[1] - base.at[1], p[2] - base.at[2]],
@@ -1303,11 +1147,7 @@ export function seatSpots(fig: Figure): Array<{ socket: string; delta: Vec3 }> {
     if (fig.halfD > 4.5) {
       // a bus: rows down its length
       const sx = Math.max(Math.abs(x), 0.5);
-      for (
-        let zz = z - 1.4;
-        zz > -fig.halfD + 1.2 && out.length < 4;
-        zz -= 1.4
-      ) {
+      for (let zz = z - 1.4; zz > -fig.halfD + 1.2 && out.length < 4; zz -= 1.4) {
         add([sx, y, zz]);
         add([-sx, y, zz]);
       }
@@ -1324,12 +1164,7 @@ export function seatSpots(fig: Figure): Array<{ socket: string; delta: Vec3 }> {
  * Riders in made-up seats (the back row) turn with their vehicle: their offset from the real seat is turned the way
  * it faces. In the sprites look a seat is not drawn (they would stand on the roof), so they hide.
  */
-export function placeRiders(
-  engine: Engine,
-  e: Entity,
-  fig: Figure,
-  riders: Rider[],
-): void {
+export function placeRiders(engine: Engine, e: Entity, fig: Figure, riders: Rider[]): void {
   const drawn = figureOfEntity(e) !== null;
   const a = (restFacing(e, fig) * Math.PI) / 180;
   const k = e.scale;
@@ -1338,11 +1173,7 @@ export function placeRiders(
     if (!re || re.parent !== e.id) continue;
     re.hidden = !drawn;
     if (r.delta[0] || r.delta[1] || r.delta[2])
-      re.pos = [
-        (r.delta[0] * Math.cos(a) + r.delta[2] * Math.sin(a)) * k,
-        r.delta[1] * k,
-        (-r.delta[0] * Math.sin(a) + r.delta[2] * Math.cos(a)) * k,
-      ];
+      re.pos = [(r.delta[0] * Math.cos(a) + r.delta[2] * Math.sin(a)) * k, r.delta[1] * k, (-r.delta[0] * Math.sin(a) + r.delta[2] * Math.cos(a)) * k];
   }
 }
 
