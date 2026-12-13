@@ -214,7 +214,8 @@ export class TerrainView {
               float dd = dot(ab, ab);
               if (dd > 1e-5) {
                 float t = clamp(dot(c - ca, ab) / dd, 0.0, 1.0);
-                float w = clamp(px * 0.8, 0.03, 0.5);
+                // about a screen pixel of blend (by t's own slope), never more than the texel-based width
+                float w = clamp(min(fwidth(t) * 0.75, px * 0.8), 0.002, 0.5);
                 tc.rgb = mix(mix(ca, cb, smoothstep(0.5 - w, 0.5 + w, t)), tc.rgb, smoothstep(0.55, 1.0, px));
               }
             }
@@ -366,7 +367,13 @@ export class TerrainView {
         ctx.fillRect(-w / 2 - 0.3 * m, -d / 2 - 0.3 * m, w + 0.6 * m, d + 0.6 * m);
       }
       ctx.fillStyle = sf.color;
-      ctx.fillRect(-w / 2, -d / 2, w, d);
+      if (cel && !sf.marks && !sf.edge) {
+        // cel: plain lawns and yards (crisp now, not blurred into the grass) get rounded corners, so they read as
+        // gardens rather than hard-cornered wedges
+        ctx.beginPath();
+        ctx.roundRect(-w / 2, -d / 2, w, d, Math.min(2.5 * m, w / 2, d / 2));
+        ctx.fill();
+      } else ctx.fillRect(-w / 2, -d / 2, w, d);
       ctx.strokeStyle = 'rgba(255,255,255,0.85)';
       ctx.lineWidth = Math.max(1, 0.14 * m);
       if (sf.marks === 'bays') {
