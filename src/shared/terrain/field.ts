@@ -25,6 +25,8 @@ export interface RoadSpec {
   /** Centre line with its height at each point: [x, z, h]. */
   pts: Array<[number, number, number]>;
   width: number;
+  /** Shapes the ground only: a town street paints its own asphalt over it, so no dirt track is drawn. */
+  bare?: boolean;
 }
 
 export interface RiverSpec {
@@ -60,6 +62,8 @@ export interface TerrainSpec {
   /** Height of the ring of hills beyond the walkable area. */
   rim: number;
   rimFrom: number;
+  /** Rolling hills die away south of `z - width`, gone by `z` (a town running down to its sea front). */
+  hillFade?: { z: number; width: number };
   pads: PadSpec[];
   roads: RoadSpec[];
   rivers: RiverSpec[];
@@ -141,12 +145,13 @@ export function waterCeiling(spec: TerrainSpec, x: number, z: number): number {
 }
 
 /** The hills alone: noise plus the rim. Used by the generator before any pad or road exists. */
-export function hillHeight(spec: Pick<TerrainSpec, 'seed' | 'hillAmp' | 'hillScale' | 'rim' | 'rimFrom' | 'size'>, x: number, z: number): number {
+export function hillHeight(spec: Pick<TerrainSpec, 'seed' | 'hillAmp' | 'hillScale' | 'rim' | 'rimFrom' | 'size' | 'hillFade'>, x: number, z: number): number {
   const r = Math.hypot(x, z);
   // beyond the rim everything settles to one plateau height so a far plane can carry it to the horizon
   const settle = smoothstep(spec.size - 22, spec.size - 8, r);
-  const n = fbm(x / spec.hillScale, z / spec.hillScale, spec.seed, 4);
-  let h = spec.hillAmp * Math.max(0, 0.5 + 0.75 * n) * (1 - settle);
+  const fade = spec.hillFade ? 1 - smoothstep(spec.hillFade.z - spec.hillFade.width, spec.hillFade.z, z) : 1;
+  const n = spec.hillAmp > 0 ? fbm(x / spec.hillScale, z / spec.hillScale, spec.seed, 4) : 0;
+  let h = spec.hillAmp * Math.max(0, 0.5 + 0.75 * n) * (1 - settle) * fade;
   if (r > spec.rimFrom) {
     const k = smoothstep(spec.rimFrom, spec.rimFrom + 30, r);
     const lumps = 0.65 + 0.35 * fbm(x / 14, z / 14, spec.seed + 77, 3);
@@ -155,10 +160,60 @@ export function hillHeight(spec: Pick<TerrainSpec, 'seed' | 'hillAmp' | 'hillSca
   return h;
 }
 
+/**
+ * Which roads and pads can touch each 32 m cell, so a town with hundreds of lots and street segments samples its
+ * ground quickly. Built once per spec (and again if its pads or roads change).
+ */
+const CELL = 32;
+interface SpecIndex {
+  roads: number;
+  pads: number;
+  cells: Map<number, { roads: number[]; pads: number[] }>;
+}
+const indexes = new WeakMap<TerrainSpec, SpecIndex>();
+const cellKey = (i: number, j: number) => (i + 4096) * 8192 + (j + 4096);
+function indexFor(spec: TerrainSpec): SpecIndex | null {
+  if (spec.roads.length + spec.pads.length < 24) return null;
+  const have = indexes.get(spec);
+  if (have && have.roads === spec.roads.length && have.pads === spec.pads.length) return have;
+  const cells = new Map<number, { roads: number[]; pads: number[] }>();
+  const mark = (x0: number, z0: number, x1: number, z1: number, add: (c: { roads: number[]; pads: number[] }) => void) => {
+    for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++)
+      for (let j = Math.floor(z0 / CELL); j <= Math.floor(z1 / CELL); j++) {
+        const k = cellKey(i, j);
+        let c = cells.get(k);
+        if (!c) cells.set(k, (c = { roads: [], pads: [] }));
+        add(c);
+      }
+  };
+  spec.roads.forEach((road, ri) => {
+    const m = road.width / 2 + ROAD_SHOULDER;
+    for (let s = 0; s + 1 < road.pts.length; s++) {
+      const [ax, az] = road.pts[s];
+      const [bx, bz] = road.pts[s + 1];
+      mark(Math.min(ax, bx) - m, Math.min(az, bz) - m, Math.max(ax, bx) + m, Math.max(az, bz) + m, (c) => {
+        if (c.roads[c.roads.length - 1] !== ri) c.roads.push(ri);
+      });
+    }
+  });
+  spec.pads.forEach((p, pi) => {
+    const m = (p.r !== undefined ? p.r : Math.hypot(p.hw ?? 1, p.hd ?? 1)) + p.blend;
+    mark(p.x - m, p.z - m, p.x + m, p.z + m, (c) => c.pads.push(pi));
+  });
+  const idx = { roads: spec.roads.length, pads: spec.pads.length, cells };
+  indexes.set(spec, idx);
+  return idx;
+}
+const NONE = { roads: [] as number[], pads: [] as number[] };
+
 /** Hills, then roads and pads flattening them (pads win), then water carving. Analytic; the field samples it once per vertex. */
 export function rawHeight(spec: TerrainSpec, x: number, z: number): number {
   let h = hillHeight(spec, x, z);
-  for (const road of spec.roads) {
+  const idx = indexFor(spec);
+  const cell = idx ? (idx.cells.get(cellKey(Math.floor(x / CELL), Math.floor(z / CELL))) ?? NONE) : null;
+  const nRoads = cell ? cell.roads.length : spec.roads.length;
+  for (let q = 0; q < nRoads; q++) {
+    const road = spec.roads[cell ? cell.roads[q] : q];
     const hw = road.width / 2;
     const near = polylineDist(x, z, road.pts);
     if (near.d >= hw + ROAD_SHOULDER) continue;
@@ -172,7 +227,9 @@ export function rawHeight(spec: TerrainSpec, x: number, z: number): number {
   let wMax = 0;
   let wSum = 0;
   let hSum = 0;
-  for (const p of spec.pads) {
+  const nPads = cell ? cell.pads.length : spec.pads.length;
+  for (let q = 0; q < nPads; q++) {
+    const p = spec.pads[cell ? cell.pads[q] : q];
     const dx = x - p.x;
     const dz = z - p.z;
     let out: number;

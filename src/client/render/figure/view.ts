@@ -22,6 +22,11 @@ const DEG = Math.PI / 180;
 const SHADOW = new THREE.CircleGeometry(0.5, 28).rotateX(-Math.PI / 2);
 const UP = new THREE.Vector3(0, 1, 0);
 
+/** Beyond this distance a cel model shows its coarse version: 34 m for a person-sized thing, further for big ones. */
+export function coarseFrom(heightM: number): number {
+  return Math.max(34, 16 * heightM);
+}
+
 export class FigureView {
   readonly root = new THREE.Group();
   /** Paper: yaw + lean; 3D: facing. */
@@ -77,6 +82,9 @@ export class FigureView {
     readonly fig: Figure,
     readonly style: FigureStyle,
     shadowTex: THREE.Texture,
+    /** Where it first appears from the camera, and its drawn scale: a far one starts with its coarse model. */
+    distance = 0,
+    scale = 1,
   ) {
     this.animator = new Animator(fig);
     if (style === 'paper') {
@@ -88,8 +96,14 @@ export class FigureView {
         this.inner.add(this.paper2.group);
       }
     } else {
-      const s = style === 'cel' ? sculptFor(fig.key) : null;
-      this.toon = s ? new CelFigure(fig, id, s) : new ToonFigure(fig, id, style === 'origami' ? 'origami' : 'toon');
+      let coarse = style === 'cel' && distance > coarseFrom(fig.heightM * scale);
+      let s = style === 'cel' ? sculptFor(fig.key, distance, coarse) : null;
+      // near but only the coarse level ready yet: show that until the full one comes
+      if (style === 'cel' && !s && !coarse) {
+        s = sculptFor(fig.key, distance, true);
+        if (s) coarse = true;
+      }
+      this.toon = s ? new CelFigure(fig, id, s, coarse) : new ToonFigure(fig, id, style === 'origami' ? 'origami' : 'toon');
       this.celPending = style === 'cel' && !s;
       this.inner.add(this.toon.group);
     }
@@ -213,16 +227,23 @@ export class FigureView {
       this.paper.group.position.y = -this.fig.heightM / 2;
       this.inner.scale.set(flip ? -s : s, s * sq, s);
     } else if (this.toon) {
-      if (this.celPending) {
-        // the sculpted model arrived from the worker: swap it in for the stand-in
-        const s = sculptFor(this.fig.key, this.camDistance);
-        if (s) {
-          this.inner.remove(this.toon.group);
-          this.toon.dispose();
-          this.toon = new CelFigure(this.fig, this.id, s);
-          this.inner.add(this.toon.group);
-          if (this.alpha !== 1) this.toon.setOpacity(this.alpha);
-          this.celPending = false;
+      if (this.style === 'cel') {
+        // near: the full model; beyond a distance that grows with its size: the coarse one (with a margin, so it
+        // does not flick back and forth). The other level is asked for only when it is wanted, and swapped in
+        // when it arrives; until then the one showing stays
+        const from = coarseFrom(this.fig.heightM * s);
+        const showing = this.toon instanceof CelFigure ? this.toon.coarse : null;
+        const want = showing === null ? this.camDistance > from : showing ? this.camDistance > from * 0.85 : this.camDistance > from;
+        if (showing !== want) {
+          const sc = sculptFor(this.fig.key, this.camDistance, want);
+          if (sc) {
+            this.inner.remove(this.toon.group);
+            this.toon.dispose();
+            this.toon = new CelFigure(this.fig, this.id, sc, want);
+            this.inner.add(this.toon.group);
+            if (this.alpha !== 1) this.toon.setOpacity(this.alpha);
+            this.celPending = false;
+          }
         }
       }
       this.toon.update(pose, expr);
@@ -267,7 +288,7 @@ export class FigureView {
   }
 
   dispose(): void {
-    if (this.celPending) unwantSculpt(this.fig.key);
+    if (this.style === 'cel') unwantSculpt(this.fig.key);
     this.paper?.dispose();
     this.paper2?.dispose();
     this.toon?.dispose();

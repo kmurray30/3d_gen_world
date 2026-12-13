@@ -300,6 +300,7 @@ export class TerrainView {
     for (const st of spec.streets ?? []) if (st.width >= 7) stroke(st.pts, 0.18, '#f2d45c');
     ctx.setLineDash([]);
     for (const road of spec.roads) {
+      if (road.bare) continue;
       stroke(road.pts, road.width + 0.35, '#8a6a3a');
       stroke(road.pts, road.width, '#d8b97f');
       scribble(road.pts, road.width, 'rgba(120,90,50,0.22)', 10);

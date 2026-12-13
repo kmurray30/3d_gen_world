@@ -130,9 +130,10 @@ export class StructureView {
     this.root.userData.entityId = id;
   }
 
-  /** The meshes a raycaster can hit (for targeting). */
+  /** The meshes a raycaster can hit (for targeting). A wall faded out of the way (in third person, between the
+   *  camera and the player) is not one: clicks go through it to what is inside. */
   get pickables(): THREE.Object3D[] {
-    return this.pieces.map((p) => p.mesh);
+    return this.pieces.filter((p) => p.target >= 1 && p.alpha > 0.6).map((p) => p.mesh);
   }
 
   private build(s: Structure): void {

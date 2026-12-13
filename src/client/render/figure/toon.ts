@@ -244,9 +244,10 @@ function headTexture(fig: Figure, skin: string, expr: Expr, cache: Map<string, T
   ctx.fillStyle = skin;
   ctx.fillRect(0, 0, W, H);
   // the face spans ~110 degrees across and down the front
-  const fw = W * 0.3;
-  const fh = H * 0.62;
-  if (fig.face) drawFace(ctx, W * 0.25 - fw / 2, H * 0.5 - fh / 2 + H * 0.02, fw, fh, fig.face, expr);
+  // as in the cel look: a face big enough for the head it is on
+  const fw = W * 0.4;
+  const fh = H * 0.74;
+  if (fig.face) drawFace(ctx, W * 0.25 - fw / 2, H * 0.152, fw, fh, fig.face, expr);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;

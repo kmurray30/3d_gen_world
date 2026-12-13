@@ -112,10 +112,16 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   if (atlas) engine.idle.filter = (e) => e.state.wander === true && Math.hypot(e.pos[0] - engine.world.player.pos[0], e.pos[2] - engine.world.player.pos[2]) < 60;
   const scene = new SceneView(canvas, config.spriteVersion, hudRoot);
   if (atlas) {
-    // thousands of things: draw only what is near, sculpt lighter models, and fog the distance
-    scene.cullRadius = coarse ? 42 : 64;
-    // buildings show out to 1.6x that; the fog closes in just beyond them
-    scene.scene.fog = new THREE.Fog(scene.scene.fog!.color, scene.cullRadius * 0.5, scene.cullRadius * 1.6);
+    // thousands of things: small things are drawn near, big things far (a person to ~90 m, a bus ~130 m, a
+    // tower or a ship a few hundred), buildings further still; far models use their coarse versions, and the fog
+    // only closes in at the edge of all that
+    scene.cullRadius = coarse ? 30 : 46;
+    scene.cullPerMetre = coarse ? 16 : 26;
+    scene.cullFar = coarse ? 150 : 260;
+    scene.cullStructures = coarse ? 220 : 380;
+    scene.scene.fog = new THREE.Fog(scene.scene.fog!.color, scene.cullStructures * 0.45, scene.cullStructures * 1.05);
+    scene.camera.far = scene.cullStructures * 1.6;
+    scene.camera.updateProjectionMatrix();
     setSculptDetail(coarse ? 0.45 : 0.6);
     scene.nameTags = new NameTags(hudRoot, coarse ? 5.5 : 7.5, coarse ? 14 : 24);
   }

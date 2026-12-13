@@ -77,22 +77,32 @@ function pump(): void {
     for (const [k, d] of wanted) if (!inFlight.has(k) && d < bestD) (best = k), (bestD = d);
     if (!best) return;
     wanted.delete(best);
-    const fig = getFigure(best);
+    const far = best.endsWith(FAR);
+    const fig = getFigure(far ? best.slice(0, -FAR.length) : best);
     if (!fig) continue;
     inFlight.add(best);
     slot.busy = true;
     // the spec travels with the request, so the worker bundle needs no catalog of its own
-    slot.w.postMessage({ fig, detail });
+    slot.w.postMessage({ fig, detail: far ? detail * FAR_DETAIL : detail, id: best });
   }
 }
 
 function sculptHere(key: string): void {
-  const fig = getFigure(key);
-  if (fig && !ready.has(key)) ready.set(key, sculpt(fig, { detail }));
+  const far = key.endsWith(FAR);
+  const fig = getFigure(far ? key.slice(0, -FAR.length) : key);
+  if (fig && !ready.has(key)) ready.set(key, sculpt(fig, { detail: far ? detail * FAR_DETAIL : detail }));
 }
 
-/** The sculpted model for a figure if it is ready; otherwise asks for it, `distance` away from the camera. */
-export function sculptFor(key: string, distance = 0): Sculpt | null {
+/** Cache suffix and detail of the coarse version of a model drawn far away (a few hundred triangles). */
+const FAR = '|far';
+const FAR_DETAIL = 0.38;
+
+/**
+ * The sculpted model for a figure if it is ready; otherwise asks for it, `distance` away from the camera. `far`
+ * asks for the coarse version used beyond the near range.
+ */
+export function sculptFor(figKey: string, distance = 0, far = false): Sculpt | null {
+  const key = far ? figKey + FAR : figKey;
   clock++;
   const hit = ready.get(key);
   if (hit) {
@@ -118,6 +128,7 @@ export function sculptFor(key: string, distance = 0): Sculpt | null {
 /** A view stopped wanting a model (it was culled before the model arrived). */
 export function unwantSculpt(key: string): void {
   wanted.delete(key);
+  wanted.delete(key + FAR);
 }
 
 function retain(key: string): void {
@@ -212,8 +223,10 @@ function faceOverlay(fig: Figure, expr: Expr): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
-  const fw = W * 0.3, fh = H * 0.62;
-  if (fig.face) drawFace(canvas.getContext('2d')!, W * 0.25 - fw / 2, H * 0.5 - fh / 2 + H * 0.02, fw, fh, { ...fig.face, blush: fig.face.blush }, expr);
+  // the face wraps 144 degrees round the big chibi head and runs from the brow to the chin, so the features read
+  // at a glance (drawn flat-paper size they huddled in a small patch in the middle)
+  const fw = W * 0.4, fh = H * 0.74;
+  if (fig.face) drawFace(canvas.getContext('2d')!, W * 0.25 - fw / 2, H * 0.152, fw, fh, { ...fig.face, blush: fig.face.blush }, expr);
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -361,6 +374,8 @@ export class CelFigure {
     readonly fig: Figure,
     entityId: string,
     s: Sculpt,
+    /** The coarse far-away version: a lighter sculpt, no ink outline and no face (a few pixels where it is seen). */
+    readonly coarse = false,
   ) {
     const H = fig.heightM;
     const ink = Math.min(0.03, Math.max(0.004, H * 0.009));
@@ -382,10 +397,11 @@ export class CelFigure {
       const parent = p.parent ? bones.get(p.parent) : undefined;
       (parent ?? this.group).add(bones.get(p.name)!);
     }
-    // the sculpted skin and its outline (shared by every copy of this figure)
-    const geo = skinGeometry(fig.key, s);
-    retain(fig.key);
-    this.key = fig.key;
+    // the sculpted skin and its outline (shared by every copy of this figure; the far version has its own)
+    const cacheKey = coarse ? `${fig.key}|far` : fig.key;
+    const geo = skinGeometry(cacheKey, s);
+    retain(cacheKey);
+    this.key = cacheKey;
     const skinMat = celMaterial('#ffffff', true);
     const lineMat = outlineMaterial(ink);
     this.mats.push(skinMat, lineMat);
@@ -394,7 +410,7 @@ export class CelFigure {
     // a fixed sphere round the whole figure (with room for its moving parts) so off-screen figures are culled
     const reach = Math.hypot(H / 2, Math.max(fig.halfW, fig.halfD)) * 1.35 + ink;
     const sphere = new THREE.Sphere(new THREE.Vector3(0, H / 2, 0), reach);
-    for (const m of [skin, line]) {
+    for (const m of coarse ? [skin] : [skin, line]) {
       m.boundingSphere = sphere.clone();
       this.group.add(m);
     }
@@ -405,18 +421,18 @@ export class CelFigure {
     this.group.add(this.pick);
     skin.userData.entityId = entityId;
     this.solids.push(skin);
-    this.nearOnly.push(line);
+    if (!coarse) this.nearOnly.push(line);
     this.group.updateMatrixWorld(true);
     const skeleton = new THREE.Skeleton(s.bones.map((n) => bones.get(n)!));
     this.skeletons.push(skeleton);
     skin.bind(skeleton);
-    line.bind(skeleton);
+    if (!coarse) line.bind(skeleton);
 
     // details that were not melted in (thin parts, sharp parts, pieces and movers): all plain ones merged into
     // one rigidly skinned mesh with its outline (crisp creased normals on sharp parts), glowing ones into an unlit
     // one; each rides a piece bone of its own, so pieces move, hide and blink by their bones
     const separate = new Set(s.separate);
-    const cached = pieceCache.get(fig.key);
+    const cached = pieceCache.get(cacheKey);
     const plain: PieceGeo[] = [];
     const glow: PieceGeo[] = [];
     const pieceBones: THREE.Bone[] = [];
@@ -424,7 +440,7 @@ export class CelFigure {
       const p = j.part;
       if (p.only === 'paper' && p.role !== 'face') continue;
       if (p.role === 'face') {
-        if (!fig.face) continue;
+        if (!fig.face || coarse) continue;
         const mat = tinted(new THREE.MeshBasicMaterial({ map: faceOverlay(fig, 'neutral'), transparent: true, alphaTest: 0.3, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
         mat.userData.keepTransparent = true;
         this.mats.push(mat);
@@ -497,9 +513,9 @@ export class CelFigure {
       this.skeletons.push(skeleton);
       let merged = cached;
       if (!merged) {
-        merged = { solid: mergePieces(plain, pieceBones, false), line: mergePieces(plain, pieceBones, true), glow: mergePieces(glow, pieceBones, false) };
+        merged = { solid: mergePieces(plain, pieceBones, false), line: coarse ? null : mergePieces(plain, pieceBones, true), glow: mergePieces(glow, pieceBones, false) };
         for (const x of [...plain, ...glow]) x.geo.dispose();
-        pieceCache.set(fig.key, merged);
+        pieceCache.set(cacheKey, merged);
       }
       const add = (geo: THREE.BufferGeometry | null, mat: THREE.Material, kind: 'solid' | 'line') => {
         if (!geo) return;

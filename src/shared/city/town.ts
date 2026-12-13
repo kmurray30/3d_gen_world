@@ -13,7 +13,7 @@
  */
 import type { Entity, Vec3, World } from '../types';
 import type { DecalResolver, Structure } from '../structure/types';
-import type { PathSpec, SurfaceSpec, TerrainSpec } from '../terrain/field';
+import { hillHeight, rawHeight, type PathSpec, type PadSpec, type RoadSpec, type SurfaceSpec, type TerrainSpec } from '../terrain/field';
 import { Parts } from '../structure/build';
 import { generate } from '../structure/index';
 import { townBuilding } from '../structure/gen/house';
@@ -46,11 +46,16 @@ export interface TownMap {
   sea: { z: number };
 }
 
-const STREET = 12;
-const AVENUE = 16;
+// streets are a lane each way (about 5 m of road between narrow pavements), avenues a little wider; lots stand
+// close side by side like a real street of shops
+const STREET = 8.5;
+const AVENUE = 11;
+const LOT_GAP = 1.8;
 const ROOM_PLACES: PlaceId[] = ['kitchen', 'living_room', 'bedroom', 'nursery', 'bathroom', 'laundry_garage'];
-const BANDS: Zone[][] = [['wild', 'farmland', 'fantasy'], ['industry', 'transport'], ['residential', 'downtown', 'parkland'], ['waterfront']];
-const PLAZA = 44;
+// north to south: the wilds and farms, the works and the airport, downtown with its parks, then the houses beside
+// the harbour on the sea front
+const BANDS: Zone[][] = [['wild', 'farmland', 'fantasy'], ['industry', 'transport'], ['downtown', 'parkland'], ['residential', 'waterfront']];
+const PLAZA = 30;
 /** Everyday people who walk the streets on top of the ones that work there. */
 const WALKERS = ['man', 'woman', 'boy', 'girl', 'old man', 'old woman', 'teenager', 'tourist', 'jogger', 'businessman', 'student', 'grandmother', 'grandfather', 'mother', 'father', 'shopper'];
 
@@ -78,22 +83,22 @@ interface Region {
  * Rows of venues along streets: one row faces south onto a street, the next faces north onto the same street,
  * then a gap, then the next pair. `spacer` keeps an empty space in the middle of the first row (for the plaza).
  */
-function layoutRegion(zone: Zone, plans: VenuePlan[], spacer = 0, boulevard = 0): Region {
-  const area = plans.reduce((s, p) => s + (p.w + 6) * (p.d + STREET / 2 + 3), 0) + spacer * spacer;
-  const target = Math.max(80, Math.min(420, Math.sqrt(area) * 1.15));
-  const widest = Math.max(0, ...plans.map((p) => p.w + 6));
+function layoutRegion(zone: Zone, plans: VenuePlan[], spacer = 0, boulevard = 0, wantWidth = 0): Region {
+  const area = plans.reduce((s, p) => s + (p.w + LOT_GAP) * (p.d + STREET / 2 + 1), 0) + spacer * spacer;
+  const target = wantWidth || Math.max(50, Math.min(360, Math.sqrt(area)));
+  const widest = Math.max(0, ...plans.map((p) => p.w + LOT_GAP));
   // with a gap up the middle (the boulevard, the plaza) each side must take the widest plan
-  const width = Math.max(target, boulevard || spacer ? widest * 2 + Math.max(boulevard, spacer) + 6 : widest + 2);
-  type Row = { left: VenuePlan[]; right: VenuePlan[]; gap: number };
+  let width = Math.max(target, boulevard || spacer ? widest * 2 + Math.max(boulevard, spacer) + 3 : widest + 2);
+  type Row = { left: VenuePlan[]; right: VenuePlan[]; gap: number; back: Map<VenuePlan, VenuePlan> };
   // rows of plans either side of the gap, each side only as full as it has room for; what does not fit starts
   // the next row
   const fill = (list: VenuePlan[], gap: number): Row[] => {
-    const cap = gap ? (width - gap) / 2 - 3 : width - 3;
+    const cap = gap ? (width - gap) / 2 - 1.5 : width - 1.5;
     const out: Row[] = [];
-    let cur: Row = { left: [], right: [], gap };
+    let cur: Row = { left: [], right: [], gap, back: new Map() };
     let lw = 0, rw = 0;
     for (const p of list) {
-      const need = p.w + 6;
+      const need = p.w + LOT_GAP;
       if (lw + need <= cap || (!cur.left.length && !cur.right.length)) {
         cur.left.push(p);
         lw += need;
@@ -102,7 +107,7 @@ function layoutRegion(zone: Zone, plans: VenuePlan[], spacer = 0, boulevard = 0)
         rw += need;
       } else {
         out.push(cur);
-        cur = { left: [p], right: [], gap };
+        cur = { left: [p], right: [], gap, back: new Map() };
         lw = need;
         rw = 0;
       }
@@ -112,10 +117,33 @@ function layoutRegion(zone: Zone, plans: VenuePlan[], spacer = 0, boulevard = 0)
   };
   // big ones first so rows come out even; the last row (the smallest things) faces the plaza across its gap
   const sorted = [...plans].sort((a, b) => b.d - a.d || b.w - a.w || a.key.localeCompare(b.key));
-  const rows = fill(sorted, boulevard);
+  let rows = fill(sorted, boulevard);
   if (spacer && rows.length) {
     const last = rows.pop()!;
     rows.push(...fill([...last.left, ...last.right], spacer));
+  }
+  // the first row's lots have their backs to the avenue north of the district, so a smaller lot can stand behind
+  // one of them facing that avenue: the smallest lots of the later rows move up into those spaces, beside the
+  // big ones, where they would have left the deep first row half empty
+  if (!boulevard && !spacer && rows.length) {
+    const first = rows[0];
+    const depth = Math.max(...first.left.map((p) => p.d));
+    for (let r = rows.length - 1; r >= 1; r--) {
+      for (const p of [...rows[r].left].reverse()) {
+        let best: VenuePlan | null = null;
+        for (const f of first.left) {
+          if (first.back.has(f) || f.w + 0.01 < p.w || f.d + LOT_GAP + p.d > depth) continue;
+          if (!best || f.w - p.w < best.w - p.w) best = f;
+        }
+        if (!best) continue;
+        first.back.set(best, p);
+        rows[r].left.splice(rows[r].left.indexOf(p), 1);
+      }
+    }
+    rows = rows.filter((row) => row.left.length || row.right.length);
+    // and the district is only as wide as its widest row
+    const used = Math.max(...rows.map((row) => row.left.reduce((s, p) => s + p.w + LOT_GAP, 0))) + 1.5;
+    width = Math.max(24, Math.min(width, used));
   }
   const at: Region['at'] = [];
   const streets: PathSpec[] = [];
@@ -131,24 +159,27 @@ function layoutRegion(zone: Zone, plans: VenuePlan[], spacer = 0, boulevard = 0)
     const place = (p: VenuePlan, x: number) => {
       const cz = facesSouth ? z + depth - p.d / 2 : z + p.d / 2;
       at.push({ plan: p, x: x + p.w / 2, z: cz, yaw: facesSouth ? 0 : 180 });
+      // a lot standing behind this one, facing the other way
+      const b = row.back.get(p);
+      if (b) at.push({ plan: b, x: x + p.w / 2, z: facesSouth ? z + b.d / 2 : z + depth - b.d / 2, yaw: facesSouth ? 180 : 0 });
     };
     if (row.gap) {
       // the left side ends at the gap, the right side starts after it
-      let x = width / 2 - row.gap / 2 - row.left.reduce((s, p) => s + p.w + 6, 0) + 3;
+      let x = width / 2 - row.gap / 2 - row.left.reduce((s, p) => s + p.w + LOT_GAP, 0) + LOT_GAP / 2;
       for (const p of row.left) {
         place(p, x);
-        x += p.w + 6;
+        x += p.w + LOT_GAP;
       }
-      x = width / 2 + row.gap / 2 + 3;
+      x = width / 2 + row.gap / 2 + LOT_GAP / 2;
       for (const p of row.right) {
         place(p, x);
-        x += p.w + 6;
+        x += p.w + LOT_GAP;
       }
     } else {
-      let x = (width - row.left.reduce((s, p) => s + p.w + 6, 0) + 6) / 2;
+      let x = (width - row.left.reduce((s, p) => s + p.w + LOT_GAP, 0) + LOT_GAP) / 2;
       for (const p of row.left) {
         place(p, x);
-        x += p.w + 6;
+        x += p.w + LOT_GAP;
       }
     }
     z += depth;
@@ -159,7 +190,7 @@ function layoutRegion(zone: Zone, plans: VenuePlan[], spacer = 0, boulevard = 0)
       if (plazaRow) for (const [a, b] of [[0, width / 2 - spacer / 2], [width / 2 + spacer / 2, width]]) streets.push({ pts: [[a, sz], [b, sz]], width: STREET - 3.2 });
       else streets.push({ pts: [[0, sz], [width, sz]], width: STREET - 3.2 });
       z += STREET;
-    } else z += 5;
+    } else z += 2;
     if (!plazaRow) boulevardEnd = z;
   });
   // the boulevard runs up the middle as far as the plaza
@@ -169,7 +200,7 @@ function layoutRegion(zone: Zone, plans: VenuePlan[], spacer = 0, boulevard = 0)
 
 /** A building standing on a plot of its own (a bank's facade beside the bank, a skyscraper downtown). */
 function plotPlan(it: TownItem): VenuePlan {
-  const w = it.fx + 6, d = it.fz + 6;
+  const w = it.fx + 3, d = it.fz + 4;
   return { key: `plot:${it.word}`, place: it.venue, title: it.word.replace(/\b\w/g, (c) => c.toUpperCase()), w, d, shell: null, fittings: null, placed: [{ item: it, x: 0, y: 0, z: 0, yaw: 0 }], surfaces: [{ x: 0, z: 0, hw: w / 2, hd: d / 2, color: '#a6cf7a' }], afloat: [] };
 }
 
@@ -262,12 +293,19 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
 
   // 3. regions, bands and the plaza between downtown and the waterfront
   const regions = new Map<Zone, Region>();
-  for (const band of BANDS)
+  // every district's width is its share of its band, by area, with the town about square: so the districts of a
+  // band come out about as deep as each other, with no land left over beside the shallow ones
+  const plansOf = (zone: Zone) => (zone === 'downtown' ? [...(byZone.get('downtown') ?? []), ...(byZone.get('civic') ?? [])] : (byZone.get(zone) ?? []));
+  const areaOf = (zone: Zone) => plansOf(zone).reduce((s, p) => s + (p.w + LOT_GAP) * (p.d + STREET / 2 + 1), 0) + (zone === 'downtown' ? PLAZA * PLAZA : 0);
+  const kept = BANDS.map((band) => band.filter((zone) => plansOf(zone).length || zone === 'downtown' || zone === 'waterfront'));
+  const townW = Math.sqrt(kept.flat().reduce((s, z) => s + areaOf(z), 0) * 1.25);
+  for (const band of kept) {
+    const bandArea = band.reduce((s, z) => s + areaOf(z), 0) || 1;
     for (const zone of band) {
-      const plans = zone === 'downtown' ? [...(byZone.get('downtown') ?? []), ...(byZone.get('civic') ?? [])] : (byZone.get(zone) ?? []);
-      if (!plans.length && zone !== 'downtown' && zone !== 'waterfront') continue;
-      regions.set(zone, layoutRegion(zone, plans, zone === 'downtown' ? PLAZA : 0, zone === 'downtown' ? 14 : 0));
+      const want = Math.max(40, (townW * areaOf(zone)) / bandArea);
+      regions.set(zone, layoutRegion(zone, plansOf(zone), zone === 'downtown' ? PLAZA : 0, zone === 'downtown' ? 9 : 0, want));
     }
+  }
   // place bands north to south; within a band, regions west to east, the band centred on the downtown column
   const placed: Array<{ region: Region; ox: number; oz: number }> = [];
   const bandSpan: Array<[number, number]> = [];
@@ -289,8 +327,9 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
     // the west edge of the band has a road too
     avenues.push({ pts: [[ox - AVENUE / 2, oz - AVENUE / 2], [ox - AVENUE / 2, oz + band.d + AVENUE / 2]], width: AVENUE - 3.2 });
     for (const r of band.zones) {
-      // a region shorter than its band sits against the band's south edge (its streets meet the avenue)
-      placed.push({ region: r, ox, oz: oz + band.d - r.d });
+      // a district shorter than its band sits against the avenue north of it (the lots at the back of its first row
+      // face that avenue); downtown and the waterfront sit on the south edge, by the plaza and the sea
+      placed.push({ region: r, ox, oz: r.zone === 'downtown' || r.zone === 'waterfront' ? oz + band.d - r.d : oz });
       minX = Math.min(minX, ox);
       maxX = Math.max(maxX, ox + r.w);
       ox += r.w + AVENUE;
@@ -316,10 +355,64 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   const half = Math.ceil(Math.max(Math.abs(minX), Math.abs(maxX), totalD / 2) + 30);
   for (const a of avenues) for (const p of a.pts) p[0] = Math.max(-half + 10, Math.min(half - 10, p[0]));
 
-  // 4. entities
+  // 4. the ground: gentle rolling hills that die away toward the sea front, every lot and the plaza on a level pad
+  // at the height of the hill under it, and the streets riding over the hills on smooth grades
+  const seaZ = southEdge + AVENUE + 6;
+  const terrain: TerrainSpec = {
+    seed: 11,
+    size: Math.ceil(half + 60),
+    // most of the town stands on level pads, so a coarse grid does (a fine one would be half a million vertices)
+    step: 3,
+    waterLevel: -0.6,
+    hillAmp: 5,
+    hillScale: 90,
+    rim: 8,
+    rimFrom: half + 10,
+    hillFade: { z: seaZ - 6, width: 90 },
+    pads: [],
+    roads: [],
+    rivers: [],
+    ponds: [],
+    paths: [],
+  };
+  const hillAt = (x: number, z: number) => Math.round(hillHeight(terrain, x, z) * 10) / 10;
+  const padOf = new Map<VenuePlan, number>();
+  const pads: PadSpec[] = terrain.pads;
+  const streets: PathSpec[] = [...avenues];
+  for (const { region, ox, oz: rz } of placed) {
+    for (const s of region.streets) streets.push({ pts: s.pts.map(([x, z]) => [x + ox, z + rz] as [number, number]), width: s.width });
+    for (const { plan, x, z, yaw } of region.at) {
+      const h = hillAt(x + ox, z + rz);
+      padOf.set(plan, h);
+      pads.push({ x: x + ox, z: z + rz, hw: plan.w / 2 + 0.8, hd: plan.d / 2 + 0.8, rot: yaw, h, blend: 5 });
+    }
+  }
+  const plazaH = hillAt(plaza.x, plaza.z);
+  pads.push({ x: plaza.x, z: plaza.z, r: plaza.r + 1.5, h: plazaH, blend: 6 });
+  // streets as roads: points every 6 m at the hill's height, smoothed into easy grades
+  for (const st of streets) {
+    const pts: Array<[number, number]> = [];
+    for (let i = 0; i + 1 < st.pts.length; i++) {
+      const [ax, az] = st.pts[i];
+      const [bx, bz] = st.pts[i + 1];
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 6));
+      for (let k = 0; k < n; k++) pts.push([ax + ((bx - ax) * k) / n, az + ((bz - az) * k) / n]);
+    }
+    pts.push(st.pts[st.pts.length - 1]);
+    const raw = pts.map(([x, z]) => hillAt(x, z));
+    const road: RoadSpec = { width: st.width + 2.4, bare: true, pts: pts.map(([x, z], i) => {
+      let s = 0, c = 0;
+      for (let k = Math.max(0, i - 4); k <= Math.min(raw.length - 1, i + 4); k++) (s += raw[k]), c++;
+      return [x, z, Math.round((s / c) * 100) / 100] as [number, number, number];
+    }) };
+    terrain.roads.push(road);
+  }
+  /** The ground at a spot (once pads and roads are in): for things on the pavements, the plaza, the junctions. */
+  const groundAt = (x: number, z: number) => Math.round(rawHeight(terrain, x, z) * 100) / 100;
+
+  // 5. entities
   const entities: Entity[] = [];
   const surfaces: SurfaceSpec[] = [];
-  const streets: PathSpec[] = [...avenues];
   const lots: TownLot[] = [];
   let n = 0;
   const id = (p: string) => `${p}_${n++}`;
@@ -338,19 +431,19 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   };
   const afloat: Array<{ items: TownItem[]; x: number }> = [];
   for (const { region, ox, oz: rz } of placed) {
-    for (const s of region.streets) streets.push({ pts: s.pts.map(([x, z]) => [x + ox, z + rz] as [number, number]), width: s.width });
     for (const { plan, x, z, yaw } of region.at) {
       const X = x + ox, Z = z + rz;
+      const lotH = padOf.get(plan) ?? 0;
       lots.push({ x: Math.round(X), z: Math.round(Z), w: Math.round(plan.w), d: Math.round(plan.d), yaw, title: plan.title, zone: region.zone, ...(plan.key.startsWith('plot:') || plan.title === 'House' || plan.title === 'Backyard' ? { minor: true } : {}) });
-      if (plan.shell) entities.push(structureEntity(id('bldg'), plan.title.toLowerCase(), townBuilding(plan.shell, decals), [X, 0, Z], yaw, now, plan.title.toLowerCase()));
-      if (plan.fittings) entities.push(structureEntity(id('fit'), 'fittings', plan.fittings, [X, 0, Z], yaw, now, 'fittings'));
+      if (plan.shell) entities.push(structureEntity(id('bldg'), plan.title.toLowerCase(), townBuilding(plan.shell, decals), [X, lotH, Z], yaw, now, plan.title.toLowerCase()));
+      if (plan.fittings) entities.push(structureEntity(id('fit'), 'fittings', plan.fittings, [X, lotH, Z], yaw, now, 'fittings'));
       for (const sf of plan.surfaces) {
         const [sx, sz] = toWorld(X, Z, yaw, sf.x, sf.z);
         surfaces.push({ x: sx, z: sz, hw: sf.hw, hd: sf.hd, rot: yaw, color: sf.color, ...(sf.edge ? { edge: sf.edge } : {}), ...(sf.marks ? { marks: sf.marks } : {}) });
       }
       for (const p of plan.placed) {
         const [wx, wz] = toWorld(X, Z, yaw, p.x, p.z);
-        thing(p.item, wx, p.y, wz, yaw + p.yaw);
+        thing(p.item, wx, lotH + p.y, wz, yaw + p.yaw);
       }
       if (plan.afloat.length) afloat.push({ items: plan.afloat, x: X });
     }
@@ -358,7 +451,6 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
 
   // 5. the sea south of the waterfront (past its avenue and a strip of shore), with boats moored in rows and big
   // swimmers offshore
-  const seaZ = southEdge + AVENUE + 6;
   let seaFar = seaZ + 120;
   // each venue's boats sit in front of it, groups side by side along the shore (never on top of each other): a
   // trunk pier from the shore down the group's west side, a dock across the head of each row, and a finger pier
@@ -441,7 +533,8 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
     // anything else big (an awning, a skip) steps back from the kerb so it stays off the road
     const back = vehicle ? 2.6 + (along ? it.fz : it.fx) / 2 : big > 2 ? -(big / 2 - 1) : 0;
     const r = (k.yaw * Math.PI) / 180;
-    const e = thing(it, k.x + Math.sin(r) * back, 0, k.z + Math.cos(r) * back, yaw, 'st');
+    const sx = k.x + Math.sin(r) * back, sz = k.z + Math.cos(r) * back;
+    const e = thing(it, sx, groundAt(sx, sz), sz, yaw, 'st');
     if (it.spot === 'person') e.state.wander = true;
   });
   // extra people out and about
@@ -451,7 +544,8 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
     if (!k) break;
     const word = walkers[i % walkers.length];
     const f = getFigure(word)!;
-    const e = makeEntity({ id: id('ped'), word, kind: 'human', heightM: f.heightM, pos: [k.x + (rng() - 0.5) * 2, 0, k.z + (rng() - 0.5) * 2] }, resolve, now);
+    const px = k.x + (rng() - 0.5) * 2, pz = k.z + (rng() - 0.5) * 2;
+    const e = makeEntity({ id: id('ped'), word, kind: 'human', heightM: f.heightM, pos: [px, groundAt(px, pz), pz] }, resolve, now);
     e.yaw = Math.round(k.yaw + 90 * (rng() < 0.5 ? 1 : -1));
     e.state = { stay: true, wander: true };
     entities.push(e);
@@ -461,23 +555,24 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   skyItems.forEach((it, i) => {
     const a = i * 2.39996;
     const r = 30 + Math.sqrt(i) * 22;
-    thing(it, Math.cos(a) * r, 22 + (i % 5) * 5, plaza.z - 60 + Math.sin(a) * r * 0.8, Math.round(rng() * 360), 'sky');
+    const kx = Math.cos(a) * r, kz = plaza.z - 60 + Math.sin(a) * r * 0.8;
+    thing(it, kx, groundAt(kx, kz) + 22 + (i % 5) * 5, kz, Math.round(rng() * 360), 'sky');
   });
 
   // 8. the plaza: fountain, benches, lamps, the town's name, a map and a signpost
   surfaces.push({ x: plaza.x, z: plaza.z, hw: plaza.r, hd: plaza.r, color: '#d9caa6', edge: '#8e8a82', marks: 'tiles' });
   const fountain = generate('fountain', { r: 4, tiers: 2 }, 3, decals);
-  if (fountain) entities.push(structureEntity('plaza_fountain', 'fountain', fountain, [plaza.x, 0, plaza.z], 0, now, 'fountain'));
+  if (fountain) entities.push(structureEntity('plaza_fountain', 'fountain', fountain, [plaza.x, plazaH, plaza.z], 0, now, 'fountain'));
   for (const [dx, dz, yaw] of [[-9, 6, 90], [9, 6, -90], [-9, -6, 90], [9, -6, -90]] as Array<[number, number, number]>) {
     const bench = generate('bench', {}, 5, decals);
-    if (bench) entities.push(structureEntity(id('bench'), 'bench', bench, [plaza.x + dx, 0, plaza.z + dz], yaw, now, 'bench'));
+    if (bench) entities.push(structureEntity(id('bench'), 'bench', bench, [plaza.x + dx, plazaH, plaza.z + dz], yaw, now, 'bench'));
   }
   for (const [dx, dz] of [[-plaza.r + 2, -plaza.r + 2], [plaza.r - 2, -plaza.r + 2], [-plaza.r + 2, plaza.r - 2], [plaza.r - 2, plaza.r - 2]]) {
     const lamp = generate('lamppost', {}, 5, decals);
-    if (lamp) entities.push(structureEntity(id('lamp'), 'lamppost', lamp, [plaza.x + dx, 0, plaza.z + dz], 0, now, 'lamppost'));
+    if (lamp) entities.push(structureEntity(id('lamp'), 'lamppost', lamp, [plaza.x + dx, plazaH, plaza.z + dz], 0, now, 'lamppost'));
   }
   const name = generate('signboard', { text: 'WELCOME TO EVERYTOWN' }, 1, decals);
-  if (name) entities.push(structureEntity('plaza_sign', 'sign', name, [plaza.x, 0, plaza.z + plaza.r - 4], 0, now, 'welcome to everytown'));
+  if (name) entities.push(structureEntity('plaza_sign', 'sign', name, [plaza.x, plazaH, plaza.z + plaza.r - 4], 0, now, 'welcome to everytown'));
 
   // 9. signposts at junctions, maps at the plaza and at each zone's way in
   const venuesSeen = lots.filter((l) => l.title !== 'House' && l.title !== 'Backyard');
@@ -505,39 +600,95 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
   };
   for (const j of junctions) {
     const s = waysign(decals, pointTo(j), j);
-    entities.push(structureEntity(id('signpost'), 'signpost', s, [j.x, 0, j.z], 0, now, 'signpost'));
+    entities.push(structureEntity(id('signpost'), 'signpost', s, [j.x, groundAt(j.x, j.z), j.z], 0, now, 'signpost'));
   }
   // the plaza's map stands on the plaza (its south edge is the avenue's middle), the districts' inside their edge
   const mapsAt: Array<{ x: number; z: number; yaw: number }> = [{ x: plaza.x - 8, z: plaza.z + plaza.r - 11, yaw: 0 }];
   // each district's map stands just inside its south edge, beside the middle, clear of the avenue
   for (const { region, ox, oz: rz } of placed) mapsAt.push({ x: ox + region.w / 2 + (region.zone === 'downtown' ? PLAZA / 2 + 6 : 4), z: rz + region.d - (region.southStreet ? 0 : 3), yaw: 0 });
-  for (const mp of mapsAt) entities.push(structureEntity(id('map'), 'map', mapBoard(decals, mp.x, mp.z, mp.yaw), [mp.x, 0, mp.z], mp.yaw, now, 'map'));
+  for (const mp of mapsAt) entities.push(structureEntity(id('map'), 'map', mapBoard(decals, mp.x, mp.z, mp.yaw), [mp.x, groundAt(mp.x, mp.z), mp.z], mp.yaw, now, 'map'));
 
-  // 10. the ground: flat town, the sea to the south, hills round the edge
+  // 10. trees along the avenues, between the things on the pavements (they share one model each, and are only
+  // scenery: no name tags)
+  const TREES = ['tree', 'pine tree', 'tree', 'bush'].filter((w) => getFigure(w));
+  if (TREES.length) {
+    let ti = 0;
+    for (const s of avenues) {
+      const [[x0, z0], [x1, z1]] = s.pts as Array<[number, number]>;
+      const len = Math.hypot(x1 - x0, z1 - z0);
+      const ux = (x1 - x0) / len, uz = (z1 - z0) / len;
+      for (let t = 17.5; t < len - 10; t += 14)
+        for (const side of [-1, 1]) {
+          const x = x0 + ux * t - uz * side * (s.width / 2 + 0.85), z = z0 + uz * t + ux * side * (s.width / 2 + 0.85);
+          if (Math.hypot(x - plaza.x, z - plaza.z) < plaza.r + 3) continue;
+          if (junctions.some((j) => Math.hypot(j.x - x, j.z - z) < AVENUE)) continue;
+          const word = TREES[ti++ % TREES.length];
+          const f = getFigure(word)!;
+          const e = makeEntity({ id: id('tree'), word, kind: 'object', heightM: f.heightM, pos: [Math.round(x * 100) / 100, groundAt(x, z), Math.round(z * 100) / 100] }, resolve, now);
+          e.yaw = Math.round(rng() * 360);
+          e.state = { stay: true, display: true };
+          entities.push(e);
+        }
+    }
+  }
+
+  // 10b. little woods on the open land between the districts, in clumps (where a smooth noise is high), never on a
+  // lot, a street or the plaza
+  const GROVE = ['tree', 'pine tree', 'birch tree', 'bush', 'pine tree', 'tree', 'bush'].filter((w) => getFigure(w));
+  if (GROVE.length && lots.length) {
+    const gx0 = Math.min(...lots.map((l) => l.x - l.w / 2)) - 25, gx1 = Math.max(...lots.map((l) => l.x + l.w / 2)) + 25;
+    const gz0 = Math.min(...lots.map((l) => l.z - l.d / 2)) - 25, gz1 = seaZ - 14;
+    const hash = (i: number, j: number) => {
+      let h = (i * 374761393 + j * 668265263) ^ 0x5bd1e995;
+      h = Math.imul(h ^ (h >>> 13), 1274126177);
+      return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+    };
+    const noise = (x: number, z: number) => {
+      const fx = x / 38, fz = z / 38, i = Math.floor(fx), j = Math.floor(fz), u = fx - i, v = fz - j;
+      const su = u * u * (3 - 2 * u), sv = v * v * (3 - 2 * v);
+      return (hash(i, j) * (1 - su) + hash(i + 1, j) * su) * (1 - sv) + (hash(i, j + 1) * (1 - su) + hash(i + 1, j + 1) * su) * sv;
+    };
+    const segDist = (x: number, z: number, [ax, az]: number[], [bx, bz]: number[]) => {
+      const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / l2));
+      return Math.hypot(x - ax - dx * t, z - az - dz * t);
+    };
+    const clear = (x: number, z: number) => {
+      if (Math.hypot(x - plaza.x, z - plaza.z) < plaza.r + 6) return false;
+      for (const l of lots) {
+        const side = Math.abs(l.yaw % 180) === 90;
+        if (Math.abs(x - l.x) < (side ? l.d : l.w) / 2 + 3 && Math.abs(z - l.z) < (side ? l.w : l.d) / 2 + 3) return false;
+      }
+      for (const s of streets) for (let k = 1; k < s.pts.length; k++) if (segDist(x, z, s.pts[k - 1], s.pts[k]) < s.width / 2 + 3) return false;
+      return true;
+    };
+    let gi = 0;
+    for (let x = gx0; x <= gx1 && gi < 320; x += 7)
+      for (let z = gz0; z <= gz1 && gi < 320; z += 7) {
+        const px = x + (rng() - 0.5) * 5, pz = z + (rng() - 0.5) * 5;
+        if (noise(px, pz) < 0.58 || !clear(px, pz)) continue;
+        const word = GROVE[gi++ % GROVE.length];
+        const f = getFigure(word)!;
+        const k = Math.round((0.8 + rng() * 0.45) * 100) / 100;
+        const e = makeEntity({ id: id('tree'), word, kind: 'object', heightM: f.heightM * k, pos: [Math.round(px * 100) / 100, groundAt(px, pz), Math.round(pz * 100) / 100] }, resolve, now);
+        e.scale = k;
+        e.yaw = Math.round(rng() * 360);
+        e.state = { stay: true, display: true };
+        entities.push(e);
+      }
+  }
+
+  // 11. the ground spec, finished: its size takes in the sea, which it carves out of the land
   const size = Math.ceil(Math.max(half + 60, seaFar + 70));
-  const terrain: TerrainSpec = {
-    seed: 11,
-    size,
-    // the town is flat but for the sea and the rim, so a coarse grid does (a fine one would be half a million vertices)
-    step: 3,
-    waterLevel: -0.6,
-    hillAmp: 0,
-    hillScale: 30,
-    rim: 8,
-    rimFrom: half + 10,
-    pads: [{ x: plaza.x, z: plaza.z, h: 0, r: 0.01, blend: 1 }],
-    roads: [],
-    rivers: [],
-    ponds,
-    paths: [],
-    streets,
-    surfaces,
-    paintHalf: size,
-  };
+  terrain.size = size;
+  terrain.ponds = ponds;
+  terrain.streets = streets;
+  terrain.surfaces = surfaces;
+  terrain.paintHalf = size;
   const world: World & { town: TownMap } = {
     slug: 'town',
     rev: 1,
-    player: { pos: [plaza.x, 0, plaza.z + plaza.r - 1], yaw: 0, pitch: 0 },
+    player: { pos: [plaza.x, plazaH, plaza.z + plaza.r - 1], yaw: 0, pitch: 0 },
     entities,
     createdAt: now,
     preset: 'town',

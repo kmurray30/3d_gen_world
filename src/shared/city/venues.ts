@@ -47,7 +47,7 @@ export interface VenuePlan {
 
 type Decals = Parts['decals'];
 
-const GAP = 0.45;
+const GAP = 0.35;
 const SHELF_W = 2.4;
 const SHELF_D = 0.55;
 const SHELF_LEVELS = [0.12, 0.56, 1.0, 1.44];
@@ -263,7 +263,9 @@ function pack(mods: Mod[], width: number, aisle: number): { rows: Array<{ mods: 
   const rows: Array<{ mods: Mod[]; d: number; w: number }> = [];
   let cur: Mod[] = [];
   let used = 0;
-  for (const m of mods) {
+  // deepest first (stable), so each row holds things of about one depth and wastes little behind the shallow ones
+  const order = mods.map((m, i) => ({ m, i })).sort((a, b) => b.m.d - a.m.d || a.i - b.i).map((x) => x.m);
+  for (const m of order) {
     if (cur.length && used + m.w > width) {
       rows.push({ mods: cur, d: Math.max(...cur.map((x) => x.d)), w: used - GAP });
       cur = [];
@@ -296,6 +298,13 @@ function frame(b: Parts, w: number, d: number): void {
 }
 
 /* ----- palettes ----- */
+
+const ROOFS = ['#b5523b', '#4f6d8f', '#6b8f4f', '#8a5a3c', '#5d5a6e', '#a8743a', '#3f7a7a', '#9a4b6a'];
+const hashKey = (s: string) => {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+};
 
 const WALLS: Partial<Record<PlaceId, [string, string]>> = {
   grocery: ['#9fd17a', '#2f7a3a'], bakery: ['#f6d9a8', '#b8742f'], butcher: ['#f3d7d2', '#a3322a'], restaurant: ['#f2e6cf', '#8a2b3a'], diner: ['#f6e27a', '#e0473b'],
@@ -339,8 +348,8 @@ function indoorPlan(key: string, place: PlaceId, items: TownItem[], decals: Deca
     ...[...by('floor'), ...by('parked'), ...by('ground'), ...by('building'), ...by('water'), ...by('sky')].map((it) => floorMod(it, 0.45)),
   ];
   const area = mods.reduce((s, m) => s + (m.w + GAP) * (m.d + 1.6), 0);
-  const inner = Math.max(9, Math.min(64, Math.ceil(Math.sqrt(area * 1.4))));
-  const aisle = 1.7;
+  const inner = Math.max(8, Math.min(56, Math.ceil(Math.sqrt(area * 1.2))));
+  const aisle = 1.35;
   const packed = pack(mods, inner - 1.2, aisle);
   const W = Math.max(inner, packed.w + 1.6);
   // the counter keeps to its half of the room (a wider one would poke through the wall); staff stand in rows
@@ -350,7 +359,7 @@ function indoorPlan(key: string, place: PlaceId, items: TownItem[], decals: Deca
   const staffRows = Math.max(1, Math.ceil(staff.length / perRow));
   const front = 3.4 + (staffRows - 1) * 1.1; // entrance, counter and staff
   const wallRow = wallItems.length ? 0.6 : 0;
-  const D = Math.max(8, packed.d + front + 1.4 + wallRow);
+  const D = Math.max(7, packed.d + front + 1 + wallRow);
   const tallest = Math.max(2.4, ...items.map((it) => it.h + (it.spot === 'pedestal' ? 1 : it.spot === 'table' || it.spot === 'case' ? 1 : 0)));
   const b = new Parts(decals);
   frame(b, W, D);
@@ -384,7 +393,9 @@ function indoorPlan(key: string, place: PlaceId, items: TownItem[], decals: Deca
     title: def.title,
     w: W,
     d: D,
-    shell: { w: W + 0.5, d: D + 0.5, stories: 1, floorH, roof: 'flat', wallMat: place === 'bank' || place === 'city_hall' || place === 'museum' || place === 'library' ? 'stone' : 'plaster', wallColor, trimColor: trim, doorColor: trim, chimney: false, windows: true, sign: def.title.toUpperCase().slice(0, 28), doorAt: W / 4 > 3 ? W / 4 : 0 },
+    // a shop gets a pitched roof in a colour of its own (a narrow one gabled, a wide one hipped); a hall stays a
+    // civic flat-roofed block
+    shell: { w: W + 0.5, d: D + 0.5, stories: 1, floorH, ...(def.kind === 'shop' ? { roof: W <= 24 ? 'gable' : 'hip', pitch: W <= 24 ? 0.5 : 0.32, roofMat: 'shingle', roofColor: ROOFS[hashKey(key) % ROOFS.length] } : { roof: 'flat' }), wallMat: place === 'bank' || place === 'city_hall' || place === 'museum' || place === 'library' ? 'stone' : 'plaster', wallColor, trimColor: trim, doorColor: trim, chimney: false, windows: true, sign: def.title.toUpperCase().slice(0, 28), doorAt: W / 4 > 3 ? W / 4 : 0 },
     fittings: b.finish('fittings', { venue: key }),
     placed,
     surfaces,
@@ -409,16 +420,16 @@ function lotPlan(key: string, place: PlaceId, items: TownItem[], decals: Decals)
     ...tableMods([...by('shelf'), ...by('table'), ...by('rack')]),
     ...tableMods(by('case'), { glass: true }),
   ];
-  const area = mods.reduce((s, m) => s + (m.w + GAP) * (m.d + 3), 0);
-  const inner = Math.max(16, Math.min(150, Math.ceil(Math.sqrt(area * 1.3))));
-  const aisle = place === 'airport' ? 8 : 3;
+  const area = mods.reduce((s, m) => s + (m.w + GAP) * (m.d + 1.8), 0);
+  const inner = Math.max(14, Math.min(240, Math.ceil(Math.sqrt(area * 1.1))));
+  const aisle = place === 'airport' ? 5 : 1.8;
   const packed = pack(mods, inner - 2, aisle);
-  const W = Math.max(inner, packed.w + 3);
+  const W = Math.max(inner, packed.w + 2);
   const staff = by('person');
   // staff stand inside the fence, left of the gate, as many to a row as fit
   const lotRow = Math.max(1, Math.floor((W / 2 - 5 / 2 - 2.6) / 1.1));
-  const front = 5 + (staff.length ? 1.5 + (Math.ceil(staff.length / lotRow) - 1) * 1.2 : 0);
-  const D = Math.max(12, packed.d + front + 3);
+  const front = 3.6 + (staff.length ? 1.5 + (Math.ceil(staff.length / lotRow) - 1) * 1.2 : 0);
+  const D = Math.max(10, packed.d + front + 1.5);
   const b = new Parts(decals);
   frame(b, W, D);
   const placed: Placed[] = [];
@@ -449,9 +460,9 @@ function openPlan(key: string, place: PlaceId, items: TownItem[], decals: Decals
   const def = PLACES[place];
   const water = items.filter((it) => it.spot === 'water' || it.spot === 'tank' && Math.max(it.fx, it.fz) > 1.5);
   const rest = items.filter((it) => !water.includes(it));
-  const cellOf = (it: TownItem) => Math.max(2.2, Math.max(it.fx, it.fz) + 1.6);
-  const area = rest.reduce((s, it) => s + cellOf(it) ** 2, 0) * 1.25;
-  const W = Math.max(24, Math.min(170, Math.ceil(Math.sqrt(area * 1.4))));
+  const cellOf = (it: TownItem) => Math.max(1.7, Math.max(it.fx, it.fz) + 0.9);
+  const area = rest.reduce((s, it) => s + cellOf(it) ** 2, 0) * 1.08;
+  const W = Math.max(18, Math.min(230, Math.ceil(Math.sqrt(area * 1.1))));
   // rows of cells, each thing jittered within its cell
   const placed: Placed[] = [];
   const b = new Parts(decals);
@@ -471,7 +482,7 @@ function openPlan(key: string, place: PlaceId, items: TownItem[], decals: Decals
   }
   if (row.length) rows.push(row);
   const rowDepth = rows.map((r) => Math.max(...r.map((c) => cellOf(c.it))));
-  const D = Math.max(20, rowDepth.reduce((s, d) => s + d, 0) + 8);
+  const D = Math.max(14, rowDepth.reduce((s, d) => s + d, 0) + 4);
   z = -D / 2 + 1;
   rows.forEach((r, i) => {
     rowD = rowDepth[i];

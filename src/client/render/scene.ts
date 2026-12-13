@@ -19,7 +19,8 @@ import { SkyView, haloTexture } from './sky';
 import { tinted } from './tint';
 import type { TerrainField } from '../../shared/terrain/field';
 import type { CameraPose } from '../app/camera';
-import { FigureView } from './figure/view';
+import { FigureView, coarseFrom } from './figure/view';
+import { sculptFor } from './figure/cel';
 import { figureFor } from '../../shared/figure/items';
 
 /** How things with a code-drawn figure are shown: the original sprite, layered paper, folded origami, or 3D. */
@@ -46,7 +47,17 @@ export class SceneView {
   readonly structures = new Map<string, StructureView>();
   readonly figures = new Map<string, FigureView>();
   /** Crowded worlds (the Atlas) only draw things within this many metres of the camera. */
+  /**
+   * How far things are drawn in a crowded world (Infinity: everything). A thing's own distance grows with its
+   * size: small things within about `cullRadius`, `cullPerMetre` more for every metre of size, never past
+   * `cullFar`; structures out to `cullStructures`.
+   */
   cullRadius = Infinity;
+  cullPerMetre = 0;
+  cullFar = Infinity;
+  cullStructures = Infinity;
+  /** Each thing's size for culling (height or footprint, scaled), kept until its word or scale changes. */
+  private readonly sizeOf = new Map<string, { word: string; scale: number; size: number }>();
   /** Labels over the nearest things (the Atlas). */
   nameTags: NameTags | null = null;
   private labelModel: WorldModel | null = null;
@@ -196,10 +207,11 @@ export class SceneView {
       const pos = model.renderPos(e);
       let camDist = 0;
       if (cull < Infinity) {
-        // crowded worlds draw only what is near; a little slack before dropping a view stops flicker at the edge
+        // crowded worlds draw small things near and big things far (a cup is a dot at 60 m, a house is not); a
+        // little slack before dropping a view stops flicker at the edge
         const dx = pos[0] - cam.pos[0], dz = pos[2] - cam.pos[2];
         camDist = Math.sqrt(dx * dx + dz * dz);
-        const lim = e.structure ? cull * 1.6 : cull;
+        const lim = e.structure ? this.cullStructures : Math.min(this.cullFar, cull + this.sizeFor(e) * this.cullPerMetre);
         if (camDist > lim + 6) continue;
         if (camDist > lim && !this.views.has(e.id) && !this.figures.has(e.id) && !this.structures.has(e.id)) continue;
       }
@@ -243,7 +255,14 @@ export class SceneView {
           fv = undefined;
         }
         if (!fv) {
-          fv = new FigureView(e.id, fig, style, this.shadowTex);
+          // a sculpted model appears once one of its levels is ready (asked for now): near, the full one or the
+          // quick coarse one until the full one comes; far, the coarse one. Never the stand-in of separate parts
+          // (a mesh and a draw call per part: a street of them at once halves the frame rate)
+          if (style === 'cel') {
+            const far = camDist > coarseFrom(fig.heightM * e.scale);
+            if (!(far ? null : sculptFor(fig.key, camDist)) && !sculptFor(fig.key, camDist, true)) continue;
+          }
+          fv = new FigureView(e.id, fig, style, this.shadowTex, camDist, e.scale);
           this.figures.set(e.id, fv);
           this.scene.add(fv.root);
         }
@@ -340,6 +359,16 @@ export class SceneView {
    * decided on screen by the caller (which way the player last walked across the view), so turning the camera never
    * flips the character.
    */
+  /** A thing's size for how far it is drawn: its height or its footprint, whichever is bigger, as drawn. */
+  private sizeFor(e: Entity): number {
+    const hit = this.sizeOf.get(e.id);
+    if (hit && hit.word === e.word && hit.scale === e.scale) return hit.size;
+    const fig = figureFor(e.word);
+    const size = fig ? Math.max(fig.heightM, 2 * Math.max(fig.halfW, fig.halfD)) * e.scale : renderHeight(e);
+    this.sizeOf.set(e.id, { word: e.word, scale: e.scale, size });
+    return size;
+  }
+
   updateAvatar(player: PlayerState, visible: boolean, moving: boolean, faceDir: [number, number] | null, cam: CameraPose, dt: number): void {
     if (!this.avatar || !this.avatarEntity) return;
     const e = this.avatarEntity;
@@ -388,6 +417,8 @@ export class SceneView {
       // paper lies flat to the camera like the sprite avatar; 3D faces where it walks. The figure animates its own
       // walk, so it gets the feet position without the sprite bob.
       const shown: Entity = { ...e, yaw: (cam.yaw * 180) / Math.PI };
+      // the player walks by themselves (not by the engine), so the model is always free to walk and turn
+      this.avatarFigure.walk = 'face';
       this.avatarFigure.update(shown, [player.pos[0], player.pos[1], player.pos[2]], cam.yaw, cam.pitch, e.flip, 1, dt, null, this.groundView);
       return;
     }
