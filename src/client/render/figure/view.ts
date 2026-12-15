@@ -9,7 +9,7 @@
 import * as THREE from 'three';
 import type { Entity, Vec3 } from '../../../shared/types';
 import type { Figure } from '../../../shared/figure/types';
-import { Animator, type Expr } from '../../../shared/figure/anim';
+import { Animator, type Expr, type Pose } from '../../../shared/figure/anim';
 import { flipFor, lerpAngle, yawAlong } from '../../../shared/engine/facing';
 import { PaperFigure } from './paper';
 import type { GroundView } from '../sprites';
@@ -22,6 +22,8 @@ export type FigureStyle = 'paper' | 'origami' | 'toon' | 'cel';
 const DEG = Math.PI / 180;
 const SHADOW = new THREE.CircleGeometry(0.5, 28).rotateX(-Math.PI / 2);
 const UP = new THREE.Vector3(0, 1, 0);
+/** No clip at all: the rest pose. */
+const STILL: Pose = { j: {}, root: [0, 0, 0], rootRot: [0, 0, 0] };
 
 /** Screen pixels a thing one metre across covers one metre away (the viewport's height over the view's angle);
  *  the scene keeps it up to date. Detail goes by how big a thing looks, not how far it is. */
@@ -101,6 +103,9 @@ export class FigureView {
   followYaw = true;
   /** No ground shadow (the first-person arms, which ride the camera). */
   noShadow = false;
+  /** Plays no animation (the first-person arms): it stands exactly in its part poses, so what is drawn is what
+   *  their stance was checked in. */
+  still = false;
   /** The oval shadow sits in this holder, which tilts with the ground's slope. */
   private readonly shadowTilt = new THREE.Group();
 
@@ -217,7 +222,7 @@ export class FigureView {
     this.clock += dt;
     // the entity's own part poses (a door left open, a spinning propeller, a piece taken off) on top of the clip
     this.animator.held = e.pose ? Object.keys(e.pose) : null;
-    const clip = this.animator.pose();
+    const clip = this.still ? STILL : this.animator.pose();
     const pose = { ...clip, j: { ...clip.j }, t: clip.t ? { ...clip.t } : undefined, sc: clip.sc ? { ...clip.sc } : undefined };
     applyOverrides(pose, partOverrides(e, this.clock, this.fig));
     if (this.seated && this.fig.rig === 'biped') this.sit(pose);

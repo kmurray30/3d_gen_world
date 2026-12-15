@@ -23,8 +23,9 @@ export function restFacing(e: Pick<Entity, 'yaw' | 'flip'>, fig: Pick<Figure, 'v
 
 /** Joint deltas for the animator from the entity's part poses, at clock `time` (spinning parts keep turning).
  *  Parts that came off (`off_<name>`) are hidden. With the figure, movers that start on (and were never
- *  operated) show on. */
-export function partOverrides(e: Pick<Entity, 'pose' | 'state'>, time: number, fig?: Figure): { j: Record<string, Vec3>; t: Record<string, Vec3>; sc: Record<string, number> } {
+ *  operated) show on; `spin` puts each such spinning part that many degrees round instead of where `time` has
+ *  turned it (to see the whole of its sweep). */
+export function partOverrides(e: Pick<Entity, 'pose' | 'state'>, time: number, fig?: Figure, spin?: number): { j: Record<string, Vec3>; t: Record<string, Vec3>; sc: Record<string, number> } {
   const j: Record<string, Vec3> = {};
   const t: Record<string, Vec3> = {};
   const sc: Record<string, number> = {};
@@ -36,7 +37,7 @@ export function partOverrides(e: Pick<Entity, 'pose' | 'state'>, time: number, f
       const v = (k: number): Vec3 => [ax === 'x' ? k : 0, ax === 'y' ? k : 0, ax === 'z' ? k : 0];
       if (m.kind === 'swing') j[p.name] = v(m.amount ?? 100);
       else if (m.kind === 'slide') t[p.name] = v(m.amount ?? 0.3);
-      else if (m.kind === 'spin') j[p.name] = v((m.amount ?? 720) * time);
+      else if (m.kind === 'spin') j[p.name] = v(spin ?? (m.amount ?? 720) * time);
     }
   }
   for (const [name, p] of Object.entries(e.pose ?? {})) {

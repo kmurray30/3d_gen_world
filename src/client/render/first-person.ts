@@ -1,19 +1,19 @@
 import * as THREE from 'three';
 import type { Entity } from '../../shared/types';
-import { figureFor } from '../../shared/figure/items';
+import { figureFor, registerFigure } from '../../shared/figure/items';
 import type { CameraPose } from '../app/camera';
 import { FigureView } from './figure/view';
-import { armStance, hasArms } from './figure/arm-stance';
+import { ARM_SWAY, armStance, armsFigure, hasArms } from './figure/arm-stance';
 
 /** Their outlines a fifth as thick as the figure's own: about 3 pixels a hand's breadth from the eye. */
 const INK = 0.2;
 
 /**
  * First person: the player's own arms, and whatever their hands hold, at the bottom of the view like any game's.
- * A copy of the avatar's figure, its head folded away and its arms in the ready stance (arm-stance.ts), rides the
- * camera in a little scene of its own that is drawn over the world after the world's depth is cleared, so a hand
- * never goes into a wall. `rig` turns and places the figure for the stance; `bob` sways it as the player walks and
- * lags it a little as they turn; `holder` follows the camera exactly.
+ * The avatar's arms as a figure of their own (arm-stance.ts), in the ready stance and playing no animation, ride
+ * the camera in a little scene of their own that is drawn over the world after the world's depth is cleared, so a
+ * hand never goes into a wall. `rig` turns and places the figure for the stance; `bob` sways it as the player walks
+ * and lags it a little as they turn (by ARM_SWAY); `holder` follows the camera exactly.
  */
 export class FirstPersonArms {
   private readonly scene = new THREE.Scene();
@@ -47,13 +47,14 @@ export class FirstPersonArms {
    * sprites looks use folded paper), swaying with the walk while `moving`.
    */
   update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, camera: THREE.PerspectiveCamera, dt: number): void {
-    const fig = show && avatar ? figureFor(avatar.word) : null;
-    if (!avatar || !fig || !hasArms(fig)) {
+    const person = show && avatar ? figureFor(avatar.word) : null;
+    if (!avatar || !person || !hasArms(person)) {
       this.holder.visible = false;
       this.lastYaw = null;
       return;
     }
     this.clock += dt;
+    const fig = armsFigure(person);
     const style = look === 'origami' || look === 'toon' || look === 'cel' ? look : 'origami';
     if (this.view && (this.view.fig !== fig || this.view.style !== style)) {
       this.rig.remove(this.view.root);
@@ -61,8 +62,11 @@ export class FirstPersonArms {
       this.view = null;
     }
     if (!this.view) {
+      // the cel look's sculptor looks a figure up by its key
+      registerFigure(fig);
       this.view = new FigureView('player-arms', fig, style, this.shadowTex, 0, 1, INK);
       this.view.noShadow = true;
+      this.view.still = true;
       this.rig.add(this.view.root);
       this.stanceFor = '';
     }
@@ -71,14 +75,15 @@ export class FirstPersonArms {
     const shape = `${Math.round(camera.aspect * 20)}|${camera.fov}`;
     if (shape !== this.stanceFor) {
       this.stanceFor = shape;
-      const stance = armStance(fig, { aspect: camera.aspect, fov: camera.fov, near: camera.near });
+      const stance = armStance(person, { aspect: camera.aspect, fov: camera.fov, near: camera.near });
       this.stancePose = stance.pose;
       this.rig.scale.setScalar(stance.scale);
       this.rig.rotation.set(0, Math.PI, 0);
       this.rig.position.set(...stance.at);
     }
-    // the figure stands still at the rig's origin: its idle clip breathes, the walk sway is ours
-    const e: Entity = { ...avatar, id: 'player-arms', pose: this.stancePose, yaw: 0, flip: false, scale: 1, hidden: false, alpha: 1 };
+    // the arms stand exactly in the stance at the rig's origin (with no state of their own, so their movers start
+    // as the stance was checked with): the sway is ours
+    const e: Entity = { ...avatar, id: 'player-arms', word: fig.key, pose: this.stancePose, state: {}, yaw: 0, flip: false, scale: 1, hidden: false, alpha: 1 };
     this.view.camDistance = 0;
     this.view.priority = 0;
     this.view.update(e, [0, 0, 0], cam.yaw, cam.pitch, false, 1, dt, null);
@@ -88,8 +93,12 @@ export class FirstPersonArms {
     const step = this.phase * 9;
     const turn = this.lastYaw === null || dt <= 0 ? 0 : Math.atan2(Math.sin(cam.yaw - this.lastYaw), Math.cos(cam.yaw - this.lastYaw)) / dt;
     this.lastYaw = cam.yaw;
-    this.sway += (Math.max(-0.02, Math.min(0.02, turn * 0.006)) - this.sway) * Math.min(1, dt * 10);
-    this.bob.position.set(Math.sin(step) * 0.012 * this.walk + this.sway, -Math.abs(Math.cos(step)) * 0.014 * this.walk + Math.sin(this.clock * 1.7) * 0.003, 0);
+    this.sway += (Math.max(-ARM_SWAY.turn, Math.min(ARM_SWAY.turn, turn * 0.006)) - this.sway) * Math.min(1, dt * 10);
+    this.bob.position.set(
+      Math.sin(step) * ARM_SWAY.step * this.walk + this.sway,
+      -Math.abs(Math.cos(step)) * ARM_SWAY.dip * this.walk + Math.sin(this.clock * 1.7) * ARM_SWAY.breath,
+      0,
+    );
     this.holder.visible = true;
   }
 

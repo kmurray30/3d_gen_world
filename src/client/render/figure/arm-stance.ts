@@ -1,14 +1,20 @@
 /**
- * First person: how the player's own arms stand and where they sit, so they read like any game's (the forearms
- * coming in from the lower corners, the hands a little below and either side of the middle of the view) on a
- * laptop and on a phone held upright, whatever the avatar, and so nothing in their hands blocks the middle of the
- * view. Pure figure math (no three.js): the first-person view poses and places a copy of the avatar's figure by it.
+ * First person: the player's own arms, and what their hands hold, at the bottom of the view like any game's (the
+ * forearms coming in from the lower corners, the hands a little below and either side of the middle), on a laptop
+ * and on a phone held either way, whatever the avatar, with nothing they hold blocking the middle of the view.
+ *
+ * Pure figure math (no three.js). The arms are a figure of their own (`armsFigure`): the avatar's two arms with all
+ * they hold and wear, nothing else (no head, body or legs to come into view). `armStance` poses them and says how
+ * to scale and place them in the camera's space; first-person.ts draws them so, playing no animation, so what is
+ * drawn is exactly what is checked here.
  */
 import type { PartPose, Vec3 } from '../../../shared/types';
+import { PLAYER_EYE_HEIGHT } from '../../../shared/types';
 import type { FigPart, Figure } from '../../../shared/figure/types';
-import { add, apply, shapePoints, solve } from '../../../shared/figure/math';
+import { add, apply, euler, measure, mul, shapePoints, solve } from '../../../shared/figure/math';
+import { partOverrides } from '../../../shared/figure/pose';
 
-/** A person's head (folded away in first person) and both arms down to the hands. */
+/** A person's head (where their eyes are) and both arms down to the hands. */
 const NEEDS = ['head', 'armR', 'armL', 'foreR', 'foreL', 'handR', 'handL'];
 
 /** Whether a figure has a person's arms to show in first person. */
@@ -18,52 +24,127 @@ export function hasArms(fig: Figure): boolean {
   return NEEDS.every((n) => names.has(n));
 }
 
-/** The arms are drawn as if their owner were this tall, whatever the avatar, so they sit where an adult's would
- *  under the eye (which is always PLAYER_EYE_HEIGHT up). */
-const HEIGHT = 1.75;
+/** A part and everything hanging off it, in figure order. */
+function below(fig: Figure, name: string): FigPart[] {
+  const keep = new Set([name]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of fig.parts)
+      if (p.parent && keep.has(p.parent) && !keep.has(p.name)) {
+        keep.add(p.name);
+        grew = true;
+      }
+  }
+  return fig.parts.filter((p) => keep.has(p.name));
+}
+
+/** The turns that stand a person straight: every part but the arms (and what hangs off them) turned back to no
+ *  turn at all (a hunchback's or a gorilla's lean, a pianist's hips turned to the keys). */
+function straight(fig: Figure): Record<string, Vec3> {
+  const arms = new Set([...below(fig, 'armL'), ...below(fig, 'armR')].map((p) => p.name));
+  const j: Record<string, Vec3> = {};
+  for (const p of fig.parts) if (p.rot && !arms.has(p.name)) j[p.name] = [-p.rot[0], -p.rot[1], -p.rot[2]];
+  return j;
+}
+
+/** Where a person's eyes are (the middle of the head) with them standing straight, in their figure's space. */
+function eyeOf(fig: Figure): Vec3 {
+  const head = fig.parts.find((p) => p.name === 'head');
+  const f = head ? solve(fig, { j: straight(fig) }).get('head') : undefined;
+  if (!head || !f) return [0, fig.heightM * 0.9, 0];
+  return add(f.T, apply(f.R, head.off ?? [0, 0, 0]));
+}
+
+const armsCache = new WeakMap<Figure, Figure>();
 
 /**
- * The ready stance on a wide screen and on a phone held upright: the upper arms turned forward (`arm`, degrees
- * from hanging) and in (`in`), the elbows bent (`elbow`), and the figure moved `fwd` metres along the view and `up`
- * metres up from having its eyes (the middle of its head) at the camera. Searched for on the boy, girl, man, woman
- * and knight: on a laptop (70° tall, 16:9) both hands sit 14-19° below the middle of the view and 21-24° either
- * side, 0.40-0.46 m out, the forearms coming in from the lower corners; on a phone (80° tall, 390 by 844) 20-24°
- * below and 12-14° either side, 0.51-0.56 m out, with the shoulders (and a knight's pauldrons) kept below the
- * view. Screens in between blend the two by their shape.
+ * A person's arms as a figure of their own (key `<person>~arms`): both arms with all they hold and wear, each hung
+ * from where its shoulder is with the person standing straight, so an arm's turn is a turn in the figure's own
+ * space whatever the person's posture. It keeps the person's rig and height, so the cel look sculpts and outlines
+ * it like the person.
  */
-const WIDE = { arm: 85, elbow: 30, in: 10, fwd: 0.05, up: 0.06 };
-const TALL = { arm: 85, elbow: 50, in: 20, fwd: 0.2, up: -0.09 };
+export function armsFigure(fig: Figure): Figure {
+  const hit = armsCache.get(fig);
+  if (hit) return hit;
+  const frames = solve(fig, { j: straight(fig) });
+  const parts: FigPart[] = [];
+  for (const side of ['L', 'R'] as const) {
+    const top = `arm${side}`;
+    for (const p of below(fig, top)) parts.push(p.name === top ? { ...p, parent: undefined, at: frames.get(top)!.T } : p);
+  }
+  const arms: Figure = { ...measure({ key: `${fig.key}~arms`, view: fig.view, rig: fig.rig, group: fig.group, edge: fig.edge, parts }), heightM: fig.heightM };
+  armsCache.set(fig, arms);
+  return arms;
+}
+
+/**
+ * The ready stance on a wide screen and on a phone held upright. The person is scaled so their eyes are at the
+ * camera's eye height and placed with them `fwd` metres along the view and `up` metres up from the camera; each
+ * hand's middle is then brought to `side` degrees either side of the middle of the view, `down` degrees below it and
+ * `depth` metres out, by turning the upper arm forward and in and bending the elbow, starting from the upper arm
+ * turned forward `arm` degrees from hanging and in `in` degrees and the elbow bent `elbow` degrees (the shape found
+ * for the everyday people: the forearms coming in from the lower corners, the shoulders below the view). On a phone
+ * held upright the view is narrow, so the hands are held further out (and the person stood further forward to reach
+ * them) to keep them from crowding it. Screens in between blend the two by their shape.
+ */
+const WIDE = { side: 22, down: 16, depth: 0.48, fwd: 0.05, up: 0.06, arm: 85, elbow: 30, in: 10 };
+const TALL = { side: 13, down: 23, depth: 0.66, fwd: 0.34, up: -0.12, arm: 90, elbow: 60, in: 25 };
 /** The width over height at which the stance is all TALL, and all WIDE. */
 const TALL_AT = 0.6;
 const WIDE_AT = 1.3;
+/** A person's eyes are taken to be at least this high (metres): a guard against a figure with no height. */
+const LOWEST_EYE = 0.05;
+/** How far the arm turns may go in reaching for the hands' spot (degrees): forward, in, and the elbow's bend. */
+const REACH_LO = [0, -30, 0];
+const REACH_HI = [130, 70, 145];
 
 /**
- * An arm holding something big (a shield, a tray, a sign, a surfboard) is lowered in steps, LOWER degrees and
- * turned OUT degrees further out each, until what it holds covers no more than COVER of the view and none of its
- * middle (MID_X of the half-width either side, MID_Y of the half-height up and down), or it has gone MAX_STEPS.
+ * What an arm holds must cover no more than COVER of the view, and neither it nor the arm itself (a gorilla's great
+ * hands) any of its middle: MID_X of the half-width either side and MID_Y of the half-height up and down (past
+ * WIDEST, width over height, the middle gets no wider, so a wide screen does not move arms a laptop's would keep).
+ * If they do, the forearm is first rolled (a turn of the wrist, each of ROLLS degrees in turn, the hand staying
+ * where it is) to turn what it holds out of the way: a sword's blade away from the middle, a clipboard edge on. If
+ * no roll will do, the hand is moved a step toward the lower outer corner of the view (the arm reaching for it
+ * there) and the rolls tried again, until all is clear or it has gone MAX_STEPS: CORNER_AT steps bring the hand's
+ * middle to the corner, the steps after take it on past (a shield, a tray, a sign, a surfboard).
  */
-const LOWER = 10;
-const OUT = 3;
+const ROLLS = [0, 30, -30, 60, -60, 90, -90];
 const MAX_STEPS = 6;
+const CORNER_AT = 4;
 const COVER = 0.12;
 const MID_X = 0.2;
 const MID_Y = 0.25;
+const WIDEST = 16 / 9;
 /** The view is sampled on a grid this many points across and down. */
 const GRID_X = 32;
 const GRID_Y = 18;
+/** A spinning part is checked at this many turns round its sweep. */
+const SPIN_SAMPLES = 8;
 
 /** How the person kit hangs an arm (degrees): the stance's turns are from these, whatever pose the figure was made in. */
 const HANG_Z = 6;
 
+/**
+ * How far the arms sway, metres in the camera's space: side to side with each step (`step`) and lagging after the
+ * view as it turns (`turn`, at most), down with each step (`dip`) and up and down with a breath (`breath`).
+ * first-person.ts sways them so. What they hold is kept out of the middle wherever the steps and breaths take it;
+ * the lag of a quick turn is left out, as it lasts only as long as the turn.
+ */
+export const ARM_SWAY = { step: 0.012, turn: 0.02, dip: 0.014, breath: 0.003 };
+
 export interface ArmStance {
-  /** Part poses for the arms' figure: the head folded away, each arm turned to its stance from its own rest. */
+  /** The arms to draw: `armsFigure` of the person. */
+  fig: Figure;
+  /** Part poses for the arms figure: each arm turned to its stance from its own rest. */
   pose: Record<string, PartPose>;
   /** The figure in the camera's space (which looks down -z): scaled by `scale`, turned half round to look the way
    *  the camera looks, then moved by `at`. */
   scale: number;
   at: Vec3;
-  /** How many steps each arm was lowered to keep what it holds out of the way. */
+  /** How many steps each hand was moved toward the corner of the view, and how far (degrees) its forearm was
+   *  rolled, to keep it and what it holds out of the way. */
   lowered: { L: number; R: number };
+  rolled: { L: number; R: number };
 }
 
 export interface ArmView {
@@ -75,21 +156,22 @@ export interface ArmView {
   near: number;
 }
 
-/** What hangs off an arm below the elbow: the things its hand holds and what is strapped to its forearm. */
-function heldBy(fig: Figure, side: 'L' | 'R'): FigPart[] {
-  const byName = new Map(fig.parts.map((p) => [p.name, p]));
+/** An arm's solids as drawn (not its paper-only details), and which of them are what it holds (or has strapped to
+ *  it or wears): all but the arm, forearm and hand themselves. */
+function sideOf(arms: Figure, side: 'L' | 'R'): { solids: FigPart[]; held: Set<FigPart> } {
   const own = new Set([`arm${side}`, `fore${side}`, `hand${side}`]);
-  return fig.parts.filter((p) => {
-    if (own.has(p.name) || p.scale === 0 || p.only === 'paper') return false;
-    for (let n = p.parent; n; n = byName.get(n)?.parent) if (n === `fore${side}` || n === `hand${side}`) return true;
-    return false;
-  });
+  const solids = below(arms, `arm${side}`).filter((p) => p.only !== 'paper');
+  return { solids, held: new Set(solids.filter((p) => !own.has(p.name))) };
 }
 
 type P2 = [number, number];
 
 /** The convex hull of points, anticlockwise (none if they are fewer than three or all in a line). */
 function hull(pts: P2[]): P2[] {
+  return hullOf(pts.length > 48 ? outer(pts) : pts);
+}
+
+function hullOf(pts: P2[]): P2[] {
   const p = [...pts].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   if (p.length < 3) return [];
   const cross = (o: P2, a: P2, b: P2) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
@@ -106,6 +188,32 @@ function hull(pts: P2[]): P2[] {
   }
   const h = lower.slice(0, -1).concat(upper.slice(0, -1));
   return h.length >= 3 ? h : [];
+}
+
+/** The points that can be on the hull: the furthest along each axis and diagonal make an octagon, and what is
+ *  strictly inside it cannot be (most of the points of a solid seen whole). */
+function outer(pts: P2[]): P2[] {
+  // the furthest point along x, -x, y, -y, x+y, -x-y, x-y and y-x
+  const best: P2[] = new Array(8).fill(pts[0]);
+  const at = new Array(8).fill(-Infinity);
+  for (const q of pts) {
+    const k = [q[0], -q[0], q[1], -q[1], q[0] + q[1], -q[0] - q[1], q[0] - q[1], q[1] - q[0]];
+    for (let i = 0; i < 8; i++)
+      if (k[i] > at[i]) {
+        at[i] = k[i];
+        best[i] = q;
+      }
+  }
+  const oct = hullOf(best);
+  if (oct.length < 3) return [...pts];
+  return pts.filter((q) => {
+    for (let i = 0; i < oct.length; i++) {
+      const a = oct[i];
+      const b = oct[(i + 1) % oct.length];
+      if ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]) <= 0) return true;
+    }
+    return false;
+  });
 }
 
 /** Whether a convex outline (anticlockwise) reaches into the rectangle |x| < w, |y| < h: no axis separates them
@@ -135,7 +243,7 @@ function inside(h: P2[], x: number, y: number): boolean {
 /** Every so many of a solid's points, at most CUT_POINTS of them (an odd step, so the rings of a round solid's
  *  points are not all picked at the same angle): enough to find where it crosses the near plane. A long handle
  *  reaching back past the eye would otherwise pair up hundreds of points on either side. */
-const CUT_POINTS = 40;
+const CUT_POINTS = 24;
 function thin(pts: Vec3[]): Vec3[] {
   if (pts.length <= CUT_POINTS) return pts;
   let step = Math.ceil(pts.length / CUT_POINTS);
@@ -144,90 +252,220 @@ function thin(pts: Vec3[]): Vec3[] {
 }
 
 /**
- * Where a solid's points land on the screen (-1 to 1 across and up), the solid cut off at the near plane: what is
- * behind it is not drawn, and the cut edge is where its edges cross the plane.
+ * Where a solid's points land on the screen (-1 to 1 across and up) when moved by each of `shifts` (across and up,
+ * in the camera's space), the solid cut off at the near plane: what is behind it is not drawn, and the cut edge is
+ * where its edges cross the plane. A shift across and up moves nothing through the plane, so the solid is cut once,
+ * and of the cut only its outline is kept.
  */
-function onScreen(pts: Vec3[], view: ArmView): P2[] {
+function onScreen(pts: Vec3[], view: ArmView, shifts: Vec3[]): P2[] {
   const tanY = Math.tan((view.fov * Math.PI) / 360);
   const tanX = tanY * view.aspect;
   const front = pts.filter((p) => -p[2] >= view.near);
   const behind = pts.filter((p) => -p[2] < view.near);
-  const seen = [...front];
-  if (behind.length && front.length)
+  let seen = front;
+  if (behind.length && front.length) {
+    const cut: P2[] = [];
     for (const a of thin(front))
       for (const b of thin(behind)) {
         const t = (-view.near - a[2]) / (b[2] - a[2]);
-        seen.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, -view.near]);
+        cut.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
       }
-  return seen.map((p) => [p[0] / -p[2] / tanX, p[1] / -p[2] / tanY]);
+    const edge = hull(cut);
+    seen = front.concat((edge.length ? edge : cut).map((c): Vec3 => [c[0], c[1], -view.near]));
+  }
+  const out: P2[] = [];
+  for (const d of shifts) for (const p of seen) out.push([(p[0] + d[0]) / -p[2] / tanX, (p[1] + d[1]) / -p[2] / tanY]);
+  return out;
 }
 
-/** Points on a part's solid in its joint frame, its own scale included (the solid styles scale it about `off`). */
-function pointsOf(p: FigPart): Vec3[] {
-  const pts = shapePoints(p);
-  const s = p.scale;
-  if (s === undefined || s === 1) return pts;
-  const o = p.off ?? [0, 0, 0];
-  return pts.map((q) => [o[0] + (q[0] - o[0]) * s, o[1] + (q[1] - o[1]) * s, o[2] + (q[2] - o[2]) * s]);
+/**
+ * Whether points (each moved by every one of `shifts`) all lie beyond one face of the pyramid from the eye |x| <= a
+ * (-z), |y| <= b (-z), -z >= near: then nothing of their solid can be seen in it, and its outline need not be made.
+ */
+function beyond(pts: Vec3[], shifts: Vec3[], a: number, b: number, near: number): boolean {
+  const m = [Infinity, Infinity, Infinity, Infinity, Infinity];
+  for (const p of pts) {
+    m[0] = Math.min(m[0], p[0] + a * p[2]);
+    m[1] = Math.min(m[1], -p[0] + a * p[2]);
+    m[2] = Math.min(m[2], p[1] + b * p[2]);
+    m[3] = Math.min(m[3], -p[1] + b * p[2]);
+    m[4] = Math.min(m[4], p[2] + near);
+  }
+  const dx = shifts.map((d) => d[0]);
+  const dy = shifts.map((d) => d[1]);
+  return m[0] + Math.min(...dx) > 0 || m[1] - Math.max(...dx) > 0 || m[2] + Math.min(...dy) > 0 || m[3] - Math.max(...dy) > 0 || m[4] > 0;
 }
 
-/** The middle of a figure's head as it stands at rest, in its own space (feet at the origin, facing +z). */
-function headMiddle(fig: Figure): Vec3 {
-  const head = fig.parts.find((p) => p.name === 'head');
-  const f = head ? solve(fig).get('head') : undefined;
-  if (!head || !f) return [0, fig.heightM * 0.9, 0];
-  return add(f.T, apply(f.R, head.off ?? [0, 0, 0]));
+/** The corners of the sway (see ARM_SWAY): every offset the arms are drawn at lies between them. */
+const SWAY_CORNERS: Vec3[] = (() => {
+  const out: Vec3[] = [];
+  for (const dx of [-ARM_SWAY.step, ARM_SWAY.step]) for (const dy of [-(ARM_SWAY.dip + ARM_SWAY.breath), ARM_SWAY.breath]) out.push([dx, dy, 0]);
+  return out;
+})();
+
+/** Solves the 3 by 3 system m x = v (Cramer's rule), or null when it has no single answer. */
+function solve3(m: number[][], v: number[]): number[] | null {
+  const det = (a: number[][]) => a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0]) + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+  const d = det(m);
+  if (!Number.isFinite(d) || Math.abs(d) < 1e-18) return null;
+  return [0, 1, 2].map((k) => det(m.map((row, i) => row.map((x, j) => (j === k ? v[i] : x)))) / d);
 }
 
-/** The stance and place of a figure's arms in first person on a view of this shape. */
+/**
+ * The turns (within lo to hi) from `start` that bring `reach(turns)` to `target`, or as near it as they can go:
+ * damped least squares, the slopes measured by nudging each turn half a degree.
+ */
+function reachFor(reach: (q: number[]) => Vec3, target: Vec3, start: number[], lo: number[], hi: number[]): number[] {
+  const clampTo = (q: number[]) => q.map((v, k) => Math.max(lo[k], Math.min(hi[k], v)));
+  const miss = (q: number[]): Vec3 => {
+    const p = reach(q);
+    return [p[0] - target[0], p[1] - target[1], p[2] - target[2]];
+  };
+  const size = (r: Vec3) => Math.hypot(r[0], r[1], r[2]);
+  let q = clampTo(start);
+  let r = miss(q);
+  let damp = 1e-3;
+  for (let it = 0; it < 40 && size(r) > 1e-4; it++) {
+    const cols = [0, 1, 2].map((k) => {
+      const n = [...q];
+      n[k] += 0.5;
+      const rn = miss(n);
+      return [0, 1, 2].map((i) => (rn[i] - r[i]) / 0.5);
+    });
+    const dot = (a: number[], b: number[]) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const m = cols.map((a, i) => cols.map((b, j) => dot(a, b) * (i === j ? 1 + damp : 1)));
+    const step = solve3(m, cols.map((a) => -dot(a, r)));
+    if (!step) break;
+    const next = clampTo(q.map((v, k) => v + Math.max(-20, Math.min(20, step[k]))));
+    const rn = miss(next);
+    if (size(rn) < size(r)) {
+      q = next;
+      r = rn;
+      damp = Math.max(1e-6, damp * 0.3);
+    } else if ((damp *= 10) > 1e6) break;
+  }
+  return q;
+}
+
+/** The stance and place of a person's arms in first person on a view of this shape. */
 export function armStance(fig: Figure, view: ArmView): ArmStance {
+  const arms = armsFigure(fig);
   const t = Math.max(0, Math.min(1, (view.aspect - TALL_AT) / (WIDE_AT - TALL_AT)));
   const mix = (key: keyof typeof WIDE): number => TALL[key] + (WIDE[key] - TALL[key]) * t;
-  const scale = HEIGHT / fig.heightM;
-  const eye = headMiddle(fig);
+  const eye = eyeOf(fig);
+  const scale = PLAYER_EYE_HEIGHT / Math.max(LOWEST_EYE, eye[1]);
   const at: Vec3 = [eye[0] * scale, -eye[1] * scale + mix('up'), eye[2] * scale - mix('fwd')];
   // figure space to the camera's: scaled, turned half round (the figure faces +z, the camera looks down -z), moved
   const toCamera = (p: Vec3): Vec3 => [-p[0] * scale + at[0], p[1] * scale + at[1], -p[2] * scale + at[2]];
-  const byName = new Map(fig.parts.map((p) => [p.name, p]));
-  const arm = mix('arm');
-  const elbow = mix('elbow');
-  const inward = mix('in');
-  // the turns that put an arm in the stance (lowered `step` times) from whatever pose its figure was made in (a
-  // boxer's guard, a waiter's tray): the arm's own rest turn is taken back off
-  const turns = (side: 'L' | 'R', step: number): Record<string, Vec3> => {
-    const toward = side === 'R' ? 1 : -1;
-    const want: Record<string, Vec3> = {
-      [`arm${side}`]: [-(arm - LOWER * step), 0, toward * (inward - OUT * step - HANG_Z)],
-      [`fore${side}`]: [-elbow, 0, 0],
-    };
-    const out: Record<string, Vec3> = {};
+  const tanY = Math.tan((view.fov * Math.PI) / 360);
+  const tanX = tanY * view.aspect;
+  const byName = new Map(arms.parts.map((p) => [p.name, p]));
+  // an arm's turns: forward `a` degrees from hanging, in `z`, and the elbow bent `b`, in the figure's own space
+  const armTurn = (side: 'L' | 'R', a: number, z: number): Vec3 => [-a, 0, (side === 'R' ? 1 : -1) * (z - HANG_Z)];
+  const foreTurn = (side: 'L' | 'R', b: number, roll = 0): Vec3 => [-b, (side === 'R' ? 1 : -1) * roll, 0];
+  // the middle of a hand, in the camera's space, with its arm so
+  const handAt = (side: 'L' | 'R', [a, z, b]: number[]): Vec3 => {
+    const arm = byName.get(`arm${side}`)!;
+    const fore = byName.get(`fore${side}`)!;
+    const hand = byName.get(`hand${side}`)!;
+    const Ra = euler(armTurn(side, a, z));
+    const Rf = mul(Ra, euler(foreTurn(side, b)));
+    const Rh = mul(Rf, euler(hand.rot));
+    return toCamera(add(add(add(arm.at, apply(Ra, fore.at)), apply(Rf, hand.at)), apply(Rh, hand.off ?? [0, 0, 0])));
+  };
+  // each arm reaches for its hand's spot (the right hand to the right of the middle of the view: the figure is
+  // turned half round, so its right is the camera's right), moved `step` steps toward the lower outer corner
+  const deg = Math.PI / 180;
+  const depth = mix('depth');
+  const corner = [Math.atan(tanX) / deg, Math.atan(tanY) / deg];
+  const reaches: Record<'L' | 'R', number[][]> = { L: [], R: [] };
+  const reached = (side: 'L' | 'R', step: number): number[] => {
+    const done = reaches[side][step];
+    if (done) return done;
+    const f = step / CORNER_AT;
+    const across = mix('side') + (corner[0] - mix('side')) * f;
+    const down = mix('down') + (corner[1] - mix('down')) * f;
+    const target: Vec3 = [(side === 'R' ? 1 : -1) * depth * Math.tan(across * deg), -depth * Math.tan(down * deg), -depth];
+    const start = step ? reached(side, step - 1) : [mix('arm'), mix('in'), mix('elbow')];
+    return (reaches[side][step] = reachFor((q) => handAt(side, q), target, start, REACH_LO, REACH_HI));
+  };
+  // the turns that put an arm in its stance (its hand moved `step` steps, the forearm rolled `roll` degrees) from
+  // whatever pose its figure was made in (a boxer's guard, a waiter's tray): the arm's own rest turn is taken back off
+  const turns = (side: 'L' | 'R', step: number, roll: number): Record<string, PartPose> => {
+    const [a, z, b] = reached(side, step);
+    const want: Record<string, Vec3> = { [`arm${side}`]: armTurn(side, a, z), [`fore${side}`]: foreTurn(side, b, roll) };
+    const out: Record<string, PartPose> = {};
     for (const [name, w] of Object.entries(want)) {
       const rest = byName.get(name)?.rot ?? [0, 0, 0];
-      out[name] = [w[0] - rest[0], w[1] - rest[1], w[2] - rest[2]];
+      out[name] = { r: [w[0] - rest[0], w[1] - rest[1], w[2] - rest[2]] };
     }
     return out;
   };
-  // whether what an arm holds is out of the way at this step
-  const clear = (side: 'L' | 'R', held: FigPart[], step: number): boolean => {
-    const frames = solve(fig, { j: turns(side, step) });
-    const shapes = held.map((p) => {
-      const f = frames.get(p.name)!;
-      return hull(onScreen(pointsOf(p).map((q) => toCamera(add(f.T, apply(f.R, q)))), view));
-    });
-    if (shapes.some((h) => reachesMiddle(h, MID_X, MID_Y))) return false;
-    let covered = 0;
-    for (let i = 0; i < GRID_X; i++)
-      for (let k = 0; k < GRID_Y; k++) if (shapes.some((h) => inside(h, -1 + (2 * i + 1) / GRID_X, -1 + (2 * k + 1) / GRID_Y))) covered++;
-    return covered <= COVER * GRID_X * GRID_Y;
+  const midX = (MID_X * Math.min(view.aspect, WIDEST)) / view.aspect;
+  const solids = new Map<FigPart, Vec3[]>();
+  const solid = (p: FigPart): Vec3[] => {
+    let pts = solids.get(p);
+    if (!pts) solids.set(p, (pts = shapePoints(p)));
+    return pts;
   };
-  const pose: Record<string, PartPose> = { head: { s: 0 } };
+  // whether an arm and what it holds are out of the way, lowered `step` times and rolled `roll` degrees: posed as
+  // drawn (the stance, and any of its parts that start moved: a laptop's lid open, a propeller spinning through its
+  // whole sweep), wherever the steps and breaths sway it
+  const clear = (side: 'L' | 'R', solids: FigPart[], held: Set<FigPart>, step: number, roll: number): boolean => {
+    const e = { pose: turns(side, step, roll), state: {} };
+    const spins = solids.some((p) => p.mover?.on && p.mover.kind === 'spin');
+    const pts = new Map<FigPart, Vec3[]>(solids.map((p) => [p, []]));
+    for (let i = 0; i < (spins ? SPIN_SAMPLES : 1); i++) {
+      const o = partOverrides(e, 0, arms, (360 * i) / SPIN_SAMPLES);
+      const frames = solve(arms, { j: o.j, t: o.t });
+      // a part sized to nothing is not drawn, nor anything hanging off it
+      const gone = (p: FigPart | undefined): boolean => !!p && ((o.sc[p.name] ?? p.scale ?? 1) <= 0.001 || gone(p.parent ? byName.get(p.parent) : undefined));
+      for (const p of solids) {
+        if (gone(p)) continue;
+        const f = frames.get(p.name)!;
+        const list = pts.get(p)!;
+        for (const q of solid(p)) list.push(toCamera(add(f.T, apply(f.R, q))));
+      }
+    }
+    // the outlines on the screen of what could reach the middle, or (of what it holds) be seen at all
+    const outlines: P2[][] = [];
+    for (const [p, list] of pts) {
+      if (!list.length || beyond(list, SWAY_CORNERS, tanX, tanY, view.near)) continue;
+      const toMiddle = !beyond(list, SWAY_CORNERS, midX * tanX, MID_Y * tanY, view.near);
+      if (!toMiddle && !held.has(p)) continue;
+      const h = hull(onScreen(list, view, SWAY_CORNERS));
+      if (toMiddle && reachesMiddle(h, midX, MID_Y)) return false;
+      if (held.has(p) && h.length) outlines.push(h);
+    }
+    // the grid points what it holds covers, each outline looked in only inside its bounds
+    const most = COVER * GRID_X * GRID_Y;
+    const box = outlines.map((h) => {
+      const xs = h.map((p) => p[0]);
+      const ys = h.map((p) => p[1]);
+      return [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    });
+    let covered = 0;
+    for (let i = 0; i < GRID_X; i++) {
+      const x = -1 + (2 * i + 1) / GRID_X;
+      for (let k = 0; k < GRID_Y; k++) {
+        const y = -1 + (2 * k + 1) / GRID_Y;
+        if (outlines.some((h, n) => x >= box[n][0] && x <= box[n][1] && y >= box[n][2] && y <= box[n][3] && inside(h, x, y)) && ++covered > most) return false;
+      }
+    }
+    return true;
+  };
+  const pose: Record<string, PartPose> = {};
   const lowered = { L: 0, R: 0 };
+  const rolled = { L: 0, R: 0 };
   for (const side of ['L', 'R'] as const) {
-    const held = heldBy(fig, side);
+    const { solids, held } = sideOf(arms, side);
     let step = 0;
-    if (held.length) while (step < MAX_STEPS && !clear(side, held, step)) step++;
+    let roll = 0;
+    out: for (; step < MAX_STEPS; step++) for (roll of ROLLS) if (clear(side, solids, held, step, roll)) break out;
+    if (step === MAX_STEPS) roll = 0;
     lowered[side] = step;
-    for (const [name, r] of Object.entries(turns(side, step))) pose[name] = { r };
+    rolled[side] = roll;
+    Object.assign(pose, turns(side, step, roll));
   }
-  return { pose, scale, at, lowered };
+  return { fig: arms, pose, scale, at, lowered, rolled };
 }
