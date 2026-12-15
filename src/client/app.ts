@@ -476,6 +476,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     scene.setTerrain(engine.world.terrain);
     scene.sync(engine.world, dt, cam);
     scene.updateAvatar(p, rig.showsAvatar && !driving, moving, faceDir, cam, dt);
+    scene.updateHands(rig.mode === 'first' && !driving, moving && player.onGround, cam, dt);
     scene.updateFades(cam, p, rig.mode !== 'first' || driving);
     scene.render(cam, dt);
     sounds!.update({

@@ -500,6 +500,8 @@ export class CelFigure {
     s: Sculpt,
     /** The coarse far-away version: a lighter sculpt, no ink outline and no face (a few pixels where it is seen). */
     readonly coarse = false,
+    /** Its outline's thickness, times this (the first-person arms, a hand's breadth from the eye, draw it thin). */
+    inkScale = 1,
   ) {
     const H = fig.heightM;
     const figSize = sizeOfFig(fig);
@@ -507,7 +509,7 @@ export class CelFigure {
     const inked = !coarse || figSize >= INK_COARSE_FROM;
     // about 1% of its height, at least 4 mm on anything bigger than a hand (a thin line stays visible), never
     // more than 4% of it (an ant would be an ink blob)
-    const ink = Math.min(0.03, Math.max(Math.min(0.004, H * 0.04), H * 0.009));
+    const ink = Math.min(0.03, Math.max(Math.min(0.004, H * 0.04), H * 0.009)) * inkScale;
     // a bone per part, bound in the pose the model was sculpted in (arms out), then posed like the joints of
     // the other styles
     const bind = bindPose(fig);

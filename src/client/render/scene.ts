@@ -22,6 +22,7 @@ import type { CameraPose } from '../app/camera';
 import { FigureView, coarseFrom, figureSize, setLodScale } from './figure/view';
 import { sculptFor, sculptFrame, sculptPending } from './figure/cel';
 import { Interiors } from './interiors';
+import { FirstPersonArms } from './first-person';
 import { figureFor } from '../../shared/figure/items';
 
 /** How things with a code-drawn figure are shown: the original sprite, layered paper, folded origami, or 3D. */
@@ -96,6 +97,8 @@ export class SceneView {
   /** The viewer's Look setting; entities with their own `look` ignore it. */
   look: Look = 'sprites';
   private avatarFigure: FigureView | null = null;
+  /** First person: the player's own arms, and whatever their hands hold. */
+  private readonly arms: FirstPersonArms;
   readonly effects: ParticleSystem;
   readonly bubbles: BubbleLayer;
   /** Fade structures standing between the camera and the avatar (third person and free camera only). */
@@ -152,10 +155,12 @@ export class SceneView {
     this.sky = new SkyView(this.scene, canvas.parentElement ?? document.body);
     // only the 3D figures are lit (everything else is unlit paper): a bright sky fill and a warm sun; the time of
     // day reaches them through the shared tint like everything else
-    this.scene.add(new THREE.HemisphereLight('#ffffff', '#b9c98f', 1.9));
+    const fill = new THREE.HemisphereLight('#ffffff', '#b9c98f', 1.9);
     const sun = new THREE.DirectionalLight('#fff1d6', 2.3);
     sun.position.set(-6, 10, 7);
-    this.scene.add(sun);
+    this.scene.add(fill, sun);
+    // the first-person arms get the same two lights (a directional light shines the same way wherever it is)
+    this.arms = new FirstPersonArms(this.shadowTex, [fill.clone(), sun.clone()]);
     this.effects = new ParticleSystem(this.scene);
     this.bubbles = new BubbleLayer(hudRoot ?? document.body);
 
@@ -611,6 +616,16 @@ export class SceneView {
       this.nameTags?.update(this.camera, this.labelModel, [...this.figures.keys(), ...this.views.keys()], w, h);
     }
     this.renderer.render(this.scene, this.camera);
+    this.arms.render(this.renderer, this.camera, this.scene.fog);
+  }
+
+  /**
+   * First person: show the player's own arms, and whatever their hands hold, at the bottom of the view like any
+   * game. Only for an avatar with a person's arms; hidden in third person, the free camera and while driving.
+   * `moving` sways them with the walk.
+   */
+  updateHands(show: boolean, moving: boolean, cam: CameraPose, dt: number): void {
+    this.arms.update(this.avatarEntity, this.look, show, moving, cam, this.camera, dt);
   }
 
   /** Entity under a screen point (normalised device coords), nearest first. */

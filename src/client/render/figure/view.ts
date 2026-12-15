@@ -99,6 +99,8 @@ export class FigureView {
   /** 3D: adopt the entity's yaw whenever it changes (off for the player's own character, which faces where it
    *  last walked). */
   followYaw = true;
+  /** No ground shadow (the first-person arms, which ride the camera). */
+  noShadow = false;
   /** The oval shadow sits in this holder, which tilts with the ground's slope. */
   private readonly shadowTilt = new THREE.Group();
 
@@ -110,6 +112,8 @@ export class FigureView {
     /** Where it first appears from the camera, and its drawn scale: a far one starts with its coarse model. */
     distance = 0,
     scale = 1,
+    /** Its outlines' thickness, times this (the first-person arms, a hand's breadth from the eye, draw them thin). */
+    readonly inkScale = 1,
   ) {
     this.animator = new Animator(fig);
     if (style === 'paper') {
@@ -128,7 +132,7 @@ export class FigureView {
         s = sculptFor(fig.key, distance, true, true);
         if (s) coarse = true;
       }
-      this.toon = s ? new CelFigure(fig, id, s, coarse) : new ToonFigure(fig, id, style === 'origami' ? 'origami' : 'toon');
+      this.toon = s ? new CelFigure(fig, id, s, coarse, inkScale) : new ToonFigure(fig, id, style === 'origami' ? 'origami' : 'toon', inkScale);
       this.celPending = style === 'cel' && !s;
       this.inner.add(this.toon.group);
     }
@@ -264,7 +268,7 @@ export class FigureView {
           const sc = sculptFor(this.fig.key, this.priority, want, true);
           if (sc) {
             // the new level is built (and so held) before the old one lets go, which could evict it
-            const next = new CelFigure(this.fig, this.id, sc, want);
+            const next = new CelFigure(this.fig, this.id, sc, want, this.inkScale);
             this.inner.remove(this.toon.group);
             this.toon.dispose();
             this.toon = next;
@@ -313,7 +317,7 @@ export class FigureView {
     // across. A cat or a bin on the ground keeps its contact shadow, or it would seem to float
     const size = figureSize(this.fig, s);
     const px = (size * pxPerMetre) / Math.max(0.01, this.camDistance);
-    this.shadow.visible = px >= 6 && !(lift > 0.3 && this.camDistance > inkFrom(size));
+    this.shadow.visible = !this.noShadow && px >= 6 && !(lift > 0.3 && this.camDistance > inkFrom(size));
     this.shadowTilt.position.y = 0.03 - pos[1] + g;
     if (ground) {
       const [nx, ny, nz] = ground.normal(pos[0], pos[2]);

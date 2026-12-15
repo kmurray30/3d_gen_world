@@ -324,10 +324,12 @@ export class ToonFigure {
     readonly fig: Figure,
     entityId: string,
     readonly mode: SolidMode = 'toon',
+    /** Its outline's thickness, times this (the first-person arms, a hand's breadth from the eye, draw it thin). */
+    inkScale = 1,
   ) {
     const origami = mode === 'origami';
     const nodes = new Map<string, THREE.Object3D>();
-    const outline = Math.min(0.025, Math.max(0.003, fig.heightM * 0.0085));
+    const outline = Math.min(0.025, Math.max(0.003, fig.heightM * 0.0085)) * inkScale;
     // origami's folded head is smaller than the round one: what is worn on the face shrinks onto its smaller face
     const parts = (origami ? origamiParts(fig.parts) : fig.parts).filter((p) => p.only !== 'paper' || (origami && p.role === 'face'));
     const byName = new Map(parts.map((p) => [p.name, p]));
