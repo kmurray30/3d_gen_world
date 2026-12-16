@@ -159,7 +159,7 @@ export const CLICK_OFFER: Readonly<OfferVerb> = { cls: 'interact', utility: 0.5,
 
 /** Library verbs with a role a thing could fill that are deliberately not offered (see OFFER_VERBS): the reactions,
  *  and what a command asks for but nobody does unasked (whirling a thing over one's head, a blow with `strike`). */
-export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'whirl', 'strike']);
+export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'whirl', 'strike', 'attract', 'phone', 'photograph', 'play_music', 'record']);
 
 /** Where a radius query looks when it is given none. */
 export const DEFAULT_RADIUS = 8;
@@ -216,6 +216,10 @@ interface ThingInfo {
   /** Decks to stand on (a scooter's), which `mount` and `ride` take when there is no seat. */
   stands: FigAnchor[];
   slots: FigAnchor[];
+  /** The room inside (a microwave's, a refrigerator's), and an open top's mouth (a bucket's) when it is a
+   *  container that is not alive. */
+  insides: FigAnchor[];
+  mouths: FigAnchor[];
   grips: GripInfo[];
   sliders: Array<{ a: FigAnchor; mover: MoverRef }>;
   hinges: Array<{ a: FigAnchor; mover: MoverRef }>;
@@ -324,6 +328,8 @@ function compile(t: Table, caps: Caps, list: readonly FigAnchor[], e: Entity | n
     seats: list.filter((a) => a.type === 'seat'),
     stands: list.filter((a) => a.type === 'stand'),
     slots: list.filter((a) => a.type === 'slot'),
+    insides: list.filter((a) => a.type === 'inside'),
+    mouths: caps.flags.has('container') && !caps.flags.has('alive') ? list.filter((a) => a.type === 'mouth') : [],
     grips,
     sliders,
     hinges,
@@ -617,11 +623,25 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
       return holder ? { bonus: 0.2 } : {};
     }
     case 'insert': {
-      const free = info.slots.filter((a) => freeSlot(c, thing.id, a) !== null);
-      if (!free.length) return { why: 'no_slot', ...(info.slots[0] ? { anchor: info.slots[0].name } : {}) };
+      // slots first (a toaster's), else the room inside (a microwave's), else an open top (a bucket's)
+      const openings = info.slots.length ? info.slots : info.insides;
       const item = c.held[0];
+      if (!openings.length) {
+        const m = info.mouths[0];
+        if (!m) return { none: true };
+        if (!item) return { anchor: m.name, bonus: -0.2 };
+        // narrower than the container's mouth (its width and depth), and not a tall narrow neck (a bottle's)
+        const a = itemExtents(item);
+        const b = itemExtents(thing);
+        const fits = Math.max(...a) <= Math.min(b[0], b[2]) && b[1] <= 2.5 * Math.max(b[0], b[2]);
+        return fits ? { anchor: m.name, bonus: 0.3 } : { why: 'too_big', anchor: m.name };
+      }
+      const free = openings.filter((a) => freeSlot(c, thing.id, a) !== null);
+      if (!free.length) return { why: 'no_slot', anchor: openings[0].name };
       if (!item) return { anchor: free[0].name, slot: freeSlot(c, thing.id, free[0])!, bonus: -0.2 };
-      const a = fitSlot(c, thing, info.slots, item);
+      // the room inside takes it whole: no longer than its longest way
+      const whole = itemExtents(item);
+      const a = info.slots.length || openings.every((x) => !x.ext || Math.max(...whole) <= Math.max(...x.ext) * thing.scale) ? fitSlot(c, thing, openings, item) : null;
       return a ? { anchor: a.name, slot: freeSlot(c, thing.id, a)!, bonus: 0.3 } : { why: 'too_big', anchor: free[0].name };
     }
     case 'toast': {

@@ -455,10 +455,7 @@ export const SET_ACTS: Record<string, ProgramAct> = {
     ],
   },
   microwave: {
-    setup: [
-      { op: 'spawn', ref: 'mug', word: 'mug', at: { rel: 'near', of: 'self', dist: 'close' } },
-      { op: 'attach', id: 'mug', to: 'self', where: 'self@inside' },
-    ],
+    // it starts empty, for the player to put something in
     click: [
       click(
         { op: 'par', do: [{ op: 'operate', id: 'self', part: 'self.turntable', to: 'on' }, { op: 'operate', id: 'self', part: 'self.light', to: 'on' }, { op: 'operate', id: 'self', part: 'self.display', to: 'on' }] },
@@ -477,6 +474,11 @@ export const SET_ACTS: Record<string, ProgramAct> = {
     ],
   },
   refrigerator: {
+    // a bottle of milk inside, for the player to take out
+    setup: [
+      { op: 'spawn', ref: 'milk', word: 'milk', at: { rel: 'near', of: 'self', dist: 'close' } },
+      { op: 'attach', id: 'milk', to: 'self', where: 'self@inside' },
+    ],
     click: [
       click(
         { op: 'par', do: [{ op: 'operate', id: 'self', part: 'self.door', to: 'open' }, { op: 'operate', id: 'self', part: 'self.bulb', to: 'on' }] },

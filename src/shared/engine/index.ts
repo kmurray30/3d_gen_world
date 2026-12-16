@@ -900,6 +900,7 @@ export class Engine {
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
     this.driveBody(dt);
     this.carry();
+    this.rules.magnets();
     // this tick's reservations, granted together in sorted holder id order (§1.8)
     this.occupancy.flush();
     this.kernel.update(dt);

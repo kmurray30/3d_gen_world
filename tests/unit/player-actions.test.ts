@@ -26,7 +26,7 @@ describe('the action buttons', () => {
     // with empty hands the toaster's own verb
     e.release('drop');
     run(e, 1);
-    expect(labels(planActions(e, 't')).use).toBe('Toaster: toast');
+    expect(labels(planActions(e, 't')).use).toBe('Make toast');
   });
 
   it('puts a carried thing on a table, throws what is not food, and calls a dog over', () => {

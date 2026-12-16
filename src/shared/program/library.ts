@@ -13,6 +13,7 @@
 import type { Program } from './schema';
 import { BODY_VERBS } from './verbs-body';
 import { THING_VERBS } from './verbs-things';
+import { PLAY_VERBS } from './verbs-play';
 
 /* ----- §10 example 1: the toaster's verbs (shared, so any slotted thing with a slider has them) ----- */
 
@@ -47,6 +48,78 @@ export const INSERT: Program = {
         },
       ],
       else: [{ op: 'say', id: 'self', text: 'Full!' }],
+    },
+  ],
+};
+
+/** Put a thing inside (a microwave, a refrigerator, a parcel): the door or flap opens first and shuts after; one
+ *  too big for the space inside won't go in, and only one thing at a time fits. */
+export const INSERT_INSIDE_DOOR: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'insert',
+  roles: { self: { anchors: ['inside', 'hinge'] }, item: {} },
+  steps: [
+    { op: 'pick', as: 'door', from: 'self@hinge', by: 'primary' },
+    {
+      op: 'if',
+      cond: { free: 'self@inside' },
+      then: [
+        {
+          op: 'if',
+          cond: { fits: 'item', into: 'self@inside', unit: true },
+          then: [
+            { op: 'operate', id: 'self', part: 'door', to: 1, dur: 0.4 },
+            { op: 'attach', id: 'item', to: 'self', where: 'self@inside', unit: true },
+            { op: 'wait', dur: 0.3 },
+            { op: 'operate', id: 'self', part: 'door', to: 0, dur: 0.4 },
+          ],
+          else: [{ op: 'say', id: 'self', text: "Won't fit!" }],
+        },
+      ],
+      else: [{ op: 'say', id: 'self', text: 'Full!' }],
+    },
+  ],
+};
+/** The same with nothing to open first. */
+export const INSERT_INSIDE: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'insert',
+  roles: { self: { anchors: ['inside'] }, item: {} },
+  steps: [
+    {
+      op: 'if',
+      cond: { free: 'self@inside' },
+      then: [{ op: 'if', cond: { fits: 'item', into: 'self@inside', unit: true }, then: [{ op: 'attach', id: 'item', to: 'self', where: 'self@inside', unit: true }], else: [{ op: 'say', id: 'self', text: "Won't fit!" }] }],
+      else: [{ op: 'say', id: 'self', text: 'Full!' }],
+    },
+  ],
+};
+/** Drop a thing into an open-topped container (a bucket, a cup, a box): it goes in when it is no bigger than the
+ *  container is wide and deep, and the container is no tall narrow bottle; it comes to rest at the bottom, and a
+ *  lid opens first. */
+export const INSERT_INTO: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'insert',
+  roles: { self: { flags: ['container'], not: ['alive'], anchors: ['mouth'] }, item: {} },
+  steps: [
+    {
+      op: 'if',
+      cond: {
+        all: [
+          { cmp: [{ v: 1, u: 's', of: 'item' }, '<=', { v: 1, u: 'w', of: 'self' }] },
+          { cmp: [{ v: 1, u: 's', of: 'item' }, '<=', { v: 1, u: 'd', of: 'self' }] },
+          { any: [{ cmp: [{ v: 1, u: 'h', of: 'self' }, '<=', { v: 2.5, u: 'w', of: 'self' }] }, { cmp: [{ v: 1, u: 'h', of: 'self' }, '<=', { v: 2.5, u: 'd', of: 'self' }] }] },
+        ],
+      },
+      then: [
+        { op: 'if', cond: { has: 'self', anchor: 'hinge' }, then: [{ op: 'operate', id: 'self', part: 'self@hinge', to: 1, dur: 0.3 }] },
+        { op: 'move', id: 'item', to: { anchor: 'self@mouth' }, style: 'hop' },
+        { op: 'attach', id: 'item', to: 'self', where: 'self@base' },
+      ],
+      else: [{ op: 'say', id: 'self', text: "Won't fit!" }],
     },
   ],
 };
@@ -292,4 +365,4 @@ export const PICK_UP: Program = {
 
 /** The whole library, in the order it is registered: a verb's rig-restricted programs win over general ones
  *  whatever the order (ProgramLibrary.candidates), so the quadruped's eat is tried before the person's. */
-export const LIBRARY: readonly Program[] = [SIT, OPEN, CLOSE, PICK_UP, EAT_QUAD, EAT, INSERT, TOAST, ...BODY_VERBS, ...THING_VERBS];
+export const LIBRARY: readonly Program[] = [SIT, OPEN, CLOSE, PICK_UP, EAT_QUAD, EAT, INSERT, INSERT_INSIDE_DOOR, INSERT_INSIDE, INSERT_INTO, TOAST, ...BODY_VERBS, ...THING_VERBS, ...PLAY_VERBS];

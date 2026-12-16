@@ -862,6 +862,7 @@ export const ENTRIES: CatalogEntry[] = [
     return b
       .socket('insideL', [0.1, 0.97, -0.05], 'inside', { size: 0.3 })
       .act({
+        setup: [A.spawn('milk', 'milk'), A.attach('milk', 'self', 'insideL')],
         click: [
           [A.par(A.operate('door', 'open'), A.operate('bulb', 'on')), A.say('Brrr!', 1.5), A.wait(2.5), A.par(A.operate('door', 'close'), A.operate('bulb', 'off'))],
           [A.operate('freezer', 'out'), A.effect('snow', { dur: 1.5 }), A.wait(2), A.operate('freezer', 'in')],

@@ -1,3 +1,4 @@
+import { withSetups } from './setups';
 import type { Entity, Kind, Vec3, World } from '../types';
 import type { DecalResolver } from '../structure/types';
 import { generate } from '../structure/index';
@@ -104,6 +105,8 @@ export type PresetName = (typeof PRESET_NAMES)[number];
 
 export function presetWorld(preset: string | undefined, slug: string, resolve: SpriteResolver, decals: DecalResolver, seed?: number, now = Date.now()): World {
   if (preset === 'gallery') return galleryWorld(slug, resolve, decals, now);
-  if (preset === 'phase1') return demoWorld(slug, resolve, decals, now);
+  // the demo shows its things with what their setups put in them (bread in the toaster, milk in the fridge), for
+  // the player to take out
+  if (preset === 'phase1') return withSetups(demoWorld(slug, resolve, decals, now));
   return preset === 'village' ? villageWorld(slug, resolve, decals, seed ?? (Math.floor(Math.random() * 1e9) + 1), now) : starterWorld(slug, resolve, now);
 }
