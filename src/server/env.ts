@@ -6,6 +6,8 @@ export const env = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   dbPath: process.env.DB_PATH ?? path.resolve('data/world.db'),
   passcode: process.env.APP_PASSCODE ?? '',
+  /** The owner's own passcode (§4.5): its cookie makes votes a veto and allows regeneration. Empty = no owner. */
+  ownerPasscode: process.env.OWNER_PASSCODE ?? '',
   cookieSecret: process.env.COOKIE_SECRET ?? 'dev-insecure-cookie-secret-change-me',
   xaiApiKey: process.env.XAI_API_KEY ?? '',
   llmModel: process.env.LLM_MODEL ?? 'grok-4-1-fast-non-reasoning',

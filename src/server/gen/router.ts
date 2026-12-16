@@ -120,8 +120,9 @@ function objectRoles(programs: Program[], withObject: boolean): string[] {
 export class Router {
   constructor(private readonly ladder: Ladder) {}
 
-  /** One `call` step for a command the router reads, or null to let the LLM have it. */
-  route(text: string, ctx: CompactWorld): Routed | null {
+  /** One `call` step for a command the router reads, or null to let the LLM have it. `seed` is the command's, for
+   *  the ladder's A/B pick (1f). */
+  route(text: string, ctx: CompactWorld, seed?: string): Routed | null {
     const t0 = performance.now();
     const ps = parses(text);
     if (!ps.length) return null;
@@ -150,7 +151,7 @@ export class Router {
         if (roles.length !== 1) continue;
         const call: Record<string, string> = { self, ...(obj !== undefined ? { [roles[0]]: obj } : {}) };
         engine ??= requestEngine(factsOf(ctx), ctx.player.pos);
-        const res = this.ladder.fast({ verb, roles: call, engine });
+        const res = this.ladder.fast({ verb, roles: call, engine, ...(seed ? { seed } : {}) });
         if (!res) continue;
         const step: Step2 = { op: 'call', verb: res.verb, roles: call, ...(res.hash && !res.library ? { prog: res.hash } : {}) };
         const programs = res.library || !res.program || !res.hash ? [] : [...(res.deps ?? []), { hash: res.hash, body: res.program }];

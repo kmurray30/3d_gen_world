@@ -1,7 +1,7 @@
 import '../shared/figure/catalog/index';
 import { Hono } from 'hono';
 import { logger } from 'hono/logger';
-import { checkPasscode, isAuthed, issueCookie, requireAuth, type AuthConfig } from './auth';
+import { checkOwnerPasscode, checkPasscode, clearOwnerCookie, isAuthed, issueCookie, issueOwnerCookie, requireAuth, type AuthConfig } from './auth';
 import { today, type Db } from './db';
 import type { LlmProvider } from './llm/provider';
 import { RateLimiter, clientIp } from './ratelimit';
@@ -9,6 +9,8 @@ import { commandRoutes } from './routes/command';
 import { worldsRoutes } from './routes/worlds';
 import { animRatingsRoutes } from './routes/anim-ratings';
 import { modelsRoutes } from './routes/models';
+import { votesRoutes } from './routes/votes';
+import { VoteService } from './gen/votes';
 import { ModelService } from './gen/models';
 import { townWorld } from '../shared/city/town';
 import { extraWords, type TownWord, type Tag } from '../shared/city/items';
@@ -87,9 +89,13 @@ export function createApp(deps: AppDeps): Hono {
   app.post('/api/auth', async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { passcode?: string };
     if (!perIp.take(`auth:${clientIp(c)}`)) return c.json({ error: 'too many attempts, wait a minute' }, 429);
-    if (!checkPasscode(body.passcode ?? '', deps.auth)) return c.json({ error: 'wrong passcode' }, 401);
+    // the owner's passcode (§4.5) gives the session cookie and the owner cookie; the shared one drops the owner's
+    const owner = checkOwnerPasscode(body.passcode ?? '', deps.auth);
+    if (!owner && !checkPasscode(body.passcode ?? '', deps.auth)) return c.json({ error: 'wrong passcode' }, 401);
     issueCookie(c, deps.auth);
-    return c.json({ ok: true });
+    if (owner) issueOwnerCookie(c, deps.auth);
+    else clearOwnerCookie(c);
+    return c.json({ ok: true, owner });
   });
 
   app.use('/api/worlds/*', requireAuth(deps.auth));
@@ -151,6 +157,8 @@ export function createApp(deps: AppDeps): Hono {
 
   app.route('/api/worlds', worldsRoutes(deps.db, deps.vocab, models));
   app.route('/api/models', modelsRoutes(models));
+  // votes, retirement, regeneration and A/B (§4.5, 1f)
+  app.route('/api', votesRoutes({ auth: deps.auth, votes: new VoteService(deps.db, ladder, models, process.env.VITEST ? undefined : (m) => console.log(m)) }));
   app.route(
     '/api/worlds',
     commandRoutes({

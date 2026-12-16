@@ -246,6 +246,7 @@ Environment (all optional in development, see `src/server/env.ts`):
 |---|---|
 | `XAI_API_KEY` | Grok access for real commands (`MOCK_LLM=1` plays canned scripts instead) |
 | `APP_PASSCODE` | Shared passcode for the hosted app (empty = no gate) |
+| `OWNER_PASSCODE` | The owner's passcode: its cookie makes the owner's votes a veto and allows regeneration (empty = no owner) |
 | `COOKIE_SECRET` | Signs the auth cookie |
 | `DB_PATH` | SQLite file (default `data/world.db`; `/data/world.db` on Railway) |
 | `DAILY_COMMAND_CAP` | Global daily LLM command cap (default 500) |

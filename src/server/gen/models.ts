@@ -17,7 +17,7 @@
  * votes) is 1f.
  */
 import { anchorsOf, type AnchorSet } from '../../shared/figure/anchors';
-import { checkModel, compileModel, isGeneratedWord, mendModel, MODEL_VERSION, modelKey, ModelSchema, type Model, type ModelDelivery } from '../../shared/figure/model';
+import { checkModel, compileModel, isGeneratedWord, mendModel, MODEL_VERSION, modelHash, modelKey, ModelSchema, type Model, type ModelDelivery } from '../../shared/figure/model';
 import { DEFAULT_HEIGHT_M, defaultSprite } from '../../shared/engine/sizing';
 import { resolveFigureWord } from '../../shared/props/units';
 import type { WordResolution } from '../../shared/schema';
@@ -71,6 +71,8 @@ export class ModelService {
   /** Each word's models not retired, newest first. */
   private readonly byWord = new Map<string, Stored[]>();
   private readonly inflight = new Map<string, Promise<ModelJobResult>>();
+  /** Regenerations running (1f), by the hash of the model they replace. */
+  private readonly regens = new Map<string, { jobId: string; done: Promise<ModelJobResult> }>();
   private seq = 0;
 
   constructor(
@@ -141,9 +143,13 @@ export class ModelService {
     return out;
   }
 
-  /** Promote or retire a model (the 1f ratings will call this); the word's current model is registered again. */
+  /** Promote or retire a model (the 1f votes, gen/votes.ts); the word's current model is registered again. */
   setStatus(hash: string, status: GenModelRow['status']): void {
     this.db.setGenModelStatus(hash, status);
+    // one brought back from retirement (the owner's thumbs-up, 1f) is read from the store again
+    const row = status !== 'retired' && ![...this.byWord.values()].some((l) => l.some((x) => x.hash === hash)) ? this.db.genModel(hash) : null;
+    const body = row ? ModelSchema.safeParse(JSON.parse(row.body)) : null;
+    if (row && body?.success) this.remember({ hash, word: row.word, body: body.data, anchors: JSON.parse(row.anchors) as AnchorSet, status, requester: row.requester, at: row.created_at });
     for (const [word, list] of this.byWord) {
       const s = list.find((x) => x.hash === hash);
       if (!s) continue;
@@ -195,8 +201,45 @@ export class ModelService {
     return p;
   }
 
-  private async run(word: string, requester: string, command?: string): Promise<ModelJobResult> {
-    const id = `model:${word}:${Date.now().toString(36)}${(this.seq++).toString(36)}`;
+  /** Whether a regeneration of a model is running, and its job. */
+  regenerating(hash: string): string | null {
+    return this.regens.get(hash)?.jobId ?? null;
+  }
+
+  /**
+   * Retire a model and write a fresh one for its word (1f, §4.5), for the same requester, told not to repeat it.
+   * The new one is a trial like any other. One job per word at a time; returns the job's id and its end.
+   */
+  regenerate(hash: string): { jobId: string; done: Promise<ModelJobResult> } | { error: string } {
+    const running = this.regens.get(hash);
+    if (running) return running;
+    const row = this.db.genModel(hash);
+    if (!row) return { error: `no model ${hash}` };
+    if (row.status !== 'retired') this.setStatus(hash, 'retired');
+    const word = row.word;
+    if (this.inflight.has(word)) return { error: `a model job for "${word}" is running already` };
+    const id = this.jobId(word);
+    const done = this.run(word, row.requester ?? 'owner', undefined, id, hash)
+      .catch((e: Error): ModelJobResult => {
+        this.log(`[model] regenerating ${word} failed: ${e.message}`);
+        return { delivery: null, attempts: 0, problems: [e.message] };
+      })
+      .finally(() => {
+        this.inflight.delete(word);
+        this.regens.delete(hash);
+      });
+    this.inflight.set(word, done);
+    const entry = { jobId: id, done };
+    this.regens.set(hash, entry);
+    return entry;
+  }
+
+  private jobId(word: string): string {
+    return `model:${word}:${Date.now().toString(36)}${(this.seq++).toString(36)}`;
+  }
+
+  private async run(word: string, requester: string, command?: string, jobId?: string, regen?: string): Promise<ModelJobResult> {
+    const id = jobId ?? this.jobId(word);
     const job = { id, kind: 'model', key: word, state: 'running' as const, attempts: 0, error: null as string | null, tokens_in: 0, tokens_out: 0, cost_usd: 0, at: Date.now() };
     this.db.putGenJob(job);
     const complete = this.provider.complete?.bind(this.provider);
@@ -205,14 +248,16 @@ export class ModelService {
       return { delivery: null, attempts: 0, problems: ['the provider cannot run jobs'] };
     }
     const system = modelSystem();
-    const messages: JobRequest['messages'] = [{ role: 'user', content: modelUser(word, command) }];
+    const user = modelUser(word, command);
+    const messages: JobRequest['messages'] = [{ role: 'user', content: regen ? `${user}\n${retiredNote(regen)}` : user }];
+    let avoid = regen;
     let problems: string[] = [];
     const started = Date.now();
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
       job.attempts = attempt;
       let r: JobResult;
       try {
-        r = await complete({ system, messages, maxTokens: MAX_TOKENS, temperature: TEMPERATURE, signal: AbortSignal.timeout(TIMEOUT_MS), meta: { job: 'model', word, attempt } });
+        r = await complete({ system, messages, maxTokens: MAX_TOKENS, temperature: TEMPERATURE, signal: AbortSignal.timeout(TIMEOUT_MS), meta: { job: 'model', word, attempt, ...(avoid ? { regen: avoid } : {}) } });
       } catch (e) {
         problems = [`the model call failed: ${(e as Error).message}`];
         break;
@@ -229,6 +274,12 @@ export class ModelService {
         const check = checkModel(read.raw);
         problems = check.problems;
         if (check.ok && model?.success && check.fig) problems = offerChecks(model.data, check.fig).problems;
+        // a model the votes retired is never sent again, so writing it once more is a failure to repair (1f)
+        const again = !problems.length && model?.success ? this.db.genModel(modelHash(model.data)) : null;
+        if (again?.status === 'retired') {
+          avoid = again.hash;
+          problems = [retiredNote(again.hash)];
+        }
         if (!problems.length && model?.success) {
           const delivery = this.accept(model.data, requester);
           this.db.putGenJob({ ...job, state: 'done', error: null, at: Date.now() });
@@ -251,6 +302,11 @@ export class ModelService {
     this.remember(s);
     return { word: s.word, hash: s.hash, body: s.body, anchors: s.anchors };
   }
+}
+
+/** The job prompt's note on a model the votes retired. */
+function retiredNote(hash: string): string {
+  return `Players voted a model for this word down (${hash}), so it was retired: write a clearly different one.`;
 }
 
 /** The placeholder card for a word (vocab.ts resolve's last resort). */

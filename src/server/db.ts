@@ -98,6 +98,7 @@ export class Db {
     const cols = this.db.prepare('PRAGMA table_info(anim_ratings)').all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === 'act_hash')) this.db.exec("ALTER TABLE anim_ratings ADD COLUMN act_hash TEXT NOT NULL DEFAULT ''");
     this.initLadder();
+    this.initVotes();
   }
 
   getWorld(slug: string): World | null {
@@ -299,12 +300,16 @@ export class Db {
       this.db.prepare('DELETE FROM program_keys WHERE hash = ?').run(hash);
       this.db.prepare('DELETE FROM program_vecs WHERE hash = ?').run(hash);
       this.db.prepare('DELETE FROM programs WHERE hash = ?').run(hash);
+      this.db.prepare("DELETE FROM program_votes WHERE target = 'program' AND hash = ?").run(hash);
     }
     this.db.prepare('DELETE FROM validations WHERE contract != ?').run(contract);
+    // a builtin the votes retired or pinned (1f) stays so while its source is unchanged (the same hash)
+    const flags = this.db.prepare("SELECT hash, retired, pinned FROM programs WHERE source = 'builtin' AND (retired = 1 OR pinned = 1)").all() as Array<{ hash: string; retired: number; pinned: number }>;
     this.db.prepare("DELETE FROM programs WHERE source = 'builtin'").run();
     const now = Date.now();
     const put = this.db.prepare("INSERT OR REPLACE INTO programs (hash, verb, class, contract, body, source, parent, created_at) VALUES (?, ?, ?, ?, ?, 'builtin', NULL, ?)");
     for (const b of builtins) put.run(b.hash, b.verb, b.cls, contract, JSON.stringify(b.body), now);
+    for (const f of flags) this.db.prepare("UPDATE programs SET retired = ?, pinned = ? WHERE hash = ? AND source = 'builtin'").run(f.retired, f.pinned, f.hash);
     return stale.length;
   }
 
@@ -327,12 +332,13 @@ export class Db {
     this.db.prepare('INSERT OR IGNORE INTO program_keys (key, hash, rank) VALUES (?, ?, ?)').run(key, hash, rank);
   }
 
-  /** The live (validated under this contract, unretired) programs cached under a key, best-ranked first. */
-  programsForKey(key: string, contract: number): Array<{ hash: string; body: unknown }> {
+  /** The live (validated under this contract, unretired) programs cached under a key, best-ranked first, with their
+   *  A/B traffic weights (1f). */
+  programsForKey(key: string, contract: number): Array<{ hash: string; body: unknown; rank: number; traffic: number }> {
     const rows = this.db
-      .prepare('SELECT p.hash, p.body FROM program_keys k JOIN programs p ON p.hash = k.hash WHERE k.key = ? AND p.retired = 0 AND p.contract = ? ORDER BY k.rank DESC, k.traffic DESC, p.created_at')
-      .all(key, contract) as Array<{ hash: string; body: string }>;
-    return rows.map((r) => ({ hash: r.hash, body: JSON.parse(r.body) }));
+      .prepare('SELECT p.hash, p.body, k.rank, k.traffic FROM program_keys k JOIN programs p ON p.hash = k.hash WHERE k.key = ? AND p.retired = 0 AND p.contract = ? ORDER BY k.rank DESC, k.traffic DESC, p.created_at, p.hash')
+      .all(key, contract) as Array<{ hash: string; body: string; rank: number; traffic: number }>;
+    return rows.map((r) => ({ hash: r.hash, body: JSON.parse(r.body), rank: r.rank, traffic: r.traffic }));
   }
 
   /** The live programs cached under any key starting with a prefix (a verb's, `verb|`), each once. */
@@ -407,10 +413,95 @@ export class Db {
 
   /* ===================================== end of the 1e ladder block ======================================= */
 
+  /* ======================================================================================================== */
+  /* 1f votes (design §4.5): one vote per voter per program or model, the casts a regeneration is written for, */
+  /* and the flags and A/B traffic the votes change. Everything for the votes lives in this block.               */
+  /* ======================================================================================================== */
+
+  private initVotes(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS program_votes (voter TEXT NOT NULL /* 'owner' | 'dev:<id>' */, target TEXT NOT NULL /* program|model */,
+        hash TEXT NOT NULL, vote REAL NOT NULL /* 1 up, 0.5 meh, 0 down */, at INTEGER NOT NULL, PRIMARY KEY (voter, target, hash));
+      CREATE INDEX IF NOT EXISTS program_votes_hash ON program_votes (target, hash);
+      -- what a key's program was written for (its verb phrase and the words playing its roles), so a regeneration
+      -- can be queued from a program's hash alone
+      CREATE TABLE IF NOT EXISTS program_casts (key TEXT PRIMARY KEY, verb TEXT NOT NULL, phrase TEXT NOT NULL, roles TEXT NOT NULL /* role -> {word, scale, state} */, at INTEGER NOT NULL);
+    `);
+  }
+
+  /** A voter's vote on a program or model (a second vote replaces the first). */
+  putVote(v: { voter: string; target: VoteTarget; hash: string; vote: number }): void {
+    this.db
+      .prepare('INSERT INTO program_votes (voter, target, hash, vote, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(voter, target, hash) DO UPDATE SET vote = excluded.vote, at = excluded.at')
+      .run(v.voter, v.target, v.hash, v.vote, Date.now());
+  }
+
+  /** Every vote on a program or model. */
+  votesOn(target: VoteTarget, hash: string): Array<{ voter: string; vote: number; at: number }> {
+    return (this.db.prepare('SELECT voter, vote, at FROM program_votes WHERE target = ? AND hash = ? ORDER BY at, voter').all(target, hash) as Array<{ voter: string; vote: number; at: number }>).map((r) => ({ ...r }));
+  }
+
+  /** A program's lineage and flags, or null. */
+  programInfo(hash: string): { hash: string; verb: string; source: string; parent: string | null; retired: boolean; pinned: boolean; contract: number; body: unknown } | null {
+    const r = this.db.prepare('SELECT hash, verb, source, parent, retired, pinned, contract, body FROM programs WHERE hash = ?').get(hash) as
+      | { hash: string; verb: string; source: string; parent: string | null; retired: number; pinned: number; contract: number; body: string }
+      | undefined;
+    return r ? { hash: r.hash, verb: r.verb, source: r.source, parent: r.parent, retired: !!r.retired, pinned: !!r.pinned, contract: r.contract, body: JSON.parse(r.body) } : null;
+  }
+
+  setProgramFlags(hash: string, f: { retired?: boolean; pinned?: boolean }): void {
+    if (f.retired !== undefined) this.db.prepare('UPDATE programs SET retired = ? WHERE hash = ?').run(f.retired ? 1 : 0, hash);
+    if (f.pinned !== undefined) this.db.prepare('UPDATE programs SET pinned = ? WHERE hash = ?').run(f.pinned ? 1 : 0, hash);
+  }
+
+  /** The builtin programs the votes retired. */
+  retiredBuiltins(): string[] {
+    return (this.db.prepare("SELECT hash FROM programs WHERE source = 'builtin' AND retired = 1").all() as Array<{ hash: string }>).map((r) => r.hash);
+  }
+
+  /** The keys a program is cached under, best-ranked first. */
+  keysOf(hash: string): Array<{ key: string; rank: number; traffic: number }> {
+    return (this.db.prepare('SELECT key, rank, traffic FROM program_keys WHERE hash = ? ORDER BY rank DESC, key').all(hash) as Array<{ key: string; rank: number; traffic: number }>).map((r) => ({ ...r }));
+  }
+
+  /** Cache a program under a key with an A/B traffic weight (a challenger enters at 0.5); an existing row keeps its rank. */
+  putProgramKeyTraffic(key: string, hash: string, traffic: number, rank = 0): void {
+    this.db.prepare('INSERT INTO program_keys (key, hash, rank, traffic) VALUES (?, ?, ?, ?) ON CONFLICT(key, hash) DO UPDATE SET traffic = excluded.traffic').run(key, hash, rank, traffic);
+  }
+
+  /** The live programs on a key with their flags and weights (the A/B, §4.5). */
+  liveOnKey(key: string, contract: number): Array<{ hash: string; rank: number; traffic: number; pinned: boolean; created_at: number }> {
+    const rows = this.db
+      .prepare('SELECT p.hash, k.rank, k.traffic, p.pinned, p.created_at FROM program_keys k JOIN programs p ON p.hash = k.hash WHERE k.key = ? AND p.retired = 0 AND p.contract = ? ORDER BY k.rank DESC, k.traffic DESC, p.created_at, p.hash')
+      .all(key, contract) as Array<{ hash: string; rank: number; traffic: number; pinned: number; created_at: number }>;
+    return rows.map((r) => ({ hash: r.hash, rank: r.rank, traffic: r.traffic, pinned: !!r.pinned, created_at: r.created_at }));
+  }
+
+  /** What a key's program was written for (the first cast stays). */
+  putCast(c: { key: string; verb: string; phrase: string; cast: unknown }): void {
+    this.db.prepare('INSERT OR IGNORE INTO program_casts (key, verb, phrase, roles, at) VALUES (?, ?, ?, ?, ?)').run(c.key, c.verb, c.phrase, JSON.stringify(c.cast), Date.now());
+  }
+
+  castOf(key: string): { key: string; verb: string; phrase: string; cast: unknown } | null {
+    const r = this.db.prepare('SELECT key, verb, phrase, roles FROM program_casts WHERE key = ?').get(key) as { key: string; verb: string; phrase: string; roles: string } | undefined;
+    return r ? { key: r.key, verb: r.verb, phrase: r.phrase, cast: JSON.parse(r.roles) } : null;
+  }
+
+  /** One generated model's row, or null. */
+  genModel(hash: string): GenModelRow | null {
+    const r = this.db.prepare('SELECT * FROM gen_models WHERE hash = ?').get(hash) as unknown as GenModelRow | undefined;
+    return r ? { ...r } : null;
+  }
+
+  /* ===================================== end of the 1f votes block ======================================== */
+
   close(): void {
     this.db.close();
   }
 }
+
+/** What a vote is on (1f): a program by its hash, or a generated model by its hash. */
+export type VoteTarget = 'program' | 'model';
 
 /** A generated model (design §4.3): its body and anchors as JSON, who asked for it, and whether it is live. */
 export interface GenModelRow {

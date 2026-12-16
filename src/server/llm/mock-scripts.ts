@@ -196,11 +196,11 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
  * and the word keeps its placeholder card). A segway is a prop: a deck to stand on between two wheels that spin,
  * and a handlebar column. A jackalope is a creature: the quadruped kit as a hare, with antlers as extras.
  */
-export function mockModel(word: string): Record<string, unknown> | null {
+export function mockModel(word: string, regen?: string): Record<string, unknown> | null {
   const w = word.toLowerCase().trim().replace(/^(a|an|the)\s+/, '');
-  if (w === 'segway') return SEGWAY;
-  if (w === 'jackalope') return JACKALOPE;
-  return null;
+  const m = w === 'segway' ? SEGWAY : w === 'jackalope' ? JACKALOPE : null;
+  // a regeneration (1f) must not repeat the retired model: the mock's second take is a shade darker
+  return m && regen ? { ...m, parts: m.parts.map((p, i) => (i === 0 ? { ...p, color: `#${regen.slice(0, 6).replace(/[^0-9a-f]/g, '0')}` } : p)) } : m;
 }
 
 const SEGWAY = {
@@ -274,7 +274,14 @@ export const MOCK_RAIN_DANCE: Program = {
  * "glorp" that never validates; and for any other verb a little program of hops and a line, so the ladder runs
  * end to end on every phrase.
  */
-export function mockJob(meta: Extract<JobMeta, { job: 'program' }>, _messages: ReadonlyArray<{ role: string; content: string }>): unknown {
+export function mockJob(meta: Extract<JobMeta, { job: 'program' }>, messages: ReadonlyArray<{ role: string; content: string }>): unknown {
+  const answer = mockProgram(meta, messages) as { program?: Program };
+  // a regeneration (1f) must not repeat the retired program: the mock's next take carries a note naming it
+  if (meta.regen && answer?.program) return { program: { ...answer.program, note: `A second take on ${meta.regen}.` } };
+  return answer;
+}
+
+function mockProgram(meta: Extract<JobMeta, { job: 'program' }>, _messages: ReadonlyArray<{ role: string; content: string }>): unknown {
   const { verb, phrase, attempt } = meta;
   if (verb === 'rain_dance') return { program: MOCK_RAIN_DANCE };
   if (verb === 'moonwalk') {

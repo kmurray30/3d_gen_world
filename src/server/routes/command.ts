@@ -115,14 +115,15 @@ export function commandRoutes(deps: CommandDeps): Hono {
       };
       try {
         // the router first: "subject verb object" with a library or cached verb needs no LLM (decision 14)
-        const routed = deps.router?.route(command, context) ?? null;
+        const seed = `${slug}:${started}:${command}`;
+        const routed = deps.router?.route(command, context, seed) ?? null;
         if (routed) {
           model = 'router';
           await write({ t: 'meta', commandId: `${started.toString(36)}`, model, contract: CONTRACT });
           await emit({ step: routed.step, errors: [], warns: [], programs: routed.programs, calls: [{ verb: routed.resolution.verb, rung: routed.resolution.rung, ms: Math.round(routed.ms * 10) / 10, ok: true }] });
         } else {
           await write({ t: 'meta', commandId: `${started.toString(36)}`, model, contract: CONTRACT });
-          const validator = new CommandValidator(deps.vocab, context, deps.structures, command, deps.models?.hook(slug, command), deps.ladder ? { ladder: deps.ladder, emit: async (ev) => {
+          const validator = new CommandValidator(deps.vocab, context, deps.structures, command, deps.models?.hook(slug, command), deps.ladder ? { ladder: deps.ladder, seed, emit: async (ev) => {
             if (ev.t === 'step') steps++;
             await write(ev);
           } } : undefined);

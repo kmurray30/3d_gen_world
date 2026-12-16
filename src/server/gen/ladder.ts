@@ -18,6 +18,12 @@
  *
  * Every rung's answer is dry-bound on the request's world before it is taken, so an unbindable program fails
  * loudly on the server (§4.8).
+ *
+ * Votes (1f, §4.5, gen/votes.ts): a retired program is served by no rung (a retired builtin is skipped at rung 0,
+ * so the ladder climbs to its regenerated challenger). When a key holds several live programs (a challenger beside
+ * the program before it), rung 1 picks one by their traffic weights from the command's seed, so the choice is the
+ * server's and the client replays the program it was sent. `regenerate` writes a new program for a retired one's
+ * key, from the cast stored when it was written (or a set word that meets its needs, for a builtin).
  */
 import { LIBRARY } from '../../shared/program/library';
 import { bindProgram, needsMissing, rigOf } from '../../shared/program/bind';
@@ -35,7 +41,9 @@ import { costUsd } from '../llm/usage';
 import type { JevAsk } from '../llm/classify';
 import { buildProgramSystemPrompt, buildProgramUserPrompt, buildRepairPrompt, type RoleView } from '../llm/program-prompt';
 import { cosine, type Embedder } from './embed';
-import { peersFor } from './subjects';
+import { peersFor, SET_WORDS } from './subjects';
+import { hash32 } from '../../shared/engine/math';
+import { labEngine, labThing } from '../../shared/engine/lab';
 import { callsOf, reportText, validateProgram, type ValidationReport } from './validate';
 
 export type Rung = 0 | 1 | 2 | 3 | 4;
@@ -48,6 +56,8 @@ export interface CallRequest {
   phrase?: string;
   /** The request's world (gen/world.ts). */
   engine: Engine;
+  /** The command's seed, for the A/B pick among several live programs on a key (1f); default a counter. */
+  seed?: string;
 }
 
 export interface CallResolution {
@@ -139,6 +149,11 @@ export class Ladder {
   private readonly inflight = new Map<string, Promise<CallResolution>>();
   private readonly phraseVecs = new Map<string, Float32Array>();
   private verbsCache: Set<string> | null = null;
+  /** Builtins the votes retired (1f), by verb then hash. */
+  private retiredLib: Map<string, Set<string>> | null = null;
+  /** Regenerations running, by the hash they replace. */
+  private readonly regens = new Map<string, { jobId: string; done: Promise<CallResolution> }>();
+  private seq = 0;
 
   constructor(private readonly deps: LadderDeps) {}
 
@@ -184,26 +199,65 @@ export class Ladder {
     return { ok: true, rung, verb: prog.verb, program: prog, hash, deps: this.depsOf(prog), key, ms: performance.now() - t0 };
   }
 
-  /** Rung 0: a library verb whose needs the roles meet. */
+  /** Forget what the votes changed (retired builtins, cached verbs), after a vote or a regeneration. */
+  invalidate(): void {
+    this.retiredLib = null;
+    this.verbsCache = null;
+  }
+
+  private retiredBuiltins(): Map<string, Set<string>> {
+    if (this.retiredLib) return this.retiredLib;
+    const m = new Map<string, Set<string>>();
+    for (const h of this.deps.db.retiredBuiltins()) {
+      const p = LIBRARY.find((x) => programHash(x) === h);
+      if (p) m.set(p.verb, (m.get(p.verb) ?? new Set()).add(h));
+    }
+    return (this.retiredLib = m);
+  }
+
+  /** Rung 0: a library verb whose needs the roles meet, unless the votes retired the program it would choose. */
   private rung0(req: CallRequest, t0: number): CallResolution | null {
     if (!isLibraryVerb(req.verb)) return null;
     const ids = Object.fromEntries(Object.entries(req.roles).map(([r, v]) => [r, v.split('.')[0]]));
     // the request's world holds the library alone (requestEngine), so what it chooses is a library program
     const p = req.engine.programs.choose(req.engine, req.verb, ids);
-    return p ? { ok: true, rung: 0, verb: req.verb, library: true, ms: performance.now() - t0 } : null;
+    if (!p) return null;
+    const retired = this.retiredBuiltins().get(req.verb);
+    if (retired && retired.has(programHash(p))) return null;
+    return { ok: true, rung: 0, verb: req.verb, library: true, ms: performance.now() - t0 };
+  }
+
+  /** The order to try a key's live programs in: with several of the best rank (an A/B), one picked by their
+   *  traffic weights from the seed first, then the rest as ranked (§4.5). */
+  private abOrder<T extends { hash: string; rank: number; traffic: number }>(hits: T[], key: string, seed: string): T[] {
+    const top = hits.filter((h) => h.rank === hits[0]?.rank);
+    if (top.length < 2) return hits;
+    const total = top.reduce((n, h) => n + Math.max(0, h.traffic), 0);
+    if (total <= 0) return hits;
+    let u = (hash32('ab', seed, key) / 4294967296) * total;
+    let pick = top[top.length - 1];
+    for (const h of top) {
+      u -= Math.max(0, h.traffic);
+      if (u < 0) {
+        pick = h;
+        break;
+      }
+    }
+    return [pick, ...hits.filter((h) => h !== pick)];
   }
 
   /** Rung 1: the exact cache, by key on each distinct read set of the verb's cached programs. */
   private rung1(req: CallRequest, t0: number): CallResolution | null {
     const cached = this.deps.db.programsByKeyPrefix(keyPrefix(req.verb), CONTRACT);
     const tried = new Set<string>();
+    const seed = req.seed ?? `seq:${this.seq++}`;
     for (const c of cached) {
       const rs = this.readSet(c.hash, c.body as Program);
       const id = readSetId(rs);
       if (tried.has(id)) continue;
       tried.add(id);
       const key = programKey(req.engine, req.verb, req.roles, rs);
-      for (const hit of this.deps.db.programsForKey(key, CONTRACT)) {
+      for (const hit of this.abOrder(this.deps.db.programsForKey(key, CONTRACT), key, seed)) {
         const prog = hit.body as Program;
         if (dryBind(req.engine, prog, req.roles) === null) return this.hit(1, req, prog, hit.hash, key, t0);
       }
@@ -335,10 +389,11 @@ export class Ladder {
   }
 
   /** Rung 4: a program job (§4.1, §4.4, §6.3): write, validate, repair once, store. */
-  private async write(req: CallRequest, phrase: string): Promise<CallResolution> {
+  private async write(req: CallRequest, phrase: string, regen?: Regen): Promise<CallResolution> {
     const t0 = performance.now();
     const db = this.deps.db;
     const jobId = db.startJob('program', `${req.verb}|${partitionOf(req.engine, req.roles)}`);
+    regen?.onJob(jobId);
     const fail = (error: string, attempts: number): CallResolution => {
       db.finishJob(jobId, 'failed', { attempts, error: error.slice(0, 2000) });
       this.deps.log?.(`[ladder] job ${jobId} for "${phrase}" failed: ${error.slice(0, 300)}`);
@@ -348,14 +403,17 @@ export class Ladder {
     if (typeof cast === 'string') return fail(`cannot write "${phrase}": ${cast}`, 0);
     const verbs = [...new Set([...LIBRARY.map((p) => p.verb), ...this.cachedVerbs()])].filter((v) => v !== req.verb).sort();
     const system = buildProgramSystemPrompt(verbs);
-    const user = buildProgramUserPrompt(req.verb, phrase, [{ label: 'The requester', roles: Object.keys(cast).map((r) => this.view(req, r, cast[r].word)) }]);
+    let user = buildProgramUserPrompt(req.verb, phrase, [{ label: 'The requester', roles: Object.keys(cast).map((r) => this.view(req, r, cast[r].word)) }]);
+    if (regen) user += `\n\n${retiredNote(regen.body)}`;
     const messages: Array<{ role: 'user' | 'assistant'; content: string }> = [{ role: 'user', content: user }];
+    // the program this job replaces, or one the answer repeats that the votes retired: the next answer must differ
+    let avoid = regen?.parent;
     const model = this.deps.model ?? this.deps.provider.name;
     let report: ValidationReport | null = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
       let text: string;
       try {
-        const res = await this.deps.provider.complete!({ system, messages, maxTokens: 3000, temperature: 0.2, signal: AbortSignal.timeout(this.deps.jobTimeoutMs ?? 25000), meta: { job: 'program', verb: req.verb, phrase, attempt } });
+        const res = await this.deps.provider.complete!({ system, messages, maxTokens: 3000, temperature: 0.2, signal: AbortSignal.timeout(this.deps.jobTimeoutMs ?? 25000), meta: { job: 'program', verb: req.verb, phrase, attempt, ...(avoid ? { regen: avoid } : {}) } });
         db.addJobUsage(jobId, res.usage.tokensIn, res.usage.tokensOut, costUsd(model, res.usage.tokensIn, res.usage.tokensOut));
         text = res.text;
       } catch (err) {
@@ -374,18 +432,31 @@ export class Ladder {
       const peers = parsed.success ? peersFor(parsed.data, cast.self) : [];
       const v = validateProgram(raw, { cast, peers, callables: (verb) => this.callables(verb), programs: parsed.success ? this.depsOf(parsed.data).map((d) => d.body) : [] });
       report = v.report;
-      if (v.program) return this.store(req, phrase, v.program, v.report, cast, jobId, attempt, t0);
+      // a program the votes retired is never served again, so writing it once more is a failure to repair
+      const old = v.program ? db.programInfo(programHash(v.program)) : null;
+      if (v.program && old?.retired) {
+        avoid = old.hash;
+        report = null;
+        messages.push({ role: 'assistant', content: text }, { role: 'user', content: retiredNote(v.program) });
+        continue;
+      }
+      if (v.program) return this.store(req, phrase, v.program, v.report, cast, jobId, attempt, t0, regen);
       messages.push({ role: 'assistant', content: text }, { role: 'user', content: buildRepairPrompt(reportText(v.report)) });
     }
-    return fail(reportText(report!), 2);
+    return fail(report ? reportText(report) : 'it wrote a program the votes retired', 2);
   }
 
-  private async store(req: CallRequest, phrase: string, prog: Program, report: ValidationReport, cast: Record<string, LabRole>, jobId: string, attempts: number, t0: number): Promise<CallResolution> {
+  private async store(req: CallRequest, phrase: string, prog: Program, report: ValidationReport, cast: Record<string, LabRole>, jobId: string, attempts: number, t0: number, regen?: Regen): Promise<CallResolution> {
     const db = this.deps.db;
     const hash = programHash(prog);
     const key = programKey(req.engine, req.verb, req.roles, this.readSet(hash, prog));
-    db.putProgram({ hash, verb: prog.verb, cls: prog.class, contract: CONTRACT, body: prog, source: 'llm' });
-    db.putProgramKey(key, hash);
+    db.putProgram({ hash, verb: prog.verb, cls: prog.class, contract: CONTRACT, body: prog, source: 'llm', ...(regen ? { parent: regen.parent } : {}) });
+    // a program entering a key that has a live one already, or replacing one, is a challenger (§4.5 A/B)
+    const challenger = !!regen || db.programsForKey(key, CONTRACT).some((h) => h.hash !== hash);
+    if (challenger) db.putProgramKeyTraffic(key, hash, CHALLENGER_TRAFFIC);
+    else db.putProgramKey(key, hash);
+    if (regen?.key && regen.key !== key) db.putProgramKeyTraffic(regen.key, hash, CHALLENGER_TRAFFIC);
+    db.putCast({ key, verb: req.verb, phrase, cast });
     for (const s of report.subjects) db.putValidation({ hash, subject: s.subject, contract: CONTRACT, ok: s.ok, report: { codes: s.codes, ms: s.ms, requester: cast.self.word } });
     if (this.deps.embedder) {
       try {
@@ -401,4 +472,89 @@ export class Ladder {
     this.deps.log?.(`[ladder] wrote ${prog.verb} (${hash}) for ${cast.self.word} in ${attempts} attempt(s), ${Math.round(performance.now() - t0)} ms; key ${key}`);
     return { ok: true, rung: 4, verb: prog.verb, program: prog, hash, deps: this.depsOf(prog), key, jobId, ms: performance.now() - t0 };
   }
+
+  /* ----- regeneration (1f, §4.5) ----- */
+
+  /** Whether a regeneration of a program is running, and its job. */
+  regenerating(hash: string): string | null {
+    return this.regens.get(hash)?.jobId ?? null;
+  }
+
+  /**
+   * Write a new program for the key a (retired) program served: a rung-4 job on the cast it was written for, told
+   * what it replaces, stored as a challenger (traffic 0.5) with `parent` the old hash. A builtin, or a program
+   * stored before casts were, is written for set words that meet its needs. One job per program at a time.
+   * Returns the job's id and its end, or why it cannot start.
+   */
+  regenerate(hash: string): { jobId: string; done: Promise<CallResolution> } | { error: string } {
+    const running = this.regens.get(hash);
+    if (running) return running;
+    const db = this.deps.db;
+    const info = db.programInfo(hash);
+    if (!info) return { error: `no program ${hash}` };
+    if (!this.deps.provider.complete) return { error: 'no provider to write programs' };
+    const parsed = ProgramSchema.safeParse(info.body);
+    if (!parsed.success) return { error: `program ${hash} does not parse` };
+    const prog = parsed.data;
+    const keys = db.keysOf(hash);
+    const stored = keys.map((k) => db.castOf(k.key)).find((c) => !!c) ?? null;
+    const cast = (stored?.cast as Record<string, LabRole> | undefined) ?? stockCast(prog);
+    if (!cast) return { error: `no set thing meets the needs of ${prog.verb}, so there is nothing to write it for` };
+    const roles: Record<string, string> = {};
+    const engine = labEngine(
+      Object.entries(cast).map(([role, r], i) => {
+        roles[role] = `r_${role}`;
+        return labThing(`r_${role}`, r.word, [i * 4, 0, 0], { ...(r.scale && r.scale !== 1 ? { scale: r.scale } : {}), ...(r.state ? { state: { ...r.state } } : {}) });
+      }),
+    );
+    const req: CallRequest = { verb: prog.verb, roles, phrase: stored?.phrase ?? phraseOf(prog.verb), engine };
+    let jobId = '';
+    const done = this.write(req, req.phrase!, { parent: hash, body: prog, key: keys[0]?.key, onJob: (id) => (jobId = id) })
+      .catch((err: Error): CallResolution => {
+        if (jobId) db.finishJob(jobId, 'failed', { error: err.message.slice(0, 2000) });
+        this.deps.log?.(`[ladder] regenerating ${hash} failed: ${err.message}`);
+        return { ok: false, verb: prog.verb, error: err.message, ms: 0 };
+      })
+      .finally(() => {
+        this.regens.delete(hash);
+        this.invalidate();
+      });
+    const entry = { jobId, done };
+    this.regens.set(hash, entry);
+    return entry;
+  }
+}
+
+/** A regenerated program enters its key at this traffic weight (§4.5). */
+export const CHALLENGER_TRAFFIC = 0.5;
+
+/** What a regeneration job knows: the program it replaces, that program's key, and how to report its job id. */
+interface Regen {
+  parent: string;
+  body: Program;
+  key?: string;
+  onJob: (jobId: string) => void;
+}
+
+/** The job prompt's note on a program the votes retired. */
+function retiredNote(body: Program): string {
+  return `Players voted this program for "${body.verb}" down, so it was retired:\n${JSON.stringify(body).slice(0, 2500)}\nWrite a different program that acts it out better. Answer with the JSON object only.`;
+}
+
+/** Set words to write a program for when no cast was stored (a builtin): for each role, the first set word, in an
+ *  order fixed by the verb, that meets its needs; null when a role has none or the whole does not bind. */
+function stockCast(prog: Program): Record<string, LabRole> | null {
+  const cast: Record<string, LabRole> = {};
+  const order = [...SET_WORDS].sort((a, b) => hash32('regen', prog.verb, a) - hash32('regen', prog.verb, b));
+  for (const [role, need] of Object.entries(prog.roles)) {
+    const word = order.find((w) => {
+      const e = labEngine([labThing('probe', w, [0, 0, 0])]);
+      return needsMissing(e, e.world.get('probe')!, need).length === 0;
+    });
+    if (!word) return null;
+    cast[role] = { word };
+  }
+  const roles: Record<string, string> = {};
+  const engine = labEngine(Object.entries(cast).map(([role, r], i) => ((roles[role] = `r_${role}`), labThing(`r_${role}`, r.word, [i * 4, 0, 0]))));
+  return dryBind(engine, prog, roles) === null ? cast : null;
 }
