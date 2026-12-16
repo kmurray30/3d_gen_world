@@ -46,7 +46,7 @@ const CALL_VERB_ROLES: Record<string, string> = {
   ride: 'ride {self: the rider, target: the horse, car, scooter or board}',
   mount: 'mount {self: the rider, target: what they get on}',
   dismount: 'dismount {self: the rider, target: what they get off}',
-  melt: 'melt {self: the thing melting}',
+  melt: 'melt {self: the thing} (only its wobble and line: to really melt something, heat it, or set state melted true)',
   operate: 'operate {self: who, target: the thing whose switch, lever, door or knob they work}',
   press: 'press {self: who, target: the button or switch}',
   toggle: 'toggle {self: who, target: the switch}',
@@ -110,7 +110,7 @@ reattach {op:"reattach", id, [part], [delay]}   put a piece that came off back (
 drop   {op:"drop", id, [delay]}   falls down (off whatever it sits on) and lands
 remove {op:"remove", id|"all", [how:"pop"|"fade"|"sink"|"fly_away"|"explode"], [delay]}
 say    {op:"say", text (short), [id (speaker; omit for narration)], [dur], [delay]}
-effect {op:"effect", name:${EFFECTS.map((x) => `"${x}"`).join('|')}, [id (on/at this thing)], [at:PLACE], [dur seconds], [loop:true for lasting fire/smoke], [delay]}
+effect {op:"effect", name:${EFFECTS.map((x) => `"${x}"`).join('|')}, [id (on/at this thing)], [at:PLACE], [dur seconds], [loop:true for a lasting effect that is not fire], [delay]}
 wait   {op:"wait", dur:0-20, [until:COND]}   pause; with until, stop waiting as soon as COND holds
 sky    {op:"sky", time:"dawn"|"day"|"sunset"|"night"}   change the time of day (at night lamps, windows and the lighthouse light up)
 if     {op:"if", cond:COND, then:[steps], [else:[steps]]}

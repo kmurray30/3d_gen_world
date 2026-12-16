@@ -16,7 +16,7 @@ describe('the toaster matrix (§9)', () => {
   it('the stored outcomes cover what the kernel must show', () => {
     const m = stored as Record<string, { stock: { in: string; word?: string; states?: string[]; out?: boolean } }>;
     expect(m['slice of bread'].stock).toMatchObject({ in: 'whole', word: 'toast', states: ['toasted'] });
-    expect(m.cheese.stock).toMatchObject({ in: 'unit', states: ['melted', 'stuck', 'smouldering'] });
+    expect(m.cheese.stock).toMatchObject({ in: 'unit', states: ['melted', 'stuck'] });
     expect(m.watermelon.stock.in).toBe('no');
     expect(Object.values(m).some((v) => v.stock.out)).toBe(true);
   });

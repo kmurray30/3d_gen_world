@@ -26,7 +26,7 @@
   "slice of bread": {"stock":{"in":"whole","word":"toast","states":["toasted"],"out":false},"rethemed":{"in":"whole","word":"toast","states":["toasted"],"out":false}},
   "toast": {"stock":{"in":"whole","word":"toast","states":["toasted"],"out":false},"rethemed":{"in":"whole","word":"toast","states":["toasted"],"out":false}},
   "burnt toast": {"stock":{"in":"whole","word":"burnt toast","states":[],"out":true},"rethemed":{"in":"whole","word":"burnt toast","states":[],"out":true}},
-  "cheese": {"stock":{"in":"unit","word":"cheese#slice","states":["melted","stuck","smouldering"],"out":false},"rethemed":{"in":"unit","word":"cheese#slice","states":["melted","stuck","smouldering"],"out":false}},
+  "cheese": {"stock":{"in":"unit","word":"cheese#slice","states":["melted","stuck"],"out":false},"rethemed":{"in":"unit","word":"cheese#slice","states":["melted","stuck"],"out":false}},
   "paper": {"stock":{"in":"unit","word":"ash","states":["burnt"],"out":false},"rethemed":{"in":"no"}},
   "smart phone": {"stock":{"in":"no"},"rethemed":{"in":"no"}},
   "watermelon": {"stock":{"in":"no"},"rethemed":{"in":"no"}},

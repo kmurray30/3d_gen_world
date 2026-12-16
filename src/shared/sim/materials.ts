@@ -65,7 +65,9 @@ export const COOL_RATE: Record<SizeClass, number> = { tiny: 1, small: 1, medium:
 export function restTemp(p: Pick<Props, 'flags' | 'mat'> | null): number {
   if (!p) return AMBIENT_C;
   if (p.flags.includes('cold') || p.mat === 'ice') return -10;
-  if (p.flags.includes('hot')) return 80;
+  // (but only a thing the heat cannot hurt: a "hot" person, glass or candle — the flag comes from a part named
+  // flame — rests at the air's temperature, or its own rows would read it as burning, breaking or melting)
+  if (p.flags.includes('hot') && !p.flags.some((f) => f === 'alive' || f === 'breakable' || f === 'meltable')) return 80;
   return AMBIENT_C;
 }
 

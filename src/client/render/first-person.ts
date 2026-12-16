@@ -102,7 +102,8 @@ export class FirstPersonArms {
     }
     // the arms stand exactly in the stance at the rig's origin (with no state of their own, so their movers start
     // as the stance was checked with): the sway is ours
-    const e: Entity = { ...avatar, id: 'player-arms', word: fig.key, pose: this.stancePose, state: {}, yaw: 0, flip: false, scale: 1, hidden: false, alpha: 1 };
+    // (and without the avatar's meters: a melt or shrink would squash them toward a base at the rig's origin)
+    const e: Entity = { ...avatar, id: 'player-arms', word: fig.key, pose: this.stancePose, state: {}, sim: undefined, yaw: 0, flip: false, scale: 1, hidden: false, alpha: 1 };
     this.view.camDistance = 0;
     this.view.priority = 0;
     this.view.update(e, [0, 0, 0], cam.yaw, cam.pitch, false, 1, dt, null);

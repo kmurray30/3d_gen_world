@@ -142,7 +142,9 @@ const COLOUR = `if ( uBrown + uChar + uWet + uFrost > 0.0 ) {
 		// wet: darker and a little richer, with a sheen where the sun catches it (a facet normal from the
 		// screen-space slope of the position works in every material, lit or not)
 		c = mix( c, c * c * 1.15, uWet * 0.55 ) * ( 1.0 - 0.3 * uWet );
-		vec3 nrm = normalize( cross( dFdx( vLookPos ), dFdy( vLookPos ) ) );
+		// (lines and points have no facet: their cross product is zero, and normalize would make NaN)
+		vec3 fx = cross( dFdx( vLookPos ), dFdy( vLookPos ) );
+		vec3 nrm = dot( fx, fx ) > 1e-20 ? normalize( fx ) : normalize( cameraPosition - vLookPos );
 		vec3 v = normalize( cameraPosition - vLookPos );
 		if ( dot( nrm, v ) < 0.0 ) nrm = -nrm;
 		float spec = pow( max( dot( reflect( -v, nrm ), vec3( ${SUN.x.toFixed(4)}, ${SUN.y.toFixed(4)}, ${SUN.z.toFixed(4)} ) ), 0.0 ), 18.0 );

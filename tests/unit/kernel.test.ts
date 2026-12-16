@@ -11,7 +11,7 @@ import { STEP_S, type Engine } from '../../src/shared/engine/index';
 import { KERNEL_S } from '../../src/shared/sim/kernel';
 import { shrinkOf } from '../../src/shared/sim/reactions';
 import { entityProps } from '../../src/shared/props/figureProps';
-import { OIL_FUEL_S, SHRINK_SPENT, WAX_FUEL_S } from '../../src/shared/sim/materials';
+import { AMBIENT_C, OIL_FUEL_S, SHRINK_SPENT, WAX_FUEL_S, restTemp } from '../../src/shared/sim/materials';
 import { digest } from '../../src/shared/engine/digest';
 import { demoWorld } from '../../src/shared/demo-world';
 import { Engine as EngineClass } from '../../src/shared/engine/index';
@@ -110,9 +110,11 @@ describe('the toaster (§10 example 1)', () => {
     const e = toasterWith('cheese');
     const slice = e.world.children('toaster_1')[0];
     e.runProgram(TOAST, { self: 'toaster_1' });
+    // it smoulders while the heat is on, and stops once the toaster pops
+    expect(until(e, () => slice.state.smouldering === true, 10)).not.toBeNull();
     settle(e);
     expect(slice.state.stuck).toBe(true);
-    expect(slice.state.smouldering).toBe(true);
+    expect(slice.state.smouldering).toBe(false);
     expect(e.world.get('toaster_1')!.state.gunked).toBe(true);
     // nobody lifts it out: pick_up does not bind to a stuck thing
     expect(e.programs.choose(e, 'pick_up', { self: 'toaster_1', item: slice.id })).toBeNull();
@@ -326,5 +328,41 @@ describe('no cap on fire (decision 6)', () => {
     expect(worst).toBeLessThan(50);
     run(e, 0.5);
     expect(e.kernel.dt).toBeCloseTo(KERNEL_S);
+  });
+});
+
+describe('the kernel keeps its word (quality review)', () => {
+  it('runs in id order: a world that saw its things spawn and one that loaded them agree', () => {
+    // a dog exactly between two equal fires: which one it flees is a tie, broken by the order things are visited
+    const things = [thing('t000', 'campfire', [-1.5, 0, 0]), thing('t001', 'dog', [0, 0, 0]), thing('t002', 'campfire', [1.5, 0, 0])];
+    const spawned = world();
+    for (const t of [...things].reverse()) spawned.world.add(structuredClone(t));
+    const loaded = world(...things.map((t) => structuredClone(t)));
+    for (const e of [spawned, loaded]) {
+      e.run([{ op: 'set', id: 't000', state: { on_fire: true } }]);
+      e.run([{ op: 'set', id: 't002', state: { on_fire: true } }]);
+      run(e, 12);
+    }
+    expect(loaded.world.get('t001')!.pos[0]).not.toBe(0);
+    expect(digest(spawned.world)).toBe(digest(loaded.world));
+  });
+
+  it('a word swap cut short (an undo cancels its script) does not freeze the thing out of the kernel', () => {
+    const e = toasterWith('slice of bread');
+    const bread = e.world.get('item_1')!;
+    e.runProgram(TOAST, { self: 'toaster_1' });
+    const swapping = (e.kernel as unknown as { swapping: Map<string, unknown> }).swapping;
+    expect(until(e, () => swapping.size > 0, 10)).not.toBeNull();
+    e.cancelAll();
+    run(e, 3);
+    e.runProgram(TOAST, { self: 'toaster_1' });
+    expect(until(e, () => bread.word === 'toast' || bread.word === 'burnt toast', 10)).not.toBeNull();
+  });
+
+  it('a thing flagged hot rests at the air temperature when heat could hurt it (a person, glass, a candle)', () => {
+    expect(restTemp({ flags: ['hot'], mat: 'metal' })).toBe(80);
+    expect(restTemp({ flags: ['hot', 'alive'], mat: 'flesh' })).toBe(AMBIENT_C);
+    expect(restTemp({ flags: ['hot', 'breakable'], mat: 'glass' })).toBe(AMBIENT_C);
+    expect(restTemp({ flags: ['hot', 'meltable'], mat: 'wax' })).toBe(AMBIENT_C);
   });
 });

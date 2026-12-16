@@ -287,15 +287,31 @@ export class ParticleSystem {
     return n;
   }
 
+  private readonly anchors = new Map<Emitter, { anchor: EntityShape; size: number; rate: number }>();
+  private readonly shapes = new Map<string, EntityShape | null>();
+
   update(dt: number, shapeOf: (id: string) => EntityShape | null): void {
     this.shake = Math.max(0, this.shake - dt * 1.6);
     this.uNow.value += dt;
-    // what every running source would keep alive at its full rate: when it is more than the ring holds, they all
-    // thin out by the same share (and their particles grow a little to cover the gap)
-    let demand = 0;
-    const anchors = new Map<Emitter, { anchor: EntityShape; size: number; rate: number }>();
+    // the ring is first in, first out: a slot comes round again after CAPACITY / (all the sources' rate) seconds,
+    // whatever its particle's life, so the longest-lived running spec sets what the ring must hold. When that is
+    // more than it holds, every source thins by the same share (and its particles grow a little to cover the gap)
+    let totalRate = 0;
+    let maxLife = 0;
+    const anchors = this.anchors;
+    anchors.clear();
+    const shapes = this.shapes;
+    shapes.clear();
     for (const [key, em] of this.emitters) {
-      const anchor = em.entityId ? shapeOf(em.entityId) : em.pos ? { pos: em.pos, h: 1, w: 1 } : null;
+      let anchor: EntityShape | null = null;
+      if (em.entityId) {
+        // fire and smoke on one thing share its shape this frame
+        if (shapes.has(em.entityId)) anchor = shapes.get(em.entityId)!;
+        else {
+          anchor = shapeOf(em.entityId);
+          shapes.set(em.entityId, anchor);
+        }
+      } else if (em.pos) anchor = { pos: em.pos, h: 1, w: 1 };
       if (!anchor) {
         this.emitters.delete(key);
         continue;
@@ -304,9 +320,12 @@ export class ParticleSystem {
       const k = em.spec.scaleWithEntity ? sourceScale(sizeOf(anchor)) : { size: 1, rate: 1 };
       const rate = em.spec.rate * k.rate;
       anchors.set(em, { anchor, size: k.size, rate });
-      demand += rate * (em.spec.life[0] + em.spec.life[1]) * 0.5;
+      if (em.spec.rate > 0) {
+        totalRate += rate;
+        maxLife = Math.max(maxLife, em.spec.life[1]);
+      }
     }
-    const share = budgetShare(demand, CAPACITY);
+    const share = budgetShare(totalRate * maxLife, CAPACITY);
     this.share = share;
     const grow = thinnedSize(share);
     let budget = MAX_SPAWN_PER_FRAME;

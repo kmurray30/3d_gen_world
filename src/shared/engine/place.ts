@@ -166,6 +166,11 @@ export function resolvePlace(place: Place, world: WorldModel, self: SelfInfo, rn
       break;
     case 'away':
       // away from the target, past it as the player sees it; with `from`, out on that one's own side (fleeing a fire)
+      // (and always further out than it stands now, by the gap: a fire wider than the gap never catches it again)
+      if (target && viewer) {
+        const at = world.worldPos(viewer);
+        d = Math.max(d, Math.hypot(at[0] - anchorPos[0], at[2] - anchorPos[2]) + gap);
+      }
       pos = target ? add3([anchorPos[0], 0, anchorPos[2]], scale3(toward, (viewer ? 1 : -1) * Math.max(d, 4))) : add3(P, scale3(rotateY(f, jitter(80)), Math.max(d, 8)));
       break;
     case 'offscreen': {

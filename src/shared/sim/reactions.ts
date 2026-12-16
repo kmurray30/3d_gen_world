@@ -170,10 +170,12 @@ export const ROWS: readonly Row[] = [
     accrue: (c) => {
       if (c.contact !== null && c.temp >= TOAST_C && (c.m.wet ?? 0) < 0.3) add(c, 'char', (2 * c.dt) / c.burnS);
     },
-    crossed: (c) => (c.m.char ?? 0) > 0.05 && c.contact !== null && !isOn(c.e, 'smouldering'),
+    // it smoulders while the heat holds it, and stops once it is taken off the heat (so it can smoulder again)
+    crossed: (c) => isOn(c.e, 'smouldering') !== ((c.m.char ?? 0) > 0.05 && c.contact !== null),
     fire: (c, o) => {
-      o.state(c.e, 'smouldering', true);
-      o.effect(c.e, 'smoke', 3);
+      const on = !isOn(c.e, 'smouldering');
+      o.state(c.e, 'smouldering', on);
+      if (on) o.effect(c.e, 'smoke', 3);
     },
   },
   {

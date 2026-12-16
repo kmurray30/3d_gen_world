@@ -388,6 +388,9 @@ export function unitFigure(engine: Engine, item: Entity): Figure | null {
 
 /** Whether one unit of a thing fits an anchor (its principal box at the thing's scale). */
 export function unitFitsAt(engine: Engine, item: Entity, host: Entity, a: FigAnchor): boolean {
+  // (once its unit has come off, there is no unit left to fit: the cheese's slice is already in the toaster)
+  const unit = engine.props(item)?.unit;
+  if (unit && item.state[`off_${unit}`] === true) return false;
   const u = unitFigure(engine, item);
   return !!u && fitsAnchor(a, principalExtents(u, item.scale), host.scale);
 }

@@ -197,9 +197,10 @@ export class OrigamiPlant {
   }
 
   /** (Re)build the pieces for these colours. Cheap: textures are cached by colour. */
-  setColors(colors: TreeColors): void {
+  /** Rebuild the pieces for these colours; true when it did (their materials are new). */
+  setColors(colors: TreeColors): boolean {
     const key = `${colors.leaf}|${colors.trunk}`;
-    if (key === this.colorsKey) return;
+    if (key === this.colorsKey) return false;
     this.colorsKey = key;
     for (const p of this.pieces) {
       this.group.remove(p);
@@ -224,6 +225,7 @@ export class OrigamiPlant {
       m.userData.role = 'leaf';
       m.userData.layout = c;
     });
+    return true;
   }
 
   /** Size and place the pieces for an entity of width w and height h (metres), with squash and opacity. */

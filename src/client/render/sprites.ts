@@ -119,8 +119,7 @@ export class SpriteView {
     this.looks.update(e, pos, h, life?.dt ?? 0);
     if (origami) {
       this.setOrigami(origami, e);
-      this.origami!.setColors(this.origamiColors);
-      this.looks.add(this.origami!.materials);
+      if (this.origami!.setColors(this.origamiColors)) this.looks.add(this.origami!.materials);
       this.origami!.layout(ws, hs, 1, mat.opacity);
     } else {
       this.setOrigami(null, e);

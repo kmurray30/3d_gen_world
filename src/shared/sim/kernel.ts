@@ -47,6 +47,8 @@ export const PAIR_BUDGET = 4000;
 export const BUSY_BURNING = 64;
 export const TRANSITION_BUDGET = 24;
 const ROW_COOLDOWN_S = 0.5;
+/** How long a word swap may take to land before the kernel stops waiting for it. */
+const SWAP_S = 1;
 /** Water reaches this far from a spray or rain (horizontally: rain falls from a cloud above). */
 const SPRAY_M = 2.5;
 const RAIN_M = 5;
@@ -122,8 +124,12 @@ export class Kernel {
    *  thing that could (a slice of bread) stays put even once it has become something that cannot (burnt toast);
    *  the episode ends when the heat stops. */
   private readonly episodes = new Map<string, boolean>();
-  /** Word swaps under way (a `set` takes a moment to pop), so a row does not ask twice. */
-  private readonly swapping = new Map<string, string>();
+  /** Word swaps under way (a `set` takes a moment to pop), so a row does not ask twice: the word asked for and
+   *  when, from what. A swap that never lands (its script cancelled by a newer command) is asked again after a
+   *  second, once, while the thing is still what it was; then dropped. */
+  private readonly swapping = new Map<string, { word: string; from: string; since: number; again?: boolean }>();
+  /** The world's load count at the last tick: a reload (undo, a conflict, a reset) forgets everything under way. */
+  private seenLoads = -1;
   private readonly water: Water[] = [];
   /** What set each burning thing alight: its fire's transitions carry it. */
   private readonly fireCause = new Map<string, Cause>();
@@ -149,7 +155,9 @@ export class Kernel {
     if (ev.type === 'effect' && (ev.name === 'water_spray' || ev.name === 'rain')) {
       this.water.push({ ...(ev.id ? { id: ev.id } : {}), ...(ev.pos ? { pos: [...ev.pos] as Vec3 } : {}), reach: ev.name === 'rain' ? RAIN_M : SPRAY_M, until: this.engine.time + (ev.dur ?? 2), cause: ev.cause });
     }
-    if (ev.type === 'morph' && this.swapping.get(ev.id) === ev.word) this.swapping.delete(ev.id);
+    if (ev.type === 'morph' && this.swapping.get(ev.id)?.word === ev.word) this.swapping.delete(ev.id);
+    // a fire put out (by water, a command or its fuel running out) forgets what lit it: the next one has its own cause
+    if (ev.type === 'stateChange' && ev.key === 'on_fire' && ev.value === false) this.fireCause.delete(ev.id);
     if (ev.type === 'remove') {
       this.fireCause.delete(ev.id);
       this.swapping.delete(ev.id);
@@ -243,10 +251,31 @@ export class Kernel {
     this.ticks++;
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const now = engine.time;
+    if (world.loads !== this.seenLoads) {
+      this.seenLoads = world.loads;
+      this.swapping.clear();
+      this.fireCause.clear();
+      this.episodes.clear();
+      this.cooldown.clear();
+      this.water.length = 0;
+    }
     for (let i = this.water.length - 1; i >= 0; i--) if (this.water[i].until < now) this.water.splice(i, 1);
+    for (const [id, sw] of this.swapping) {
+      if (now - sw.since <= SWAP_S) continue;
+      const e = world.get(id);
+      const res = !sw.again && e && e.word === sw.from ? engine.resolveWord(sw.word) : null;
+      if (!res) {
+        this.swapping.delete(id);
+        continue;
+      }
+      this.swapping.set(id, { ...sw, since: now, again: true });
+      engine.run([{ op: 'set', id, word: sw.word, res }], `rule_become_${engine.nextKey()}`, this.fireCause.get(id) ?? { actor: id, verb: 'heat' });
+    }
 
-    // 1. sources, and the things already active, in sorted id order (the world keeps its things in id order)
+    // 1. sources, and the things already active, in sorted id order (the world keeps them in the order they came,
+    // which differs between a client that saw them spawn and one that loaded them: sort, so both agree)
     const all = world.list().filter((e) => !e.local && !e.hidden);
+    all.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const kids = new Map<string, Entity[]>();
     for (const e of all) {
       if (!e.parent) continue;
@@ -472,7 +501,7 @@ export class Kernel {
     for (const id of ids) {
       const e = world.get(id);
       if (!e || e.local) continue;
-      if (this.swapping.get(id) === e.word) this.swapping.delete(id);
+      if (this.swapping.get(id)?.word === e.word) this.swapping.delete(id);
       const p = this.props(e);
       const rest = restTemp(p);
       const m: SimMeters = { ...(e.sim ?? {}) };
@@ -525,7 +554,7 @@ export class Kernel {
         if (!row.crossed(ctx)) continue;
         const key = `${id}:${row.id}`;
         if ((this.cooldown.get(key) ?? -1) > now) continue;
-        if (this.swapping.has(id) && this.swapping.get(id) !== e.word) continue;
+        if (this.swapping.has(id)) continue;
         if (transitions >= TRANSITION_BUDGET) {
           deferred++;
           continue;
@@ -553,8 +582,9 @@ export class Kernel {
     for (const k of METERS as readonly Meter[]) {
       const v = m[k];
       if (v === undefined) continue;
-      // fuel creeps up by a few ten-thousandths a tick: it keeps a finer grid, or the rounding would eat it
-      const v2 = k === 'used' ? Math.round(v * 1048576) / 1048576 : q(v);
+      // fuel and char creep up by a few ten-thousandths a tick (a slow candle, a big fire): they keep a finer grid,
+      // or the rounding would eat the step
+      const v2 = k === 'used' || k === 'char' ? Math.round(v * 1048576) / 1048576 : q(v);
       if (k === 'temp') {
         if (!heated && e.state.on_fire !== true && Math.abs(v2 - rest) < 0.5) continue;
       } else if (v2 <= 0) continue;
@@ -575,10 +605,10 @@ export class Kernel {
     return {
       state: (e, key, value) => this.setState(e, key, value),
       become: (e, word) => {
-        if (e.word === word || this.swapping.get(e.id) === word) return;
+        if (e.word === word || this.swapping.get(e.id)?.word === word) return;
         const res = engine.resolveWord(word);
         if (!res) return;
-        this.swapping.set(e.id, word);
+        this.swapping.set(e.id, { word, from: e.word, since: engine.time });
         engine.run([{ op: 'set', id: e.id, word, res }], `rule_become_${engine.nextKey()}`, engine.cause());
       },
       effect: (e, name, dur) => engine.emit({ type: 'effect', key: `${name}:${e.id}:${engine.nextKey()}`, name, id: e.id, dur }),
@@ -622,7 +652,7 @@ export class Kernel {
     const res = to ? engine.resolveWord(to) : null;
     if (to && res) {
       engine.run([{ op: 'set', id: e.id, word: to, res }], `rule_become_${engine.nextKey()}`, engine.cause());
-      this.swapping.set(e.id, to);
+      this.swapping.set(e.id, { word: to, from: e.word, since: engine.time });
       return;
     }
     const ash = engine.resolveWord('ash');
