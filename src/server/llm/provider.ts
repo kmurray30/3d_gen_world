@@ -16,8 +16,9 @@ export interface LlmRequest {
 }
 
 /** What a generation job is, for providers that do not read the prompt (the mock): a program for a verb, or a
- *  model for a word. `attempt` is 1 for the first answer, 2 for the repair turn. */
-export type JobMeta = { job: 'program'; verb: string; phrase: string; attempt: number } | { job: 'model'; word: string; attempt: number };
+ *  model for a word. `attempt` is 1 for the first answer, 2 for the repair turn. `regen` is the hash of a program or
+ *  model the votes retired that this answer must not repeat (1f). */
+export type JobMeta = { job: 'program'; verb: string; phrase: string; attempt: number; regen?: string } | { job: 'model'; word: string; attempt: number; regen?: string };
 
 /** One job call (§4.7): a JSON object written in one go, not streamed. */
 export interface JobRequest {
@@ -62,7 +63,7 @@ export class MockProvider implements LlmProvider {
   async complete(req: JobRequest): Promise<JobResult> {
     if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
     const m = req.meta;
-    const text = JSON.stringify(m.job === 'model' ? (mockModel(m.word) ?? { error: `the mock has no model for "${m.word}"` }) : mockJob(m, req.messages));
+    const text = JSON.stringify(m.job === 'model' ? (mockModel(m.word, m.regen) ?? { error: `the mock has no model for "${m.word}"` }) : mockJob(m, req.messages));
     return { text, usage: { tokensIn: estimateTokens(req.system + req.messages.map((x) => x.content).join('')), tokensOut: estimateTokens(text) } };
   }
 }

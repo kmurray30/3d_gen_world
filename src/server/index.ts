@@ -32,7 +32,7 @@ const app = createApp({
   provider,
   db,
   version: process.env.npm_package_version ?? '0.1.0',
-  auth: { passcode: env.passcode, secret: env.cookieSecret, secure: env.isProd },
+  auth: { passcode: env.passcode, ownerPasscode: env.ownerPasscode, secret: env.cookieSecret, secure: env.isProd },
   dailyCap: env.dailyCommandCap,
   log: !env.isProd || process.env.LOG_REQUESTS === '1',
   classifier,

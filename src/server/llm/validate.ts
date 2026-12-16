@@ -60,6 +60,8 @@ export interface CallHooks {
   ladder: Ladder;
   /** Streams a step at once (the actor thinking while a rung-4 job runs). */
   emit?: (ev: StreamEvent) => Promise<void>;
+  /** The command's seed for the ladder's A/B pick (1f). */
+  seed?: string;
 }
 
 /** A thing a step may name: a world entity, or one this command makes. */
@@ -267,7 +269,7 @@ export class CommandValidator {
       }
       const self = c.roles.self?.split('.')[0];
       const res = await this.hooks!.ladder.resolve(
-        { verb: c.verb, roles: { ...c.roles }, phrase, engine: this.dryEngine() },
+        { verb: c.verb, roles: { ...c.roles }, phrase, engine: this.dryEngine(), ...(this.hooks!.seed ? { seed: this.hooks!.seed } : {}) },
         {
           onJob: async () => {
             if (!this.hooks?.emit || !self || self === 'player') return;
