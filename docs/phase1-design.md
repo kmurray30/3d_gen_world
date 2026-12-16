@@ -990,6 +990,17 @@ A fixed 30 Hz logic step sits behind `engine.fixedStep`: on for the server, the 
 
 The phone figures are assumptions, so 1b ends with a **phone check**: the kernel, minds and offers are profiled on a mid-range phone in a town scene, and if a step costs over 1 ms the kernel drops to 5 Hz and pair checks halve before anything else changes; a per-world kill switch turns the kernel and its looks off entirely (§2.5). The client fixed step (decision 10) waits for that check.
 
+**Measured in 1b** (`scripts/phone-check.mjs`): the generated village (119 to 125 things, with its people's idle life), a Pixel 7-sized page in headless Chromium, the logic step timed in the page, one offer query for the player each frame. No real phone was available, so a 4x CPU slowdown stands in for a mid-range one (the budget above assumes 3x). The kernel is not built yet (1d), so it is not in these numbers. Each row is a 20 s run; the second of each pair ran while another build used a core, so the truth on a quiet phone is nearer the first.
+
+| | step mean | step p95 | step max | minds mean | offers mean (p95) |
+|---|---|---|---|---|---|
+| desktop | 0.28 ms | 0.7 ms | 2.1 ms | 0.04 ms | 0.05 ms |
+| desktop, busy | 0.99 ms | 4.3 ms | 10.6 ms | 0.13 ms | 0.07 ms (0.2) |
+| 4x slowdown | 1.57 ms | 5.8 ms | 18.4 ms | 0.19 ms | 0.20 ms (0.9) |
+| 4x slowdown, busy | 2.29 ms | 14.3 ms | 18.0 ms | 0.21 ms | 0.27 ms (0.9) |
+
+The step's mean fits the phone budget above without the kernel, and an offer query fits its 0.3 ms on average. Almost all of the step is the scheduler's move tasks. Its worst spikes were each figure's first walk deriving its gait (5 to 25 ms on a desktop) and the first offer query near new things (about 20 ms); both are now worked out a little each frame from the start (`warmGaits`, `warmOffers`, 1 ms each), which brought the slowed worst step from 47 ms to 18 ms. The 5 Hz fallback is therefore decided when the kernel lands in 1d, against this baseline, and the client fixed step can go ahead in 1c.
+
 **CPU for the rules, GPU for the drawing.** Minecraft is CPU-bound because one thread runs the world's ticks and builds its chunk meshes. Paperville keeps the simulation on the CPU, because it must give the same bits on every machine (§7.6) and GPU arithmetic doesn't promise that, and pushes drawing to the GPU wherever per-frame JavaScript work can go:
 
 - **Particles (1d).** Fire, smoke, steam and water become one instanced particle system: each particle's position, size and fade are computed in the vertex shader from its birth time, start and velocity, so the CPU only writes new particles. Today each of 320 pooled sprites is its own draw call, moved by JavaScript every frame (client/render/effects.ts:77-190). This is what makes uncapped fire (decision 6) cheap to draw.

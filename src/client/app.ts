@@ -28,6 +28,7 @@ import { SOUND_MODES } from './audio/mixer';
 import { Traffic, setTrafficLook } from './traffic';
 import { DriveButton, DriveController, drawDistance, driveInput, townSprites } from './drive';
 import { queryOffers, warmOffers } from '../shared/engine/offers';
+import { warmGaits } from '../shared/engine/gait';
 
 declare global {
   interface Window {
@@ -482,7 +483,9 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     // cars stay round what is drawn: the camera (it flies free of you in the free view)
     traffic?.update(dt, cam.pos);
     engine.update(dt);
-    // the offer table fills in a little each frame, so the first query near new things never stalls a frame
+    // gaits and the offer table fill in a little each frame, so a first walk or a first query near new things
+    // never stalls a frame mid-play
+    warmGaits(engine, 1);
     warmOffers(engine, 1);
     store.tick();
     if (scene.sky.time !== engine.world.sky) {

@@ -73,6 +73,30 @@ export function travel(engine: Engine, e: Entity, dist: number, dt: number, styl
   return true;
 }
 
+const warmed = new WeakSet<Figure>();
+
+/**
+ * Work out the gaits of living things not yet seen, for at most `budgetMs` of wall time (at least one figure a
+ * call): a figure's gait is derived the first time it walks, 5 to 25 ms on a desktop, which on a phone is a dropped
+ * frame mid-walk. The client calls this once a frame from the start, so the cost lands while the world loads in.
+ * Read-only: gaits are caches. Returns how many it did.
+ */
+export function warmGaits(engine: Engine, budgetMs = 1): number {
+  const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  const t0 = now();
+  let n = 0;
+  for (const e of engine.world.entities.values()) {
+    if (!LIVING.has(e.kind)) continue;
+    const fig = figureOfEntity(e);
+    if (!fig || warmed.has(fig)) continue;
+    warmed.add(fig);
+    if (gaitOf(fig)) planClips(fig);
+    n++;
+    if (now() - t0 >= budgetMs) break;
+  }
+  return n;
+}
+
 /** A move is over: its clip goes (the view goes back to standing). */
 export function endTravel(engine: Engine, id: string): void {
   const tr = engine.world.transient.get(id);

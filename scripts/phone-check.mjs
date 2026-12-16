@@ -12,7 +12,9 @@ const seconds = Number(process.argv[4] ?? 15);
 const preset = process.argv[5] ?? 'village';
 const executablePath = process.env.PW_CHROMIUM ?? (fs.existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined);
 const browser = await chromium.launch({ executablePath, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
-const ctx = await browser.newContext({ ...devices['Pixel 7'] });
+// the phone's page size and touch, drawn at 1x: the software GPU here is far slower than a phone's, and fewer pixels
+// give more frames (and samples) without changing the logic step's cost
+const ctx = await browser.newContext({ ...devices['Pixel 7'], deviceScaleFactor: Number(process.env.PHONE_DPR ?? 1) });
 const page = await ctx.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));

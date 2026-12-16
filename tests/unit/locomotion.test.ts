@@ -518,3 +518,19 @@ describe('the engine clip', () => {
     expect(a.locomotion).toBe('idle');
   });
 });
+
+describe('warming gaits', () => {
+  it('works out each living figure once, a little at a time, without touching the world', async () => {
+    const { warmGaits } = await import('../../src/shared/engine/gait');
+    const { Engine } = await import('../../src/shared/engine/index');
+    const { presetWorld } = await import('../../src/shared/engine/presets');
+    const { digest } = await import('../../src/shared/engine/digest');
+    const e = new Engine(presetWorld('village', 'warm-gaits', () => null, () => null, undefined, 0));
+    const before = digest(e.world);
+    let total = 0;
+    for (let i = 0; i < 200; i++) total += warmGaits(e, 0);
+    expect(total).toBeGreaterThan(0);
+    expect(warmGaits(e, 5)).toBe(0);
+    expect(digest(e.world)).toBe(before);
+  });
+});
