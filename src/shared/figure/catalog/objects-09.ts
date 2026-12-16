@@ -1084,7 +1084,7 @@ export const ENTRIES: CatalogEntry[] = [
       const x = -0.55 + i * 0.55;
       b.box([0.54, 0.14, 0.66], [x, 0.43, 0.08], { color: cu, round: 0.5 });
       b.box([0.54, 0.44, 0.17], [x, 0.7, -0.17], { color: cu, round: 0.55, rot: [-10, 0, 0] });
-      b.socket(`seat${i + 1}`, [x, 0.5, 0.1], 'seat');
+      b.socket(['seatR', 'seat', 'seatL'][i], [x, 0.5, 0.1], 'seat');
     });
     b.pair((s) => {
       b.box([0.2, 0.42, 0.9], [s * 0.9, 0.45, 0], { color: c, round: 0.4 });

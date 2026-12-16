@@ -1,5 +1,5 @@
 /** Catalog chunk animals-b: the words in assign/animals-b.tsv. */
-import { e, x, type CatalogEntry } from './types';
+import { e as entry, x, type CatalogEntry, type District } from './types';
 import { A, m, withAct, withSockets, type M } from '../dsl';
 import type { Step } from '../../schema';
 import { ani, beast, type AniExtra } from '../accessories';
@@ -15,7 +15,13 @@ import { QK, QHORSE, limbsQ, hornsQ, maneQ, chest as chestQ, blazeQ, socksQ, onH
 /* ----- local helpers: extra solids on kit figures ----- */
 
 type PO = Partial<FigPart>;
+// extra part names are numbered from zero on every build, so a figure comes out the same each time it is built
 let uid = 0;
+const e = (key: string, d: District, g: string, f: () => Figure): CatalogEntry =>
+  entry(key, d, g, () => {
+    uid = 0;
+    return f();
+  });
 const D = Math.PI / 180;
 /** Joint rotation turning a y-axis solid onto direction d (the DSL rod convention). */
 const aim = (d: Vec3): Vec3 => {

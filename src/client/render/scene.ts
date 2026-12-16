@@ -1,5 +1,6 @@
 import { clipForGesture } from '../../shared/figure/anim';
 import { restFacing } from '../../shared/figure/pose';
+import { anchorByName, authorSocket } from '../../shared/figure/anchors';
 import * as THREE from 'three';
 import type { Entity, PlayerState, SpriteRef, Vec3 } from '../../shared/types';
 import { worldPos } from '../../shared/engine/transform';
@@ -409,7 +410,8 @@ export class SceneView {
         if (e.parent && e.anchor?.startsWith('@')) {
           const owner = byId.get(e.parent);
           const of = owner ? figureFor(owner.word) : null;
-          const sock = of?.sockets?.find((k) => k.name === e.anchor!.slice(1));
+          const held = of ? anchorByName(of, e.anchor.slice(1)) : undefined;
+          const sock = of ? authorSocket(of, e.anchor.slice(1)) : undefined;
           if (owner && of) {
             // the engine places it by how the owner stands; the owner may be drawn turned (walking, looking at
             // you), so turn it round the owner by the difference, and face it the way the owner faces
@@ -424,7 +426,7 @@ export class SceneView {
             fv.heldFacing = shown + (sock?.yaw ?? 0);
           }
           // a person in a seat (a chair, a saddle, a car's driving seat) sits in it
-          fv.seated = sock?.kind === 'seat';
+          fv.seated = held?.type === 'seat';
         }
         fv.update(e, shownPos, cam.yaw, cam.pitch, solidView ? e.flip : this.resolveFlip(e, pos, byId, camState), model.transient.get(e.id)?.sq ?? 1, dt, lookAt, this.groundView);
         continue;

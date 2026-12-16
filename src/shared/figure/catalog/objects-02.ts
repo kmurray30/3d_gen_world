@@ -1151,7 +1151,7 @@ export const ENTRIES: CatalogEntry[] = [
     b.each(4, (i) => b.box([0.4, 0.04, 0.04], [0.62, 0.55 + i * 0.27, 0.52], { color: 'wood' }));
     return b
       .socket('top', [0.2, 1.6, 0], 'top', { size: 1.5 })
-      .socket('bottom', [0.2, 0.58, 0], 'top', { size: 1.5 })
+      .socket('topL2', [0.2, 0.58, 0], 'top', { size: 1.5 })
       .act({ click: [A.spawn('kid', 'boy'), A.attach('kid', 'self', 'top'), A.par(A.anim('arms_up', 1, 'kid'), A.say('Top bunk is mine!', 2, 'kid')), A.wait(0.8), A.remove('kid', 'fade')] })
       .done();
   }),

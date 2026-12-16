@@ -3,6 +3,7 @@ import { findFreeSpot, footprints, isFree, resolvePlace, stopAtEdge, supportAt }
 import { WorldModel } from '../../src/shared/engine/world';
 import { makeRng } from '../../src/shared/engine/math';
 import { footprintRadius } from '../../src/shared/engine/sizing';
+import { topHeight } from '../../src/shared/engine/transform';
 import { makeEngine, meadowWorld, spawn, tick, emptyWorld } from '../helpers';
 
 describe('placement', () => {
@@ -86,7 +87,7 @@ describe('placement', () => {
     const house = w.get('house_1')!;
     const s = supportAt(w, house.pos[0], house.pos[2], new Set());
     expect(s.id).toBe('house_1');
-    expect(s.y).toBeCloseTo(5, 5);
+    expect(s.y).toBeCloseTo(topHeight(house), 5); // its derived top, not its 5 m height
     expect(supportAt(w, 30, 30, new Set()).y).toBe(0);
   });
 });

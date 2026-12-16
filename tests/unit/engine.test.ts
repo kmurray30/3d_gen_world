@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { EngineEvent } from '../../src/shared/engine/index';
 import { footprintRadius } from '../../src/shared/engine/sizing';
+import { topHeight } from '../../src/shared/engine/transform';
 import { emptyWorld, makeEngine, meadowWorld, set, spawn, tick } from '../helpers';
 
 describe('Engine', () => {
@@ -38,7 +39,7 @@ describe('Engine', () => {
     tick(engine, 4);
     const ball = engine.world.get('ball_1')!;
     expect(ball.parent).toBe('house_1');
-    expect(engine.world.worldPos(ball)[1]).toBeCloseTo(5, 3);
+    expect(engine.world.worldPos(ball)[1]).toBeCloseTo(topHeight(engine.world.get('house_1')!), 3);
     expect(events.some((e) => e.type === 'land' && e.on === 'house_1')).toBe(true);
     engine.run([spawn('rock_2', 'rock', { rel: 'front', height: 'high' }, {}, 'object', 0.5), { op: 'drop', id: 'rock_2' }]);
     tick(engine, 4);

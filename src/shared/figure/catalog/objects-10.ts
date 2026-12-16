@@ -235,14 +235,14 @@ export const ENTRIES: CatalogEntry[] = [
       .box([0.006, 0.014, 0.004], [0.162, 0.072, 0.048], { color: 'white', parent: 'body', noInk: true })
       .box([0.012, 0.016, 0.026], [0.151, 0.062, -0.048], { color: '#d23a2a', round: 0.3, parent: 'body' })
       .box([0.2, 0.012, 0.006], [0, 0.04, 0.088], { color: '#3a3633', parent: 'body' })
-      .socket('slot1', [0, 0.2, 0.036], 'slot', { size: 0.13 })
-      .socket('slot2', [0, 0.2, -0.036], 'slot', { size: 0.13 })
+      .socket('slot2', [0, 0.2, 0.036], 'slot', { size: 0.13 })
+      .socket('slot', [0, 0.2, -0.036], 'slot', { size: 0.13 })
       .act({
-        setup: [A.spawn('a', 'slice of bread'), A.spawn('b', 'slice of bread'), A.attach('a', 'self', 'slot1'), A.attach('b', 'self', 'slot2')],
+        setup: [A.spawn('a', 'slice of bread'), A.spawn('b', 'slice of bread'), A.attach('a', 'self', 'slot2'), A.attach('b', 'self', 'slot')],
         click: [
-          [A.operate('lever', 'down'), A.say('Tick tick tick...', 2.5), A.wait(3), A.par(A.morph('toast', 'self.slot1'), A.morph('toast', 'self.slot2')), A.operate('lever', 'up'), A.par(A.anim('hop', 1, 'self.slot1'), A.anim('hop', 1, 'self.slot2'), A.say('Ding!', 1.5))],
-          [A.operate('lever', 'down'), A.wait(2.5), A.effect('smoke', { dur: 2 }), A.par(A.morph('burnt toast', 'self.slot1'), A.morph('burnt toast', 'self.slot2')), A.operate('lever', 'up'), A.say('Ding... cough!', 1.5)],
-          [A.par(A.remove('self.slot1', 'pop'), A.remove('self.slot2', 'pop')), A.spawn('a', 'slice of bread'), A.spawn('b', 'slice of bread'), A.attach('a', 'self', 'slot1'), A.attach('b', 'self', 'slot2'), A.say('Fresh bread!', 1.5)],
+          [A.operate('lever', 'down'), A.say('Tick tick tick...', 2.5), A.wait(3), A.par(A.morph('toast', 'self.slot2'), A.morph('toast', 'self.slot')), A.operate('lever', 'up'), A.par(A.anim('hop', 1, 'self.slot2'), A.anim('hop', 1, 'self.slot'), A.say('Ding!', 1.5))],
+          [A.operate('lever', 'down'), A.wait(2.5), A.effect('smoke', { dur: 2 }), A.par(A.morph('burnt toast', 'self.slot2'), A.morph('burnt toast', 'self.slot')), A.operate('lever', 'up'), A.say('Ding... cough!', 1.5)],
+          [A.par(A.remove('self.slot2', 'pop'), A.remove('self.slot', 'pop')), A.spawn('a', 'slice of bread'), A.spawn('b', 'slice of bread'), A.attach('a', 'self', 'slot2'), A.attach('b', 'self', 'slot'), A.say('Fresh bread!', 1.5)],
         ],
       })
       .done(),

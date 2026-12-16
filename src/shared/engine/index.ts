@@ -5,6 +5,8 @@ import { getFigure, figureFor } from '../figure/items';
 import { findPart, pieceFigure, restFacing } from '../figure/pose';
 import { reactionFor } from '../figure/anim';
 import type { Figure } from '../figure/types';
+import { v1AnchorName } from '../figure/anchors';
+import type { WarnCode } from './codes';
 import { apply as applyM, solve as solveFigure } from '../figure/math';
 import { makeRng } from './math';
 import { footprintRadius, massClassFor, renderHeight } from './sizing';
@@ -45,7 +47,7 @@ export type EngineEvent =
   | { type: 'pose'; id: string; part: string }
   /** A whole-body move or gesture starting (for its sound). */
   | { type: 'anim'; id: string; name: string; times: number }
-  | { type: 'warn'; msg: string };
+  | { type: 'warn'; msg: string; code?: WarnCode };
 
 /**
  * Headless simulation: world model + scheduler + events. No rendering, no DOM; the client renders `world` every
@@ -360,7 +362,12 @@ export class Engine {
     const ids = (v: string): string[] => {
       if (v === 'self') return [e.id];
       if (v === 'player' || v === 'me') return ['player'];
-      if (v.startsWith('self.')) return this.world.children(e.id).filter((c) => c.anchor === `@${v.slice(5)}`).map((c) => c.id);
+      if (v.startsWith('self.')) {
+        // what sits on that anchor; a v1 socket name means its anchor (a person's `hand` is handR)
+        const fig = figureOfEntity(e);
+        const name = (fig && v1AnchorName(fig, v.slice(5))) || v.slice(5);
+        return this.world.children(e.id).filter((c) => c.anchor === `@${name}`).map((c) => c.id);
+      }
       const r = refs.get(v);
       if (r) return [r];
       return this.world.has(v) ? [v] : [];
@@ -697,7 +704,7 @@ export class Engine {
     };
     if (placement.parent) {
       e.parent = placement.parent;
-      e.anchor = placement.anchor ?? 'top';
+      e.anchor = placement.anchor ?? '@top';
     }
     if (!this.world.add(e)) {
       this.emit({ type: 'warn', msg: `world is full (${this.world.size})` });

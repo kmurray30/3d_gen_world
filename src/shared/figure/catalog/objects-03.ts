@@ -4327,7 +4327,7 @@ export const ENTRIES: CatalogEntry[] = [
     let n = 1;
     for (const z of [2.9, -1.6, -3.0]) b.pair((s) => wheel(b, `wheel${n++}`, s * 1.08, 0.56, z, 1.12, 0.4));
     return b
-      .socket('seat', [0.5, 1.8, 2.9], 'seat')
+      .socket('seatL', [0.5, 1.8, 2.9], 'seat')
       .act({
         click: [
           [A.operate('bed', 'open'), A.par(A.effect('dust', { dur: 2.5 }), A.say('Rumble... whoosh!', 2)), A.wait(1.5), A.operate('bed', 'close')],

@@ -1,13 +1,14 @@
 /**
  * The bridge between a code-drawn figure and the entity that shows it in the world: which way the solid model
  * faces, how its parts are moved away from their rest pose (`pose` steps, operated movers, pieces taken off),
- * where its sockets are in the world, and the figure of a piece taken off it.
+ * where its anchors are in the world, and the figure of a piece taken off it.
  *
- * Shared by the engine (sockets, detaching) and every renderer, so they agree on where things are.
+ * Shared by the engine (anchors, detaching) and every renderer, so they agree on where things are.
  */
 import type { Entity, PartPose, Vec3 } from '../types';
 import type { Figure, FigPart } from './types';
-import { apply, euler, measure, solve } from './math';
+import { apply, euler, measure, solve, type Frame } from './math';
+import { anchorPosed, type FigAnchor } from './anchors';
 
 const DEG = Math.PI / 180;
 
@@ -75,23 +76,50 @@ export function applyOverrides(pose: { j: Record<string, Vec3>; t?: Record<strin
   }
 }
 
+/** The entity fields a figure's pose and anchors read. */
+export type PosedEntity = Pick<Entity, 'yaw' | 'flip' | 'scale' | 'pose' | 'state'>;
+
 /**
- * A socket's spot relative to the entity's feet point, in world axes (metres): the socket rides its part as the
- * part is posed, the figure is scaled by the entity and turned to its rest facing.
+ * The pose an entity's figure shows at clock `t`, as solve() takes it: its part overrides (posed parts, operated
+ * movers, movers that start on). Clips, the seated pose and IK join here as they land (design §7.3).
  */
-export function socketOffset(e: Pick<Entity, 'yaw' | 'flip' | 'scale' | 'pose' | 'state'>, fig: Figure, name: string): Vec3 | null {
-  const s = fig.sockets?.find((k) => k.name === name);
-  if (!s) return null;
-  let p: Vec3 = s.at;
-  if (s.part) {
-    const o = partOverrides(e, 0);
-    const f = solve(fig, { j: o.j, t: o.t }).get(s.part);
-    if (f) p = [f.T[0] + apply(f.R, s.at)[0], f.T[1] + apply(f.R, s.at)[1], f.T[2] + apply(f.R, s.at)[2]];
-  }
+export function poseOf(e: Pick<Entity, 'pose' | 'state'>, fig: Figure, t = 0): { j: Record<string, Vec3>; t: Record<string, Vec3> } {
+  const o = partOverrides(e, t, fig, 0);
+  return { j: o.j, t: o.t };
+}
+
+const frameMemo = new WeakMap<object, { fig: Figure; key: string; frames: Map<string, Frame> }>();
+/**
+ * The figure's posed joint frames for an entity, memoised per entity until its pose changes (worldPos asks for them
+ * for every attached thing every frame).
+ */
+export function framesOf(e: PosedEntity, fig: Figure): Map<string, Frame> {
+  let off = '';
+  for (const k in e.state) if (k.startsWith('off_') || k.startsWith('op_')) off += `${k}=${e.state[k]};`;
+  const key = (e.pose ? JSON.stringify(e.pose) : '') + '|' + off;
+  const hit = frameMemo.get(e);
+  if (hit && hit.fig === fig && hit.key === key) return hit.frames;
+  const frames = solve(fig, poseOf(e, fig, 0));
+  frameMemo.set(e, { fig, key, frames });
+  return frames;
+}
+
+/** A figure-space point (and direction) turned and scaled into the entity's world axes, relative to its feet. */
+export function toWorldAxes(e: Pick<Entity, 'yaw' | 'flip' | 'scale'>, fig: Pick<Figure, 'view'>, p: Vec3, scaled = true): Vec3 {
   const a = restFacing(e, fig) * DEG;
-  const k = e.scale;
+  const k = scaled ? e.scale : 1;
   // turning about y by a: +z goes to (sin a, 0, cos a)
   return [(p[0] * Math.cos(a) + p[2] * Math.sin(a)) * k, p[1] * k, (-p[0] * Math.sin(a) + p[2] * Math.cos(a)) * k];
+}
+
+/**
+ * Where an anchor is relative to the entity's feet point, in world axes (metres), and its normal there: the anchor
+ * rides its host part as the entity is posed (re-hosted and merged geometry, design §1.2), the figure is scaled by
+ * the entity and turned to its rest facing.
+ */
+export function anchorWorld(e: PosedEntity, fig: Figure, a: FigAnchor): { at: Vec3; n?: Vec3 } {
+  const p = anchorPosed(fig, a, framesOf(e, fig));
+  return { at: toWorldAxes(e, fig, p.at), ...(p.n ? { n: toWorldAxes(e, fig, p.n, false) } : {}) };
 }
 
 /** The parts hanging off `part` (it included), in figure order. */

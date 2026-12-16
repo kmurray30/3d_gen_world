@@ -2657,9 +2657,9 @@ export const ENTRIES: CatalogEntry[] = [
       .box([0.07, 0.022, 0.006], [0.18, 0.11, 0.212], { color: '#3f9a4a' })
       .cyl([0.26, 0.008, 0.26], [-0.07, 0.03, 0.0], { color: '#bfe3f2', name: 'turntable', mover: { kind: 'spin', axis: 'y', amount: 90 } })
       .ball(0.04, [-0.07, 0.27, -0.12], { color: '#fff6c8', glow: true, name: 'light', mover: { kind: 'light' } })
-      .socket('inside', [-0.07, 0.035, 0.0], 'inside', { size: 0.18, part: 'turntable' });
+      .socket('insideR', [-0.07, 0.035, 0.0], 'inside', { size: 0.18, part: 'turntable' });
     return b.act({
-      setup: [A.spawn('mug', 'mug'), A.attach('mug', 'self', 'inside')],
+      setup: [A.spawn('mug', 'mug'), A.attach('mug', 'self', 'insideR')],
       click: [
         [A.par(A.operate('turntable', 'on'), A.operate('light', 'on'), A.operate('display', 'on')), A.say('Mmmmmm...', 2.5), A.wait(2.5), A.par(A.operate('turntable', 'off'), A.operate('light', 'off')), A.say('Ding!', 1), A.operate('display', 'off')],
         [A.operate('door', 'open'), A.effect('steam', { dur: 1.5 }, ), A.wait(2), A.operate('door', 'close')],

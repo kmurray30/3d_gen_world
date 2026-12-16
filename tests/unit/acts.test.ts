@@ -4,7 +4,8 @@ import { addEntries } from '../../src/shared/figure/catalog/registry';
 import { EXAMPLES } from '../../src/shared/figure/catalog/examples';
 import { Engine, type EngineEvent } from '../../src/shared/engine/index';
 import { getFigure, registerFigure } from '../../src/shared/figure/items';
-import { partOverrides, restFacing, socketOffset, subtree } from '../../src/shared/figure/pose';
+import { anchorWorld, partOverrides, restFacing, subtree } from '../../src/shared/figure/pose';
+import { anchorByName } from '../../src/shared/figure/anchors';
 import { A, withAct } from '../../src/shared/figure/act';
 import { setFiguresDrawn } from '../../src/shared/engine/transform';
 import { visibility } from '../../src/shared/engine/facing';
@@ -39,7 +40,7 @@ describe('acts, movers, sockets and pieces', () => {
     expect(e.setupAct('t')).toBe(true);
     run(e, 3); // spawned things pop in before they are put in
     const kids = () => e.world.children('t');
-    expect(kids().map((k) => [k.word, k.anchor])).toEqual([['slice of bread', '@slot1'], ['slice of bread', '@slot2']]);
+    expect(kids().map((k) => [k.word, k.anchor])).toEqual([['slice of bread', '@slot2'], ['slice of bread', '@slot']]);
     // the slices sink into their slots: below the toaster's top, sticking out above its body
     const top = getFigure('toaster')!.heightM;
     for (const k of kids()) {
@@ -63,10 +64,11 @@ describe('acts, movers, sockets and pieces', () => {
     expect(kids().map((k) => k.word)).toEqual(['slice of bread', 'slice of bread']);
   });
 
-  it('a socket turns with its owner', () => {
+  it('an anchor turns with its owner', () => {
     const f = getFigure('toaster')!;
-    const a = socketOffset({ yaw: 0, flip: false, scale: 1, state: {} }, f, 'slot1')!;
-    const b = socketOffset({ yaw: 90, flip: false, scale: 1, state: {} }, f, 'slot1')!;
+    const slot = anchorByName(f, 'slot2')!;
+    const a = anchorWorld({ yaw: 0, flip: false, scale: 1, state: {} }, f, slot).at;
+    const b = anchorWorld({ yaw: 90, flip: false, scale: 1, state: {} }, f, slot).at;
     expect(a[2]).toBeCloseTo(0.035, 5);
     expect(b[0]).toBeCloseTo(0.035, 5); // +z turned 90 degrees points along +x
     expect(b[2]).toBeCloseTo(0, 5);
@@ -144,13 +146,14 @@ describe('acts, movers, sockets and pieces', () => {
 
   it('attach puts a thing into a socket by its name or its kind', () => {
     const e = world(thing('t', 'toaster', [0, 0, 0]), thing('b', 'slice of bread', [1, 0, 0]));
-    e.run([{ op: 'attach', id: 'b', to: 't', where: 'slot' }]);
+    e.run([{ op: 'attach', id: 'b', to: 't', where: 'slot2' }]);
     run(e, 0.5);
-    expect(e.world.get('b')!.anchor).toBe('@slot1');
+    expect(e.world.get('b')!.anchor).toBe('@slot2');
     // the next one takes the free slot, and "inside" finds a slot too
     const e2 = world(thing('t', 'toaster', [0, 0, 0]), thing('b', 'slice of bread', [1, 0, 0]), thing('c', 'slice of bread', [-1, 0, 0]));
-    e2.run([{ op: 'attach', id: 'b', to: 't', where: 'slot1' }]);
+    e2.run([{ op: 'attach', id: 'b', to: 't', where: 'slot' }]);
     run(e2, 0.5);
+    expect(e2.world.get('b')!.anchor).toBe('@slot');
     e2.run([{ op: 'attach', id: 'c', to: 't', where: 'inside' }]);
     run(e2, 0.5);
     expect(e2.world.get('c')!.anchor).toBe('@slot2');

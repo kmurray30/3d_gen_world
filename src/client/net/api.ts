@@ -1,11 +1,14 @@
 import { figureOfEntity } from '../../shared/engine/transform';
 import { figureFor } from '../../shared/figure/items';
+import { anchorsOf, type AnchorType } from '../../shared/figure/anchors';
 import { FACE_KINDS, type Rig } from '../../shared/rig';
 import type { CompactWorld, StreamEvent } from '../../shared/schema';
 import type { WorldModel } from '../../shared/engine/world';
 import { renderHeight } from '../../shared/engine/sizing';
 import { describeParts } from '../../shared/structure/joints';
 import type { Entity } from '../../shared/types';
+
+const PLACES = new Set<AnchorType>(['seat', 'stand', 'slot', 'inside', 'pocket', 'hook', 'hand', 'mouth', 'top']);
 
 export interface ClientConfig {
   spriteVersion: string;
@@ -120,6 +123,10 @@ function figureBits(e: Entity): { parts?: string[]; movers?: string[]; sockets?:
       return `${p.name} (${on ? words[p.mover!.kind][0] : words[p.mover!.kind][1]})`.slice(0, 32);
     })
     .slice(0, 16);
-  const sockets = (fig.sockets ?? []).map((k) => `${k.name} (${k.kind})`.slice(0, 32)).slice(0, 12);
+  // the anchors an attach can name ("where"): seats, slots, insides, hooks, hands and the tops other than its top
+  const sockets = anchorsOf(fig)
+    .list.filter((a) => PLACES.has(a.type) && a.name !== 'top')
+    .map((a) => `${a.name} (${a.type})`.slice(0, 32))
+    .slice(0, 12);
   return { ...(parts.length ? { parts } : {}), ...(movers.length ? { movers } : {}), ...(sockets.length ? { sockets } : {}) };
 }

@@ -2,8 +2,10 @@ import type { Entity, Vec3 } from '../types';
 import { renderHeight } from './sizing';
 import { structureTopAt } from '../structure/collide';
 import { figureFor } from '../figure/items';
-import { socketOffset } from '../figure/pose';
+import { anchorWorld } from '../figure/pose';
+import { anchorByName, anchorsOf, sinkDepth, type FigAnchor } from '../figure/anchors';
 import type { Figure } from '../figure/types';
+import { structureAnchors } from '../structure/anchors';
 
 /** The code-drawn figure an entity shows as (null for buildings, forced sprites and words without one). */
 let figuresDrawn = true;
@@ -34,32 +36,75 @@ export function figureOfEntity(e: Entity): Figure | null {
 
 export type EntityLookup = (id: string) => Entity | undefined;
 
+/** The anchor an attachment's `@name` means on a code-drawn parent: its canonical name, else (v1) a socket name. */
+export function parentAnchor(parent: Entity, name: string): { fig: Figure; a: FigAnchor } | null {
+  const fig = figureOfEntity(parent);
+  const a = fig ? anchorByName(fig, name) : undefined;
+  return fig && a ? { fig, a } : null;
+}
+
+/** The derived top's point relative to an entity's feet, in world axes (null for structures and pictures). */
+export function topPoint(e: Entity): Vec3 | null {
+  if (e.structure) return null;
+  const fig = figureOfEntity(e);
+  const a = fig ? anchorByName(fig, 'top') : undefined;
+  return fig && a ? anchorWorld(e, fig, a).at : null;
+}
+
+/** Height of an entity's derived top above its feet (its render height when it has no figure). */
+export function topHeight(e: Entity): number {
+  return topPoint(e)?.[1] ?? renderHeight(e);
+}
+
+/** Anchor types that hold a thing by its grip (design §1.3): the grip goes on the anchor. */
+const HOLDERS = new Set(['hand', 'chest', 'mouth']);
+
 /**
- * Anchor offset of a child relative to its parent's feet point. On a structure, "top" is the surface under the
- * child's own offset (a cat lands on the roof slope, not at the chimney's height).
+ * Where a held child's feet go for a holding anchor at `at` (normal `n`): its grip (a handle, a held item's
+ * handle) on the anchor, else its centre half its extent out along the normal, so a football rests against the
+ * chest rather than in it.
+ */
+function holdOffset(at: Vec3, n: Vec3 | undefined, child: Entity): Vec3 {
+  const fig = figureOfEntity(child);
+  const grip = fig ? anchorsOf(fig).list.find((a) => a.type === 'grip' && (a.kind === 'handle' || a.kind === 'held_item')) : undefined;
+  if (fig && grip) {
+    const g = anchorWorld(child, fig, grip).at;
+    return [at[0] - g[0], at[1] - g[1], at[2] - g[2]];
+  }
+  const h = renderHeight(child);
+  const r = fig ? Math.max(fig.halfW, fig.halfD) * child.scale : h / 2;
+  const dir = n ?? [0, 0, 1];
+  const out = Math.abs(dir[1]) * (h / 2) + Math.hypot(dir[0], dir[2]) * r;
+  return [at[0] + dir[0] * out, at[1] + dir[1] * out - h / 2, at[2] + dir[2] * out];
+}
+
+/**
+ * Anchor offset of a child relative to its parent's feet point, in world axes. `@name` is an anchor of a
+ * code-drawn parent by canonical name (v1 socket names still find theirs), riding its host part as posed: a slot
+ * sinks the child (bread sticks out of a toaster), a hook hangs it below, a hand, chest or mouth holds it by its
+ * grip. On a structure, `@top` and `top` are the surface under the child's own offset (a cat lands on the roof
+ * slope, not at the chimney's height). Plain `top` is the derived top's point.
  */
 export function anchorOffset(parent: Entity, anchor: Entity['anchor'], childRel?: Vec3, child?: Entity): Vec3 {
+  if (parent.structure && (anchor === 'top' || anchor === '@top')) {
+    const top = childRel ? structureTopAt(parent.structure, parent, [0, 0, 0], childRel[0], childRel[2]) : null;
+    return [0, top ?? structureAnchors(parent.structure).list.find((a) => a.name === 'top')!.u[1] * (parent.scale || 1), 0];
+  }
   if (anchor && anchor.startsWith('@')) {
-    // a socket of a code-drawn parent: the slot of a toaster, the seat of a chair
-    const fig = figureOfEntity(parent);
-    const off = fig ? socketOffset(parent, fig, anchor.slice(1)) : null;
-    if (off) {
-      // a slot takes things in most of the way (bread sticks out of a toaster); hooks hang things below them
-      const kind = fig!.sockets!.find((s) => s.name === anchor.slice(1))!.kind;
-      const h = child ? renderHeight(child) : 0;
-      if (kind === 'slot') off[1] -= h * 0.6;
-      else if (kind === 'hook') off[1] -= h;
-      return off;
-    }
-    return [0, renderHeight(parent), 0];
+    const hit = parentAnchor(parent, anchor.slice(1));
+    if (!hit) return [0, topHeight(parent), 0];
+    const { at, n } = anchorWorld(parent, hit.fig, hit.a);
+    if (!child) return at;
+    if (HOLDERS.has(hit.a.type)) return holdOffset(at, n, child);
+    const h = renderHeight(child);
+    // (an inside's point is its floor: a mug stands on the microwave's turntable)
+    if (hit.a.type === 'slot' || hit.a.type === 'pocket') return [at[0], at[1] - sinkDepth(hit.a, h, parent.scale), at[2]];
+    if (hit.a.type === 'hook') return [at[0], at[1] - h, at[2]];
+    return at;
   }
   switch (anchor) {
     case 'top':
-      if (parent.structure && childRel) {
-        const top = structureTopAt(parent.structure, parent, [0, 0, 0], childRel[0], childRel[2]);
-        return [0, top ?? renderHeight(parent), 0];
-      }
-      return [0, renderHeight(parent), 0];
+      return topPoint(parent) ?? [0, renderHeight(parent), 0];
     case 'held':
       return [0, renderHeight(parent) * 0.45, 0];
     case 'front':
@@ -87,8 +132,9 @@ export function worldPos(e: Entity, lookup: EntityLookup): Vec3 {
   return [x, y, z];
 }
 
+/** World height of an entity's derived top (its render height above its feet when it has no figure). */
 export function topOf(e: Entity, lookup: EntityLookup): number {
-  return worldPos(e, lookup)[1] + renderHeight(e);
+  return worldPos(e, lookup)[1] + topHeight(e);
 }
 
 export function dist2D(a: Vec3, b: Vec3): number {

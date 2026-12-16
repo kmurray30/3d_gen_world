@@ -1,7 +1,8 @@
 import type { Entity, Vec3 } from '../types';
 import type { AnimAction, EffectAction, MoveAction, OperateAction, PoseAction, ReattachAction, RemoveAction, ResolvedAction, ResolvedBuild, ResolvedDetach, ResolvedSet, ResolvedSpawn, SayAction } from '../schema';
 import type { Anchor, PartPose } from '../types';
-import { figureOfEntity, isSolidFigure } from './transform';
+import { figureOfEntity, isSolidFigure, topPoint } from './transform';
+import { AnchorError, anchorsStrict, resolveAnchor, v1AnchorName, type AnchorType, type FigAnchor } from '../figure/anchors';
 import { findPart, restFacing } from '../figure/pose';
 import { GESTURE_SECONDS, isGesture } from '../gestures';
 import { DEG, clamp, dir2, easeIn, easeInOut, easeOut, easeOutBack, lerp } from './math';
@@ -285,7 +286,7 @@ class MoveTask extends BaseTask {
     tr.sq = 1;
     const w = this.engine.world;
     if (this.attachOnArrive && this.chase && w.has(this.chase.id)) {
-      w.attach(e.id, this.chase.id, 'top');
+      w.attach(e.id, this.chase.id, '@top');
     } else if (w.heightAboveGround(e) <= 0.05) {
       e.pos[1] = w.ground(e.pos[0], e.pos[2]);
       resolveOverlap(w, e, this.engine.rng);
@@ -392,9 +393,12 @@ export class FallTask extends BaseTask {
       this.vy = this.vx = this.vz = 0;
       this.landing = 0;
       if (support.id) {
+        // it lands where it fell, as an occupant of the top: its offset is kept from the top's point
         const parent = w.get(support.id)!;
-        const rel: Vec3 = [e.pos[0] - parent.pos[0], 0, e.pos[2] - parent.pos[2]];
-        if (w.attach(e.id, parent.id, 'top')) e.pos = rel;
+        const at = w.worldPos(parent);
+        const top = topPoint(parent) ?? [0, 0, 0];
+        const rel: Vec3 = [e.pos[0] - at[0] - top[0], 0, e.pos[2] - at[2] - top[2]];
+        if (w.attach(e.id, parent.id, '@top')) e.pos = rel;
       } else {
         resolveOverlap(w, e, this.engine.rng);
       }
@@ -795,9 +799,18 @@ export function poseTask(action: Pick<PoseAction, 'id' | 'part' | 'rot' | 'move'
       if (!Object.keys(e.pose).length) delete e.pose;
     }
   };
-  return new Tween(
+  // the part a name means, found when the step starts (the channel is claimed on it, so "Door" and "door" are one)
+  let found: string | null | undefined;
+  const resolve = (): string | null => {
+    if (found !== undefined) return found;
+    const e = engine.world.get(action.id);
+    const fig = e ? figureOfEntity(e) : null;
+    found = (fig && findPart(fig, action.part)?.name) || null;
+    return found;
+  };
+  const tween = new Tween(
     action.id,
-    `pose:${action.part.toLowerCase()}`,
+    undefined,
     dur,
     (k) => {
       const e = engine.world.get(action.id);
@@ -812,10 +825,18 @@ export function poseTask(action: Pick<PoseAction, 'id' | 'part' | 'rot' | 'move'
     },
     () => {
       const e = engine.world.get(action.id);
-      const fig = e ? figureOfEntity(e) : null;
-      const p = fig ? findPart(fig, action.part) : undefined;
-      if (!e || !p) return false;
-      part = p.name;
+      const name = resolve();
+      if (!e) return false;
+      if (!name) {
+        // a part that is not there is said out loud, not skipped in silence
+        const msg = `${e.word} has no part "${action.part}" to pose`;
+        if (figureOfEntity(e)) {
+          engine.emit({ type: 'warn', code: 'ANCHOR_MISSING', msg });
+          if (anchorsStrict()) throw new AnchorError('ANCHOR_MISSING', msg);
+        }
+        return false;
+      }
+      part = name;
       from = structuredClone(e.pose?.[part] ?? {});
       to = {
         r: action.rot ?? from.r,
@@ -840,28 +861,49 @@ export function poseTask(action: Pick<PoseAction, 'id' | 'part' | 'rot' | 'move'
     },
     action.delay ?? 0,
   );
+  // the scheduler claims the channel as the step starts, before start(): resolve the part for it then
+  Object.defineProperty(tween, 'channel', { get: (): Channel => `pose:${resolve() ?? action.part}`, set: () => undefined, configurable: true });
+  return tween;
 }
 
+/** What a v1 `where` word asks for when it names no anchor: the anchor types that answer it. */
+const WHERE_TYPES: Record<string, AnchorType[]> = { inside: ['inside', 'slot'], held: ['hand', 'mouth'] };
+
 /**
- * Where an attach puts a thing: the target's socket of that name, else a free one of that kind (the second slot
- * of a toaster when the first is full; "inside" also takes a slot, "held" a hand or a mouth), else the plain
- * anchor (top, held, front, inside) or the top.
+ * Where an attach puts a thing, as stored on the attachment: `@` and the canonical name of an anchor of the
+ * target. A name finds its anchor (v1 socket names find theirs, design §1.2); an anchor type or a v1 word
+ * (inside, held) the first free one that fits, in canonical order (the toaster's second slot when the first is
+ * full); no `where`, or a name the target lacks, its derived top. Plain anchors stay for things with no figure.
  */
-function anchorFor(engine: Engine, to: string, where: string | undefined): Anchor {
-  const plain = !where || where === 'top' || where === 'held' || where === 'front' || where === 'inside';
+function anchorFor(engine: Engine, id: string, to: string, where: string | undefined): Anchor {
   const t = engine.world.get(to);
   const fig = t ? figureOfEntity(t) : null;
-  const sockets = fig?.sockets ?? [];
-  if (where && sockets.length) {
-    const named = sockets.find((k) => k.name === where);
-    if (named) return `@${named.name}`;
-    const used = new Set(engine.world.children(to).map((c) => c.anchor));
-    const kinds = where === 'inside' ? ['inside', 'slot'] : where === 'held' ? ['hand', 'mouth'] : [where];
-    const ofKind = sockets.filter((k) => kinds.includes(k.kind));
-    const s = ofKind.find((k) => !used.has(`@${k.name}`)) ?? ofKind[0];
-    if (s) return `@${s.name}`;
+  if (!where || where === 'top' || where === '@top') return '@top';
+  if (!t || !fig) return where === 'held' || where === 'front' || where === 'inside' ? where : '@top';
+  const named = v1AnchorName(fig, where.replace(/^@/, ''));
+  if (named) return `@${named}`;
+  const types = WHERE_TYPES[where] ?? [where.replace(/^@/, '')];
+  const used = (a: FigAnchor) => engine.world.children(to).filter((c) => c.id !== id && c.anchor === `@${a.name}`).length;
+  const child = engine.world.get(id);
+  const cf = child ? figureOfEntity(child) : null;
+  const item: Vec3 | undefined = child && cf ? [cf.halfW * 2 * child.scale, cf.heightM * child.scale, cf.halfD * 2 * child.scale] : undefined;
+  let first: FigAnchor | undefined;
+  for (const type of types) {
+    const res = resolveAnchor(fig, `t@${type}`, 'place', { strict: false, free: (a) => used(a) < (a.slots ?? 1), ...(item ? { item } : {}), scale: t.scale });
+    if (res.ok) return `@${res.anchors[0].name}`;
+    if (res.code === 'NO_SLOT' && !first) {
+      const all = resolveAnchor(fig, `t@${type}`, 'set', { strict: false });
+      if (all.ok) first = all.anchors[0];
+    }
   }
-  return plain ? ((where ?? 'top') as Anchor) : 'top';
+  if (first) {
+    // every one is taken: v1 lists double up (their own setups fill a slot again after a refill)
+    engine.emit({ type: 'warn', code: 'NO_SLOT', msg: `no free ${where} on ${t.word}` });
+    return `@${first.name}`;
+  }
+  if (where === 'held' || where === 'front' || where === 'inside') return where;
+  engine.emit({ type: 'warn', code: 'ANCHOR_MISSING', msg: `${t.word} has no ${where}; put on its top` });
+  return '@top';
 }
 
 function operateTask(action: OperateAction, engine: Engine): Task {
@@ -946,7 +988,7 @@ export function makeTasks(action: ResolvedAction, _script: Script, engine: Engin
           0,
           () => undefined,
           () => {
-            const ok = engine.world.attach(action.id, action.to, anchorFor(engine, action.to, action.where));
+            const ok = engine.world.attach(action.id, action.to, anchorFor(engine, action.id, action.to, action.where));
             if (ok) engine.emit({ type: 'attach', id: action.id, to: action.to });
             return ok;
           },

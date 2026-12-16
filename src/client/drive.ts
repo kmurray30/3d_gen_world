@@ -14,6 +14,7 @@ import type { CameraPose } from './app/camera';
 import { figureFor } from '../shared/figure/items';
 import { figureOfEntity } from '../shared/engine/transform';
 import { restFacing } from '../shared/figure/pose';
+import { anchorByName, anchorRest } from '../shared/figure/anchors';
 import { resolvePlayerCollisions, resolvePlayerVsStructures, type Bump } from '../shared/engine/collide';
 import { structureRadius } from '../shared/structure/collide';
 import { makeEntity } from '../shared/engine/make-entity';
@@ -279,10 +280,11 @@ export class DriveController {
   private besideSpot(e: Entity, fig: Figure, seat: string, who?: Entity, strict = false): Vec3 | null {
     const w = this.engine.world;
     const a = (restFacing(e, fig) * Math.PI) / 180;
-    const s = fig.sockets?.find((k) => k.name === seat);
-    const side = s && s.at[0] < 0 ? -1 : 1;
+    const seatAnchor = anchorByName(fig, seat);
+    const s = seatAnchor ? anchorRest(fig, seatAnchor) : undefined;
+    const side = s && s[0] < 0 ? -1 : 1;
     const hw = fig.halfW * e.scale, hl = fig.halfD * e.scale;
-    const sz = clamp((s?.at[2] ?? 0) * e.scale, -hl + 0.5, hl - 0.5);
+    const sz = clamp((s?.[2] ?? 0) * e.scale, -hl + 0.5, hl - 0.5);
     // figure space (x across, z along the nose), turned the way it faces
     const local: Array<[number, number]> = [
       [side * (hw + 0.75), sz],

@@ -19,6 +19,7 @@
 import type { FigPart, Figure, Vec3 } from './types';
 import { apply, euler, loftPower, loftSection, mul, solve, transpose, type M3 } from './math';
 import { hexNum } from './colors';
+import { familyOf, kindOf, type KindFamily, type PartKind } from './kinds';
 
 export interface Sculpt {
   /** Vertex positions in figure space (rest pose). */
@@ -262,15 +263,24 @@ const SEAM_WELD = 0.2;
  *  boundary shows as a triangle staircase (a tree's dark and light leaf clumps). */
 const KIN = 0.02;
 
-/** A part kept as its own piece rather than melted into the skin: sharp-edged parts, pieces that come off, and
- *  parts that move on their own (a melted door would stretch the skin when it swings). */
+/** A part kept as its own piece rather than melted into the skin: sharp-edged parts, pieces that come off, parts
+ *  that move on their own (a melted door would stretch the skin when it swings), and openers, controls, things
+ *  worn and hands, which programs pose by kind. */
 export function standsApart(p: FigPart, fig: Figure): boolean {
-  if ((p.edge ?? fig.edge) === 'sharp' || p.piece || p.mover) return true;
+  if ((p.edge ?? fig.edge) === 'sharp' || p.piece || p.mover || posedKind(fig, p)) return true;
   // what hangs off a piece or a mover moves with it (a door's handle, a lid's knob), so it cannot melt either
   for (let q = p.parent ? fig.parts.find((x) => x.name === p.parent) : undefined; q; q = q.parent ? fig.parts.find((x) => x.name === q!.parent) : undefined) {
-    if (q.piece || q.mover) return true;
+    if (q.piece || q.mover || posedKind(fig, q)) return true;
   }
   return false;
+}
+const POSED_FAMILIES = new Set<KindFamily>(['opener', 'control']);
+/** Of what is worn, what comes off or is taken off: a hat is tipped, glasses taken off. Clothes, shoes and hair go
+ *  where the body goes and melt into it like skin (the skirt and belt seams of sculpt-seams.test.ts). */
+const POSED_WEAR = new Set<PartKind>(['hat', 'eyewear', 'jewel']);
+function posedKind(fig: Figure, p: FigPart): boolean {
+  const k = kindOf(fig, p.name);
+  return !!k && (k === 'hand' || POSED_WEAR.has(k) || POSED_FAMILIES.has(familyOf(k)));
 }
 
 /** Which parts melt into the skin. */
