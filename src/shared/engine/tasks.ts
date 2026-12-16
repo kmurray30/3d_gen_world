@@ -5,7 +5,7 @@ import { figureOfEntity, isSolidFigure } from './transform';
 import { findPart, restFacing } from '../figure/pose';
 import { GESTURE_SECONDS, isGesture } from '../gestures';
 import { DEG, clamp, dir2, easeIn, easeInOut, easeOut, easeOutBack, lerp } from './math';
-import { footprintRadius, renderHeight, massClassFor } from './sizing';
+import { bodyHeight, footprintRadius, renderHeight, massClassFor } from './sizing';
 import { DIST_M, resolveOverlap, resolvePlace, stopAtEdge, supportAt, walkSurfaceAt } from './place';
 import { faceViewer, flipFor, lerpAngle, visibleYaw, yawAlong } from './facing';
 import { structureEntity } from '../structure/entity';
@@ -274,7 +274,8 @@ class MoveTask extends BaseTask {
     } else if (this.style === 'hop') {
       tr.ofs[1] = Math.abs(Math.sin(this.phase * 6)) * Math.min(0.5, h * 0.6);
     } else if (this.style === 'fly') {
-      tr.ofs[1] = Math.sin(this.phase * 3) * 0.2;
+      // the bob scales with the flier: a fairy's is 1.8 cm, not a fixed 0.2 m that swamps her (§8.1)
+      tr.ofs[1] = Math.sin(this.phase * 3) * 0.08 * bodyHeight(e);
     }
     return false;
   }
@@ -627,17 +628,18 @@ function animTask(action: AnimAction, engine: Engine): Task {
       const e = w.get(action.id);
       if (!e) return;
       const tr = w.trans(e.id);
-      const h = renderHeight(e);
+      // whole-body moves scale with the thing's height h (§8.1): a dog hops 0.23 m, a man 0.7 m, a dragon 1 m
+      const h = bodyHeight(e);
       const c = (k * times) % 1; // progress within the current cycle
       switch (action.name) {
         case 'hop':
-          tr.ofs[1] = Math.sin(c * Math.PI) * Math.min(0.6, Math.max(0.15, h * 0.4));
+          tr.ofs[1] = Math.sin(c * Math.PI) * Math.min(2.4, Math.max(0.04, h * 0.4));
           break;
         case 'wobble':
           e.tilt = baseTilt + Math.sin(c * Math.PI * 4) * 12 * (1 - c);
           break;
         case 'shake':
-          tr.ofs[0] = Math.sin(c * Math.PI * 12) * Math.min(0.15, h * 0.06) * (1 - c);
+          tr.ofs[0] = Math.sin(c * Math.PI * 12) * h * 0.06 * (1 - c);
           break;
         case 'spin':
           if (turnSpin) e.yaw = baseYaw + easeInOut(c) * 360;
@@ -645,7 +647,7 @@ function animTask(action: AnimAction, engine: Engine): Task {
           break;
         case 'bounce':
           tr.sq = 1 - Math.sin(c * Math.PI) * 0.25;
-          tr.ofs[1] = Math.sin(c * Math.PI) * 0.05;
+          tr.ofs[1] = Math.sin(c * Math.PI) * h * 0.03;
           break;
         case 'fall_over':
           e.tilt = lerp(baseTilt, 85, easeIn(k));
@@ -688,6 +690,7 @@ function removeTasks(action: RemoveAction, engine: Engine): Task[] {
   const delay = action.delay ?? 0;
   return ids.map((id) => {
     let h = 1;
+    let body = 1;
     let y0 = 0;
     let s0 = 1;
     const dur = how === 'fade' ? 0.6 : how === 'sink' ? 0.8 : how === 'fly_away' ? 1.2 : how === 'explode' ? 0.25 : 0.4;
@@ -706,7 +709,7 @@ function removeTasks(action: RemoveAction, engine: Engine): Task[] {
             e.pos[1] = y0 - h * easeIn(k);
             break;
           case 'fly_away':
-            e.pos[1] = y0 + 10 * easeIn(k);
+            e.pos[1] = y0 + 6 * body * easeIn(k);
             e.alpha = 1 - k;
             break;
           case 'explode':
@@ -723,6 +726,7 @@ function removeTasks(action: RemoveAction, engine: Engine): Task[] {
         const e = w.get(id);
         if (!e) return false;
         h = renderHeight(e);
+        body = bodyHeight(e);
         y0 = e.pos[1];
         s0 = e.scale;
         if (how === 'explode') engine.emit({ type: 'effect', key: `explode:${id}:${engine.time.toFixed(2)}`, name: 'explosion', pos: w.worldPos(e), dur: 1.2 });
@@ -764,11 +768,52 @@ function reattachTask(action: ReattachAction, engine: Engine): Task {
   );
 }
 
+/** Degrees in (-180, 180]. */
+function wrapDeg(a: number): number {
+  const m = ((a % 360) + 360) % 360;
+  return m > 180 ? m - 360 : m;
+}
+const isWholeTurn = (a: number): boolean => Math.abs(a) > 1e-6 && Math.abs(wrapDeg(a)) < 1e-6;
+
+/** The parts each script has turned, so its end wraps each once. */
+const turnedBy = new WeakMap<Script, Set<string>>();
+
+/**
+ * At the end of the script that turned it, a part's angles wrap into (-180, 180]: they look the same, and the
+ * next script's turns start from there (a wheel spun 360 degrees is where it started, so the next spin turns it
+ * again). Within the script they accumulate, so the kick scooter's wheels roll 980 degrees out and all the way
+ * back (§8.1). A part another script is turning now is left to that script's end.
+ */
+function wrapAtEnd(script: Script, engine: Engine, id: string, channel: Channel, part: string): void {
+  const key = `${id}\u0000${part}`;
+  let set = turnedBy.get(script);
+  if (!set) turnedBy.set(script, (set = new Set()));
+  if (set.has(key)) return;
+  set.add(key);
+  script.ends.push(() => {
+    if (engine.scheduler.isClaimed(id, channel)) return;
+    const e = engine.world.get(id);
+    const p = e?.pose?.[part];
+    if (!e || !p?.r) return;
+    const r: Vec3 = [wrapDeg(p.r[0]), wrapDeg(p.r[1]), wrapDeg(p.r[2])];
+    if (r.every((v, i) => Math.abs(v - p.r![i]) < 1e-6)) return;
+    const out: PartPose = { ...p, r };
+    if (r.every((v) => Math.abs(v) < 1e-6)) delete out.r;
+    if (Object.keys(out).length) e.pose![part] = out;
+    else {
+      delete e.pose![part];
+      if (!Object.keys(e.pose!).length) delete e.pose;
+    }
+  });
+}
+
 /**
  * One part of a code-drawn thing glides to a new pose: turn, shift and size ease there over `dur`; a spin rate
- * takes effect at once. A part back at rest is dropped from the entity's poses.
+ * takes effect at once. A part back at rest is dropped from the entity's poses. Turns accumulate until the script
+ * ends (see `wrapAtEnd`); a turn back to rest from a whole number of turns does not unwind them, since the part
+ * already looks as it does at rest (a rollercoaster train after its loop levels off, it does not loop backwards).
  */
-export function poseTask(action: Pick<PoseAction, 'id' | 'part' | 'rot' | 'move' | 'scale' | 'spin' | 'dur' | 'delay' | 'times'>, engine: Engine): Task {
+export function poseTask(action: Pick<PoseAction, 'id' | 'part' | 'rot' | 'move' | 'scale' | 'spin' | 'dur' | 'delay' | 'times'>, engine: Engine, script?: Script): Task {
   let from: PartPose = {};
   let to: PartPose = {};
   let part = action.part;
@@ -795,9 +840,10 @@ export function poseTask(action: Pick<PoseAction, 'id' | 'part' | 'rot' | 'move'
       if (!Object.keys(e.pose).length) delete e.pose;
     }
   };
+  const channel: Channel = `pose:${action.part.toLowerCase()}`;
   return new Tween(
     action.id,
-    `pose:${action.part.toLowerCase()}`,
+    channel,
     dur,
     (k) => {
       const e = engine.world.get(action.id);
@@ -823,21 +869,15 @@ export function poseTask(action: Pick<PoseAction, 'id' | 'part' | 'rot' | 'move'
         s: action.scale ?? from.s,
         w: action.spin ?? from.w,
       };
+      if (from.r && to.r) {
+        const back = to.r;
+        from.r = from.r.map((a, i) => (Math.abs(back[i]) < 1e-6 && isWholeTurn(a) ? 0 : a)) as Vec3;
+      }
+      if (script) wrapAtEnd(script, engine, action.id, channel, part);
       engine.emit({ type: 'pose', id: action.id, part });
       return true;
     },
-    () => {
-      // whole turns come back to rest (a wheel spun 360 degrees is where it started), so the next spin turns again
-      const e = engine.world.get(action.id);
-      const r = e?.pose?.[part]?.r;
-      if (!e || !r) return;
-      const wrap = (a: number) => {
-        const m = ((a % 360) + 360) % 360;
-        return m > 180 ? m - 360 : m;
-      };
-      const n: Vec3 = [wrap(r[0]), wrap(r[1]), wrap(r[2])];
-      if (n.some((v, i) => Math.abs(v - r[i]) > 1e-6)) write(e, { ...e.pose![part], r: n });
-    },
+    undefined,
     action.delay ?? 0,
   );
 }
@@ -963,7 +1003,7 @@ export function makeTasks(action: ResolvedAction, _script: Script, engine: Engin
     case 'operate':
       return [operateTask(action, engine)];
     case 'pose':
-      return [poseTask(action, engine)];
+      return [poseTask(action, engine, _script)];
     case 'remove':
       return removeTasks(action, engine);
     case 'say':

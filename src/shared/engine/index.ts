@@ -771,7 +771,7 @@ export class Engine {
     const scale = action.scale ?? 1;
     // an act's spawn uses the id it reserved when it was prepared, so its later steps find it
     const id = this.reserved.delete(action.id) && !this.world.has(action.id) ? action.id : this.uniqueId(action.id);
-    const proto = { heightM: res.heightM, scale, sprite: res.sprite };
+    const proto = { word: res.word, heightM: res.heightM, scale, sprite: res.sprite };
     const placement = resolvePlace(action.at, this.world, { id, radius: footprintRadius(proto), heightM: res.heightM * scale }, this.rng);
     const e: Entity = {
       id,

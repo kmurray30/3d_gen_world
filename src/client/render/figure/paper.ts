@@ -15,6 +15,8 @@ import { tinted } from '../tint';
 
 const PLANE = new THREE.PlaneGeometry(1, 1);
 const INK = '#2b2b2b';
+/** A switchable light drawn off: its crayon colour, dimmed, and no glow at night. */
+const UNLIT = '#9a9a9a';
 
 interface Piece {
   part: FigPart;
@@ -219,6 +221,8 @@ export class PaperFigure {
   private readonly V: M3;
   private expr: Expr = 'neutral';
   private readonly order: number[] = [];
+  /** Switchable lights: their piece and its lit and unlit materials. */
+  private readonly lights = new Map<string, { mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>; on: THREE.MeshBasicMaterial; off: THREE.MeshBasicMaterial }>();
 
   readonly fig: Figure;
 
@@ -230,8 +234,13 @@ export class PaperFigure {
     for (const p of fig.parts) {
       if (p.only === 'toon') continue;
       const L = this.drawn.layout.get(p.name)!;
-      const mat = tinted(new THREE.MeshBasicMaterial({ map: pieceTexture(fig, this.drawn, p, this.expr), alphaTest: 0.5, side: p.side === 'front' ? THREE.FrontSide : p.side === 'back' ? THREE.BackSide : THREE.DoubleSide }), p.role === 'glow');
-      const mesh = new THREE.Mesh(PLANE, mat);
+      const light = p.mover?.kind === 'light';
+      const paperMat = (glow: boolean, color = '#ffffff') => tinted(new THREE.MeshBasicMaterial({ map: pieceTexture(fig, this.drawn, p, this.expr), color, alphaTest: 0.5, side: p.side === 'front' ? THREE.FrontSide : p.side === 'back' ? THREE.BackSide : THREE.DoubleSide }), glow);
+      // a switchable light glows only while on; off, its cutout is dimmed
+      const mat = paperMat(p.role === 'glow' || light);
+      const off = light ? paperMat(false, UNLIT) : null;
+      const mesh = new THREE.Mesh(PLANE, off && !p.mover?.on ? off : mat);
+      if (off) this.lights.set(p.name, { mesh, on: mat, off });
       mesh.matrixAutoUpdate = false;
       mesh.userData.entityId = entityId;
       this.group.add(mesh);
@@ -245,10 +254,27 @@ export class PaperFigure {
   }
 
   setOpacity(alpha: number): void {
-    for (const p of this.pieces) {
-      p.mesh.material.transparent = alpha < 1;
-      p.mesh.material.opacity = alpha;
+    for (const m of this.materials()) {
+      m.transparent = alpha < 1;
+      m.opacity = alpha;
     }
+  }
+
+  /** Switch a light part on or off (lamps, screens, headlights). */
+  setLit(part: string, on: boolean): void {
+    const l = this.lights.get(part);
+    if (l) l.mesh.material = on ? l.on : l.off;
+  }
+
+  /** Which light parts it has. */
+  get lightParts(): string[] {
+    return [...this.lights.keys()];
+  }
+
+  private materials(): Set<THREE.MeshBasicMaterial> {
+    const out = new Set(this.pieces.map((p) => p.mesh.material));
+    for (const l of this.lights.values()) out.add(l.on).add(l.off);
+    return out;
   }
 
   update(pose: Pose, expr: Expr): void {
@@ -291,6 +317,6 @@ export class PaperFigure {
   }
 
   dispose(): void {
-    for (const p of this.pieces) p.mesh.material.dispose();
+    for (const m of this.materials()) m.dispose();
   }
 }

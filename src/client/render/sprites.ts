@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Entity, Vec3 } from '../../shared/types';
-import { footprintRadius, renderHeight, renderWidth } from '../../shared/engine/sizing';
+import { footprintRadius, renderHeight, spriteWidth } from '../../shared/engine/sizing';
 import type { TextureStore } from './textures';
 import { DEFAULT_TREE_COLORS, OrigamiPlant, sampleTreeColors, type TreeColors } from './origami';
 import { LIGHT, tinted } from './tint';
@@ -107,7 +107,7 @@ export class SpriteView {
     this.root.position.set(pos[0], pos[1], pos[2]);
     this.root.visible = !e.hidden;
     const h = renderHeight(e);
-    const w = renderWidth(e);
+    const w = spriteWidth(e);
     const hs = h * sq;
     const ws = w * (1 + (1 - sq) * 0.6);
     const mat = this.body.material;

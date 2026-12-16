@@ -316,6 +316,8 @@ export class ToonFigure {
   private readonly mats: THREE.Material[] = [];
   private readonly geos: THREE.BufferGeometry[] = [];
   private readonly eyes: THREE.Mesh[] = [];
+  /** Switchable lights: their mesh and its lit and unlit materials. */
+  private readonly lights = new Map<string, { mesh: THREE.Mesh; on: THREE.Material; off: THREE.Material }>();
   private head: { mat: THREE.MeshToonMaterial; skin: string } | null = null;
   private sticker: { mat: THREE.MeshBasicMaterial; aspect: number } | null = null;
   private expr: Expr = 'neutral';
@@ -366,7 +368,10 @@ export class ToonFigure {
       const { geo, scale } = origami ? foldedGeometry(p) : smoothGeometry(p);
       this.geos.push(geo);
       let mat: THREE.Material;
-      if (p.role === 'glow') mat = tinted(new THREE.MeshBasicMaterial({ color: p.color, vertexColors: origami }), true);
+      // a switchable light (a lamp's bulb, a lantern's flame) glows only while on; off, it is drawn like any part
+      const light = p.mover?.kind === 'light';
+      const glowing = () => tinted(new THREE.MeshBasicMaterial({ color: p.color, vertexColors: origami }), true);
+      if (p.role === 'glow' && !light) mat = glowing();
       else if (origami) mat = tinted(new THREE.MeshLambertMaterial({ color: p.color, vertexColors: true, flatShading: true }));
       else if (p.role === 'head' && fig.face) {
         const m = toonMaterial(p.color, headTexture(fig, p.color, 'neutral', faceCache));
@@ -382,7 +387,10 @@ export class ToonFigure {
         mat.userData.opacity = 0.32;
       }
       this.mats.push(mat);
-      const mesh = new THREE.Mesh(geo, mat);
+      const on = light ? glowing() : null;
+      if (on) this.mats.push(on);
+      const mesh = new THREE.Mesh(geo, on && p.mover?.on ? on : mat);
+      if (on) this.lights.set(p.name, { mesh, on, off: mat });
       mesh.scale.set(...scale);
       mesh.userData.entityId = entityId;
       holder.add(mesh);
@@ -425,6 +433,17 @@ export class ToonFigure {
 
   get pickables(): THREE.Object3D[] {
     return this.solids;
+  }
+
+  /** Switch a light part on or off (lamps, screens, headlights). */
+  setLit(part: string, on: boolean): void {
+    const l = this.lights.get(part);
+    if (l) l.mesh.material = on ? l.on : l.off;
+  }
+
+  /** Which light parts it has. */
+  get lightParts(): string[] {
+    return [...this.lights.keys()];
   }
 
   setOpacity(alpha: number): void {
