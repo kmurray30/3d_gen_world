@@ -7,7 +7,9 @@
  *
  * Postconditions are checked against geometry, not just against anchors (§4.4): a sitter's hips on the seat, a
  * palm on its target, a slice inside its slot, wheels turned by the distance rolled, a door swung through its
- * range. Every case also fails on any coded warning it does not declare (outcomes and fallbacks it expects).
+ * range. Every case fails on §4.4's `any` codes, and on any outcome (an UNREACHABLE reach, a NO_SLOT attach) it
+ * does not expect; a re-proportioned body may fall back where the stock one reaches. A case's `todo` names the
+ * variants it is known to fail on, and why.
  */
 import '../../src/shared/figure/catalog/index';
 import { getFigure, withFigures } from '../../src/shared/figure/items';
@@ -27,7 +29,7 @@ import { extentsOf, type Extents } from '../../src/shared/program/rel';
 import { ANIM } from '../../src/shared/schema';
 import type { Engine, EngineEvent } from '../../src/shared/engine/index';
 import type { WarnCode } from '../../src/shared/engine/codes';
-import type { Program, Step2 } from '../../src/shared/program/schema';
+import type { Need, Program, Step2 } from '../../src/shared/program/schema';
 import type { Entity, Vec3 } from '../../src/shared/types';
 import { STEP_S } from '../../src/shared/engine/index';
 import { thing, world } from '../../tests/unit/program-helpers';
@@ -453,8 +455,8 @@ export const CASES: ContractCase[] = [
     },
   },
   {
-    name: 'open: a man opens a door, a refrigerator and a steel gate by their grips',
-    covers: ['OPEN'],
+    name: 'open and close: a man opens a door, a refrigerator and a steel gate by their grips, and shuts the door and the refrigerator',
+    covers: ['OPEN', 'CLOSE'],
     words: ['man', 'door', 'refrigerator', 'steel gate'],
     scene: (p, k) => [
       thing('d', 'door', p(0, 0, 0), { scale: k }),
@@ -474,6 +476,17 @@ export const CASES: ContractCase[] = [
         // the hinge the primary grip opens swung at least 80% of its range
         const swung = s.anchors(what, 'hinge').map((a) => hingeTurn(s, what, a) / Math.abs(a.m?.range ?? 100));
         s.check(Math.max(0, ...swung) >= 0.8, `${what}: swung ${Math.max(0, ...swung).toFixed(2)} of its range`);
+      }
+      // not the steel gate: of two leaves, `pick … primary` takes the nearer grip, which after the open is the shut
+      // leaf's, so a close shuts nothing (the library's close wants the open one)
+      const shut = pairs.slice(0, 2);
+      for (const [who, what] of shut) s.run(FIXTURES.CLOSE, { self: who, target: what });
+      s.settle();
+      for (const [, what] of shut) {
+        const open = Object.entries(s.ent(what).state).filter(([key, val]) => key.startsWith('op_') && val === true);
+        s.check(open.length === 0, `${what}: ${open.map(([key]) => key).join(' ')} still read open`);
+        const left = s.anchors(what, 'hinge').map((a) => hingeTurn(s, what, a) / Math.abs(a.m?.range ?? 100));
+        s.check(Math.max(0, ...left) <= 0.2, `${what}: still ${Math.max(0, ...left).toFixed(2)} of its range open`);
       }
     },
   },
@@ -817,15 +830,46 @@ export function genericCase(name: string, prog: Program): ContractCase | { name:
 /** Whole-body moves the engine plays itself, on any rig, with no clip (§7.3). */
 const WHOLE_BODY = new Set<string>(ANIM.slice(0, 7));
 
-/** Gestures the program fixtures name, with the rigs they may run on (a program with no rig need: any). */
-function programGestures(): Array<{ name: string; prog: string; rigs?: readonly string[] }> {
-  const out: Array<{ name: string; prog: string; rigs?: readonly string[] }> = [];
+/** Whether a figure's anchors and parts meet a role's rig, anchor and kind needs (flags are the props' business). */
+function meets(f: Figure, need: Need | undefined): boolean {
+  if (!need) return true;
+  if (need.rig && !need.rig.includes(f.rig as never)) return false;
+  const list = anchorsOf(f).list;
+  for (const sel of need.anchors ?? []) {
+    const [type, side] = sel.split(':');
+    if (!list.some((a) => a.type === type && (!side || a.side === side))) return false;
+  }
+  const kinds = new Set(f.parts.map((q) => kindOf(f, q.name)));
+  return (need.kinds ?? []).every((k) => kinds.has(k));
+}
+
+/** The canned clip a reach falls back to (engine/reach.ts, §7.4): what the step declares will play when the IK does
+ *  not do the reach or nothing brings it within reach. */
+function reachFallback(st: Record<string, unknown>, quad: boolean): string {
+  const limb = st.limb as string;
+  const to = typeof st.to === 'string' ? st.to : '';
+  const own = to.startsWith('self@') || to.startsWith('self.');
+  if (limb === 'hands') return 'clap';
+  if (limb === 'footL' || limb === 'footR') return 'stomp';
+  if (limb === 'head') return 'look';
+  if (limb === 'mouth') return quad ? 'graze' : 'nod';
+  if (own && /^self[@.](face|chin)$/.test(to)) return 'facepalm';
+  if (own && /^self@(brow|temple[LR]?)/.test(to)) return 'salute';
+  if (!own && /@hand/.test(to)) return 'wave';
+  return 'point';
+}
+
+/** Gestures the program fixtures play on a figure: their `anim` steps and their reaches' declared fallbacks, for
+ *  the roles the figure can fill. */
+function programGestures(f: Figure): Array<{ name: string; prog: string }> {
+  const out: Array<{ name: string; prog: string }> = [];
   const walk = (steps: readonly Step2[], prog: Program, key: string) => {
     for (const st of steps) {
       const a = st as unknown as Record<string, unknown>;
-      if (a.op === 'anim' && typeof a.name === 'string') {
-        const role = String(a.id ?? 'self').split(/[@.%]/)[0];
-        out.push({ name: a.name, prog: key, rigs: prog.roles[role]?.rig });
+      const role = String(a.id ?? 'self').split(/[@.%]/)[0];
+      if ((a.op === 'anim' || (a.op === 'reach' && !a.back)) && meets(f, prog.roles[role])) {
+        if (a.op === 'anim' && typeof a.name === 'string') out.push({ name: a.name, prog: key });
+        if (a.op === 'reach') out.push({ name: reachFallback(a, f.rig === 'quad'), prog: `${key}'s reach` });
       }
       for (const k of ['do', 'then', 'else']) if (Array.isArray(a[k])) walk(a[k] as Step2[], prog, key);
     }
@@ -837,7 +881,7 @@ function programGestures(): Array<{ name: string; prog: string; rigs?: readonly 
 /**
  * Clip coverage on one figure: every reaction a click can play exists for it and moves it; its legs (if any) walk
  * and run with a stride sampled from the clip; wings (if any) flap, hover and fly; and every gesture a program
- * fixture plays on its rig is a clip it has or a whole-body move.
+ * fixture plays on it, or falls back to from a reach, is a clip it has or a whole-body move.
  */
 export function clipCoverage(word: string, f: Figure): string[] {
   const out: string[] = [];
@@ -846,8 +890,9 @@ export function clipCoverage(word: string, f: Figure): string[] {
   /** Whether a clip moves anything over its length (a joint, the root or a part's offset). */
   const moves = (name: string): boolean => {
     const c = clips.get(name)!;
-    for (let i = 1; i <= 8; i++) {
-      const pose = samplePose(f, name, (i / 8) * c.dur);
+    // nine samples at times no clip's period divides (a peck's sines are zero at whole eighths)
+    for (let i = 0; i < 9; i++) {
+      const pose = samplePose(f, name, ((i + 0.37) / 9) * c.dur);
       if (Math.hypot(...(pose.root ?? [0, 0, 0])) > 1e-4 || Math.hypot(...(pose.rootRot ?? [0, 0, 0])) > 1e-3) return true;
       const fr = solve(f, pose);
       for (const [n, r] of rest) {
@@ -870,8 +915,7 @@ export function clipCoverage(word: string, f: Figure): string[] {
   }
   if (g && (g.plan === 'fish' || g.plan === 'snake') && !clips.has('walk')) out.push(`${word}: no ${g.plan === 'fish' ? 'swim' : 'slither'} clip`);
   if (g?.wings.length) for (const name of ['flap', 'hover', 'fly']) if (!clips.has(name) || !moves(name)) out.push(`${word}: its wings have no ${name} clip that moves them`);
-  for (const ges of programGestures()) {
-    if (ges.rigs && !ges.rigs.includes(f.rig)) continue;
+  for (const ges of programGestures(f)) {
     if (WHOLE_BODY.has(ges.name)) continue;
     const clip = clipForGesture(f, ges.name);
     if (!clip) out.push(`${word}: ${ges.prog} plays ${ges.name}, which it has no clip for`);

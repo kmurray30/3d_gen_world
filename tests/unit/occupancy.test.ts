@@ -6,6 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import { Occupancy, slotsOf } from '../../src/shared/engine/occupancy';
 import { WorldModel } from '../../src/shared/engine/world';
+import { STEP_S } from '../../src/shared/engine/index';
 import type { Program } from '../../src/shared/program/schema';
 import { settle, run, thing, warnings, world } from './program-helpers';
 import { INSERT, SIT } from './programs.fixtures';
@@ -190,5 +191,36 @@ describe('reservations end with their use', () => {
     settle(e);
     expect(e.world.get('m2')!.anchor).toBe('@seatR');
     expect(e.world.get('m1')!.parent).toBeUndefined();
+  });
+
+  it('releases a seat in the same tick when a walk takes the sitter mid-hop, two ifs deep (§9)', () => {
+    // a horse's saddle is higher than 1.2 legs: sit's hop runs inside `if higher` and `if winged … else`
+    const e = world(thing('h', 'horse'), thing('m', 'man', [2, 0, 3]), thing('r', 'rock', [-8, 0, 8]));
+    e.runProgram(SIT, { self: 'm', target: 'h' });
+    let t = 0;
+    while (e.world.get('m')!.pos[1] < 0.05 && t < 10) {
+      e.step();
+      t += STEP_S;
+    }
+    expect(e.world.get('m')!.pos[1]).toBeGreaterThan(0.05);
+    expect(e.occupancy.entries()).toEqual(['h#seat=m']);
+    const script = e.open(undefined, 'walk away');
+    e.append(script, { op: 'move', id: 'm', to: { rel: 'near', of: 'r', height: 'ground' }, style: 'walk' });
+    e.seal(script);
+    e.step();
+    expect(e.occupancy.entries()).toEqual([]);
+    settle(e);
+    expect(e.world.get('m')!.parent).toBeUndefined();
+    expect(e.occupancy.entries()).toEqual([]);
+  });
+
+  it('releases a seat in the same tick its use\'s target is removed', () => {
+    const e = world(thing('s', 'sofa'), thing('m', 'man', [-5, 0, 5]));
+    e.runProgram(SIT, { self: 'm', target: 's' });
+    run(e, 0.3);
+    expect(e.occupancy.entries()).toEqual(['s#seatR=m']);
+    e.removeEntity('s');
+    e.step();
+    expect(e.occupancy.entries()).toEqual([]);
   });
 });

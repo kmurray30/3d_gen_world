@@ -186,9 +186,8 @@
       {"name":"footL","type":"foot","on":"pawBL","u":[0,-0.5,0],"n":[0,-1,0],"side":"l","m":{"len":0.181},"kind":"foot","src":"kit"},
       {"name":"footL2","type":"foot","on":"pawFL","u":[0,-0.5,0],"n":[0,-1,0],"side":"l","m":{"len":0.181},"kind":"foot","src":"kit"}
     ]},
-    "chair": {"hash":"a751ad762b4c656e","sig":"base:c:-,grip:c:-,seat:c:-,top:c:-", "anchors": [
+    "chair": {"hash":"5c5d51ab039af52d","sig":"base:c:-,seat:c:-,top:c:-", "anchors": [
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
-      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"top","type":"top","on":"box1","u":[0,0.5,-0.0137],"n":[0,1,0],"ext":[0.46,0.44,0],"side":"c","src":"derived"},
       {"name":"seat","type":"seat","on":"box1","u":[0,0.5104,0.025],"side":"c","src":"author","sock":"seat"}
     ]},

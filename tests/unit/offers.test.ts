@@ -26,8 +26,8 @@ describe('offers: who plays which role', () => {
     expect(byVerb(all, 'sit')).toMatchObject({ target: 's', ok: true, anchor: 'seatR', slot: 0, roles: { self: 'm', target: 's' } });
     expect(byVerb(all, 'open')).toMatchObject({ target: 'd', ok: true, anchor: 'grip', roles: { self: 'm', target: 'd' } });
     expect(byVerb(all, 'eat')).toMatchObject({ target: 'b', ok: true, roles: { self: 'm', item: 'b' } });
-    // no handle: it is taken by its top (§1.4's centre grip is not derived)
-    expect(byVerb(all, 'pick_up')).toMatchObject({ target: 'b', ok: true, anchor: 'top', roles: { self: 'm', item: 'b' } });
+    // no handle: it is taken by its centre grip (§1.4)
+    expect(byVerb(all, 'pick_up')).toMatchObject({ target: 'b', ok: true, anchor: 'grip', roles: { self: 'm', item: 'b' } });
     // the sofa and the door are not food and not holdable: no offer at all
     expect(all.filter((o) => o.target === 's').map((o) => o.verb)).toEqual(['sit']);
     expect(all.filter((o) => o.target === 'd').map((o) => o.verb).sort()).toEqual(['close', 'open']);
