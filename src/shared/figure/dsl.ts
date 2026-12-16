@@ -14,6 +14,7 @@
  * makes it ride on another named part, and `pivot` is where it turns (a lid's hinge; default its centre).
  */
 import type { FigAct, FigPart, Figure, Mover, Rig, Shape, Socket, SocketKind, Vec3 } from './types';
+import type { PartKind } from './kinds';
 import { Parts, figure } from './kit';
 import { apply, euler, measure, mul, solve, transpose } from './math';
 import { normalizeAct, type ActDef } from './act';
@@ -62,6 +63,8 @@ export interface PartOpts {
   cut?: 'top' | 'bottom';
   /** label: card thickness in metres (default 0.02). */
   depth?: number;
+  /** What the part is, when its name doesn't say (kinds.ts): 'lever', 'lid', 'seat', 'button'... */
+  kind?: PartKind;
 }
 
 export type Size = Vec3 | number;
@@ -125,6 +128,7 @@ export class M {
       ...(o.blend !== undefined ? { blend: o.blend } : {}),
       ...(o.piece ? { piece: true } : {}),
       ...(o.mover ? { mover: o.mover } : {}),
+      ...(o.kind ? { kind: o.kind } : {}),
       ...(o.arc !== undefined ? { arc: o.arc } : {}),
       ...(o.boxy !== undefined ? { boxy: o.boxy } : {}),
       ...(o.cut ? { cut: o.cut } : {}),
