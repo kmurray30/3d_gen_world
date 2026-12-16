@@ -432,6 +432,8 @@ function pairOf(t: Table, a: ThingInfo, info: ThingInfo): Pair[] {
   if (list) return list;
   list = [];
   const hands = a.caps.types.has('hand');
+  // a nudge or a tap with no hands is for a person or a four-legged animal: a goldfish does not set a car rolling
+  const nudges = a.caps.rig === 'biped' || a.caps.rig === 'quad';
   for (const v of t.verbs) {
     const A = a.verbs[v.idx];
     const T = info.verbs[v.idx];
@@ -439,7 +441,7 @@ function pairOf(t: Table, a: ThingInfo, info: ThingInfo): Pair[] {
     const ts: number[] = [];
     for (let i = 0; i < v.progs.length; i++) {
       if (A.self[i] && T.other[i]) as.push(i);
-      if (T.self[i] && v.selfable[i] && (hands || v.anyStarter)) ts.push(i);
+      if (T.self[i] && v.selfable[i] && (hands || (v.anyStarter && nudges))) ts.push(i);
     }
     if (as.length || ts.length) list.push({ v, as, ts });
   }
