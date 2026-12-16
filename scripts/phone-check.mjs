@@ -1,6 +1,7 @@
 // The phone check (design §7.7): profiles the engine's logic step in a town scene on a phone-sized page with the
 // CPU slowed down, and reports what each part costs per step against the budget. Run against a server:
 //   node scripts/phone-check.mjs http://localhost:8787/ [throttle=4] [seconds=15] [preset=village]
+// FIRE=<n> sets the first n flammable things alight when measuring starts (the kernel's worst case: fire spreads).
 // Throttling is Chromium's CPU slowdown (a stand-in for a mid-range phone; the design assumes 3x); the numbers are
 // JavaScript time inside the page, so a software GPU does not change them.
 import { chromium, devices } from 'playwright';
@@ -25,10 +26,10 @@ await page.waitForTimeout(5000);
 const cdp = await ctx.newCDPSession(page);
 await cdp.send('Emulation.setCPUThrottlingRate', { rate: throttle });
 
-await page.evaluate(() => {
+await page.evaluate((fire) => {
   const g = window.__game;
   const e = g.engine;
-  const stats = (window.__phoneStats = { step: [], scheduler: [], minds: [], offers: [], frames: [] });
+  const stats = (window.__phoneStats = { step: [], scheduler: [], minds: [], offers: [], frames: [], kernel: [], kernelTick: [] });
   const wrap = (obj, name, key) => {
     const f = obj[name].bind(obj);
     obj[name] = (...a) => {
@@ -41,6 +42,24 @@ await page.evaluate(() => {
   wrap(e, 'logic', 'step');
   wrap(e.scheduler, 'update', 'scheduler');
   wrap(e.idle, 'tick', 'minds');
+  // the kernel: its cost per logic step (it ticks on every third), and per tick it ran
+  if (e.kernel) {
+    const k = e.kernel;
+    const f = k.update.bind(k);
+    k.update = (dt) => {
+      const n = k.ticks;
+      const t = performance.now();
+      f(dt);
+      const ms = performance.now() - t;
+      stats.kernel.push(ms);
+      if (k.ticks !== n) stats.kernelTick.push(ms);
+    };
+    if (fire > 0) {
+      const lit = e.world.list().filter((x) => !x.local && (e.props(x)?.flags ?? []).includes('flammable')).slice(0, fire);
+      for (const x of lit) e.run([{ op: 'set', id: x.id, state: { on_fire: true } }]);
+      stats.lit = lit.length;
+    }
+  }
   // one offer query a frame for the player, where the build has offers (§2.6: phones run one query)
   const query = g.queryOffers;
   let last = performance.now();
@@ -56,7 +75,7 @@ await page.evaluate(() => {
     if (!window.__phoneStop) requestAnimationFrame(frame);
   };
   requestAnimationFrame(frame);
-});
+}, Number(process.env.FIRE ?? 0));
 await page.waitForTimeout(seconds * 1000);
 const result = await page.evaluate(() => {
   window.__phoneStop = true;
@@ -76,6 +95,10 @@ const result = await page.evaluate(() => {
     scheduler: row(s.scheduler),
     minds: row(s.minds),
     offers: row(s.offers),
+    kernel: row(s.kernel),
+    kernelTick: row(s.kernelTick),
+    lit: s.lit ?? 0,
+    burning: w.list().filter((x) => x.state.on_fire === true).length,
     frameMs: row(s.frames),
   };
 });

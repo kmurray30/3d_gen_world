@@ -221,6 +221,8 @@ describe('no cap on fire (decision 6)', () => {
     for (const t of things) e.run([{ op: 'set', id: t.id, state: { on_fire: true } }]);
     run(e, 0.5);
     expect(e.world.list().filter((x) => x.state.on_fire === true).length).toBe(200);
+    // that many fires puts the kernel on its 5 Hz step (a rule of the world's state, so every client agrees)
+    expect(e.kernel.dt).toBeCloseTo(2 * KERNEL_S);
     let worst = 0;
     for (let i = 0; i < 60; i++) {
       run(e, KERNEL_S);
@@ -230,5 +232,7 @@ describe('no cap on fire (decision 6)', () => {
     expect(e.world.list().filter((x) => x.word === 'paper').length).toBe(0);
     expect(e.world.list().filter((x) => x.word === 'ash').length).toBe(200);
     expect(worst).toBeLessThan(50);
+    run(e, 0.5);
+    expect(e.kernel.dt).toBeCloseTo(KERNEL_S);
   });
 });

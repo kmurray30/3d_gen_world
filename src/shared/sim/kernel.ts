@@ -42,12 +42,18 @@ const DRY_RATE = 0.05;
 const CELL = 2;
 /** Budgets per tick (§2.4): pair checks and transitions; work over them waits for the next tick. */
 export const PAIR_BUDGET = 4000;
+/** Past this many things burning the kernel steps at 5 Hz with twice the step and half the pair checks (§7.7's
+ *  phone fallback). It is a rule of the world's state, not of the device, so every client steps the same way. */
+export const BUSY_BURNING = 64;
 export const TRANSITION_BUDGET = 24;
 const ROW_COOLDOWN_S = 0.5;
 /** Water reaches this far from a spray or rain (horizontally: rain falls from a cloud above). */
 const SPRAY_M = 2.5;
 const RAIN_M = 5;
 const Q = 4096;
+const NONE: Entity[] = [];
+/** A hash cell's key as one number (cells span ±2^20 m in x). */
+const cellKey = (ix: number, iz: number) => (ix + 1048576) * 2097152 + (iz + 1048576);
 const q = (v: number) => Math.round(v * Q) / Q;
 
 /** A source of heat, cold or water this tick. */
@@ -118,6 +124,10 @@ export class Kernel {
   /** The last tick's cost, for the phone check: milliseconds, and how many things it touched. */
   lastMs = 0;
   lastActive = 0;
+  /** This tick's step, seconds: KERNEL_S, or twice that while the world is busy burning. */
+  dt = KERNEL_S;
+  /** Things burning at the last tick. */
+  burning = 0;
   /** Ticks run. */
   ticks = 0;
 
@@ -142,9 +152,10 @@ export class Kernel {
   /** Logic time passes: run every whole kernel tick it makes room for. */
   update(dt: number): void {
     this.acc += dt;
-    while (this.acc >= KERNEL_S - 1e-9) {
-      this.acc -= KERNEL_S;
+    while (this.acc >= this.dt - 1e-9) {
+      this.acc -= this.dt;
       this.tick();
+      this.dt = this.burning > BUSY_BURNING ? 2 * KERNEL_S : KERNEL_S;
     }
   }
 
@@ -199,10 +210,11 @@ export class Kernel {
     return this.anchorsAt(e, when).some((a) => moverOn(e, moverOf(e, fig, a)));
   }
 
-  /** The children of a thing sitting at these anchors (slot contents, things inside). */
-  private at(e: Entity, anchors: FigAnchor[]): Entity[] {
+  /** Which of a thing's children sit at these anchors (slot contents, things inside). */
+  private at(children: Entity[], anchors: FigAnchor[]): Entity[] {
+    if (!children.length || !anchors.length) return NONE;
     const names = new Set(anchors.map((a) => `@${a.name}`));
-    return this.engine.world.children(e.id).filter((c) => !!c.anchor && names.has(c.anchor) && !c.local);
+    return children.filter((c) => !!c.anchor && names.has(c.anchor));
   }
 
   private reachOf(e: Entity, em: Emit, anchors: FigAnchor[]): number {
@@ -228,41 +240,54 @@ export class Kernel {
 
     // 1. sources, and the things already active, in sorted id order (the world keeps its things in id order)
     const all = world.list().filter((e) => !e.local && !e.hidden);
+    const kids = new Map<string, Entity[]>();
+    for (const e of all) {
+      if (!e.parent) continue;
+      const list = kids.get(e.parent);
+      if (list) list.push(e);
+      else kids.set(e.parent, [e]);
+    }
+    const childrenOf = (id: string) => kids.get(id) ?? NONE;
     const sources: Source[] = [];
     const active = new Set<string>();
     const spread = world.rules.fireSpread !== false;
+    let burning = 0;
     for (const e of all) {
       const p = this.props(e);
       const m = e.sim;
       if (m && (m.temp !== undefined || m.wet !== undefined)) active.add(e.id);
-      if (e.state.on_fire === true) active.add(e.id);
-      for (const em of p?.emits ?? []) {
-        if (em.event !== 'heat' && em.event !== 'cold' && em.event !== 'wet') continue;
-        if (!this.holds(e, em.when)) continue;
-        const anchors = this.anchorsAt(e, em.at);
-        const wet = em.event === 'wet';
-        sources.push({
-          id: e.id,
-          kind: wet ? 'wet' : 'heat',
-          temp: em.temp ?? (em.event === 'cold' ? 0 : FLAME_C),
-          power: em.power ?? 1,
-          contact: this.at(e, anchors),
-          reach: wet ? Math.max(0.3, this.reachOf(e, em, anchors)) : this.reachOf(e, em, anchors),
-          // an emitter's air reaches from its middle, not its edge: a toaster warms what is in its slots, not
-          // the bench around it
-          at: { ...this.geo(e), r: 0 },
-          flat: wet,
-          directed: em.event === 'heat' && anchors.some((a) => a.type === 'slot'),
-          cause: this.fireCause.get(e.id) ?? { actor: e.id, verb: em.event },
-        });
+      if (e.state.on_fire === true) {
+        active.add(e.id);
+        burning++;
       }
-      if (e.state.on_fire === true && !containedFlame(p) && spread) {
+      if (p?.emits)
+        for (const em of p.emits) {
+          if (em.event !== 'heat' && em.event !== 'cold' && em.event !== 'wet') continue;
+          if (!this.holds(e, em.when)) continue;
+          const anchors = this.anchorsAt(e, em.at);
+          const wet = em.event === 'wet';
+          sources.push({
+            id: e.id,
+            kind: wet ? 'wet' : 'heat',
+            temp: em.temp ?? (em.event === 'cold' ? 0 : FLAME_C),
+            power: em.power ?? 1,
+            contact: this.at(childrenOf(e.id), anchors),
+            reach: wet ? Math.max(0.3, this.reachOf(e, em, anchors)) : this.reachOf(e, em, anchors),
+            // an emitter's air reaches from its middle, not its edge: a toaster warms what is in its slots, not
+            // the bench around it
+            at: { ...this.geo(e), r: 0 },
+            flat: wet,
+            directed: em.event === 'heat' && anchors.some((x) => x.type === 'slot'),
+            cause: this.fireCause.get(e.id) ?? { actor: e.id, verb: em.event },
+          });
+        }
+      if (e.state.on_fire === true && spread && !containedFlame(p)) {
         sources.push({
           id: e.id,
           kind: 'heat',
           temp: FLAME_C,
           power: 1,
-          contact: world.children(e.id).filter((c) => !c.local),
+          contact: childrenOf(e.id),
           reach: 0.5 + 0.5 * this.size(e),
           at: this.geo(e),
           flat: false,
@@ -270,21 +295,20 @@ export class Kernel {
           cause: this.fireCause.get(e.id) ?? { actor: e.id, verb: 'burn' },
         });
       }
+      // persistent rain on a thing (a rain cloud) waters what is under it
+      if (e.effects.length && e.effects.includes('rain')) sources.push({ id: e.id, kind: 'wet', temp: 0, power: 1, contact: NONE, reach: RAIN_M, at: this.geo(e), flat: true, directed: false, cause: { actor: e.id, verb: 'rain' } });
     }
     for (const rec of engine.emitters) {
       const e = world.get(rec.id);
       if (!e || rec.until < now || (rec.event !== 'heat' && rec.event !== 'cold' && rec.event !== 'wet')) continue;
-      const anchors = rec.at ? (() => {
-        const fig = figureOfEntity(e);
-        const a = fig ? anchorsOf(fig).list.find((x) => x.name === rec.at) : undefined;
-        return a ? [a] : [];
-      })() : [];
+      const fig = rec.at ? figureOfEntity(e) : null;
+      const one = fig ? anchorsOf(fig).list.find((x) => x.name === rec.at) : undefined;
       sources.push({
         id: e.id,
         kind: rec.event === 'wet' ? 'wet' : 'heat',
         temp: rec.temp ?? (rec.event === 'cold' ? 0 : FLAME_C),
         power: rec.power ?? 1,
-        contact: this.at(e, anchors),
+        contact: this.at(childrenOf(e.id), one ? [one] : []),
         reach: 0.5 + 0.5 * this.size(e),
         at: this.geo(e),
         flat: rec.event === 'wet',
@@ -296,11 +320,10 @@ export class Kernel {
       const e = w.id ? world.get(w.id) : undefined;
       const at: Geo | null = e ? this.geo(e) : w.pos ? { x: w.pos[0], z: w.pos[2], y0: w.pos[1], y1: w.pos[1], r: 0 } : null;
       if (!at) continue;
-      sources.push({ id: e?.id ?? '', kind: 'wet', temp: 0, power: 1, contact: [], reach: w.reach, at, flat: true, directed: false, self: true, cause: w.cause });
+      sources.push({ id: e?.id ?? '', kind: 'wet', temp: 0, power: 1, contact: NONE, reach: w.reach, at, flat: true, directed: false, self: true, cause: w.cause });
     }
-    // persistent rain on a thing (a rain cloud) waters what is under it
-    for (const e of all) if (e.effects.includes('rain')) sources.push({ id: e.id, kind: 'wet', temp: 0, power: 1, contact: [], reach: RAIN_M, at: this.geo(e), flat: true, directed: false, cause: { actor: e.id, verb: 'rain' } });
 
+    this.burning = burning;
     // 2. exchange
     const takes = new Map<string, Take>();
     const take = (id: string): Take => {
@@ -311,24 +334,37 @@ export class Kernel {
       }
       return t;
     };
-    let hash: Map<string, Entity[]> | null = null;
-    const geos = new Map<string, Geo>();
-    const geoOf = (e: Entity) => {
-      let g = geos.get(e.id);
-      if (!g) geos.set(e.id, (g = this.geo(e)));
-      return g;
-    };
+    // the spatial hash, built at most once a tick and only when some source reaches through the air: cells keyed
+    // by number, things by their index in `all`, and a stamp per thing so each source meets each thing once
+    const N = all.length;
+    let hash: Map<number, number[]> | null = null;
+    let gx: Float64Array, gz: Float64Array, gy0: Float64Array, gy1: Float64Array, gr: Float64Array;
+    const stamp = new Int32Array(N);
+    const index = new Map<string, number>();
     const buildHash = () => {
-      const h = new Map<string, Entity[]>();
-      for (const e of all) {
-        const g = geoOf(e);
+      gx = new Float64Array(N);
+      gz = new Float64Array(N);
+      gy0 = new Float64Array(N);
+      gy1 = new Float64Array(N);
+      gr = new Float64Array(N);
+      const h = new Map<number, number[]>();
+      for (let i = 0; i < N; i++) {
+        const e = all[i];
+        index.set(e.id, i);
+        const g = this.geo(e);
+        gx[i] = g.x;
+        gz[i] = g.z;
+        gy0[i] = g.y0;
+        gy1[i] = g.y1;
+        gr[i] = g.r;
         const r = Math.min(g.r, 20);
-        for (let ix = Math.floor((g.x - r) / CELL); ix <= Math.floor((g.x + r) / CELL); ix++)
-          for (let iz = Math.floor((g.z - r) / CELL); iz <= Math.floor((g.z + r) / CELL); iz++) {
-            const k = `${ix},${iz}`;
+        const x1 = Math.floor((g.x + r) / CELL), z1 = Math.floor((g.z + r) / CELL);
+        for (let ix = Math.floor((g.x - r) / CELL); ix <= x1; ix++)
+          for (let iz = Math.floor((g.z - r) / CELL); iz <= z1; iz++) {
+            const k = cellKey(ix, iz);
             const list = h.get(k);
-            if (list) list.push(e);
-            else h.set(k, [e]);
+            if (list) list.push(i);
+            else h.set(k, [i]);
           }
       }
       return h;
@@ -339,7 +375,8 @@ export class Kernel {
     let done = 0;
     for (; done < n; done++) {
       const s = sources[(start + done) % n];
-      if (pairs >= PAIR_BUDGET) break;
+      if (pairs >= (this.dt > KERNEL_S ? PAIR_BUDGET / 2 : PAIR_BUDGET)) break;
+      const mark = done + 1;
       for (const c of s.contact) {
         if (c.id === s.id) continue;
         pairs++;
@@ -358,25 +395,32 @@ export class Kernel {
       }
       if (s.reach <= 0) continue;
       hash ??= buildHash();
+      for (const c of s.contact) {
+        const i = index.get(c.id);
+        if (i !== undefined) stamp[i] = mark;
+      }
+      if (!s.self) {
+        const i = index.get(s.id);
+        if (i !== undefined) stamp[i] = mark;
+      }
       const R = s.reach + s.at.r;
-      const seen = new Set<string>(s.contact.map((c) => c.id));
-      if (!s.self) seen.add(s.id);
-      for (let ix = Math.floor((s.at.x - R) / CELL); ix <= Math.floor((s.at.x + R) / CELL); ix++)
-        for (let iz = Math.floor((s.at.z - R) / CELL); iz <= Math.floor((s.at.z + R) / CELL); iz++) {
-          const list = hash.get(`${ix},${iz}`);
+      const x1 = Math.floor((s.at.x + R) / CELL), z1 = Math.floor((s.at.z + R) / CELL);
+      for (let ix = Math.floor((s.at.x - R) / CELL); ix <= x1; ix++)
+        for (let iz = Math.floor((s.at.z - R) / CELL); iz <= z1; iz++) {
+          const list = hash.get(cellKey(ix, iz));
           if (!list) continue;
-          for (const e of list) {
-            if (seen.has(e.id)) continue;
-            seen.add(e.id);
+          for (const i of list) {
+            if (stamp[i] === mark) continue;
+            stamp[i] = mark;
             pairs++;
-            const g = geoOf(e);
-            const dx = g.x - s.at.x, dz = g.z - s.at.z;
-            const flat = Math.max(0, Math.sqrt(dx * dx + dz * dz) - s.at.r - g.r);
-            const dy = s.flat ? 0 : Math.max(0, g.y0 - s.at.y1, s.at.y0 - g.y1);
+            const dx = gx![i] - s.at.x, dz = gz![i] - s.at.z;
+            const flat = Math.max(0, Math.sqrt(dx * dx + dz * dz) - s.at.r - gr![i]);
+            const dy = s.flat ? 0 : Math.max(0, gy0![i] - s.at.y1, s.at.y0 - gy1![i]);
             const d = Math.sqrt(flat * flat + dy * dy);
             if (d > s.reach) continue;
-            const t = take(e.id);
-            active.add(e.id);
+            const id = all[i].id;
+            const t = take(id);
+            active.add(id);
             if (s.kind === 'wet') {
               t.wet += s.power;
               continue;
@@ -412,15 +456,15 @@ export class Kernel {
       const t = takes.get(id);
       let temp = m.temp ?? rest;
       if (t && t.rate > 0) {
-        const k = Math.min(1, t.rate * KERNEL_S);
+        const k = Math.min(1, t.rate * this.dt);
         temp += k * (t.rateT / t.rate - temp);
       } else {
         const size = p?.size ?? 'medium';
-        temp += Math.min(1, COOL_RATE[size] * KERNEL_S) * (rest - temp);
+        temp += Math.min(1, COOL_RATE[size] * this.dt) * (rest - temp);
       }
       m.temp = temp;
-      if (t && t.wet > 0) m.wet = Math.min(1, (m.wet ?? 0) + t.wet * KERNEL_S);
-      else if (m.wet !== undefined) m.wet = Math.max(0, m.wet - DRY_RATE * KERNEL_S);
+      if (t && t.wet > 0) m.wet = Math.min(1, (m.wet ?? 0) + t.wet * this.dt);
+      else if (m.wet !== undefined) m.wet = Math.max(0, m.wet - DRY_RATE * this.dt);
       // a slot heating something nothing reacts to: it hops back out, once an episode
       if (t?.directed) {
         const key = `${id}|${t.directed.id}`;
@@ -432,7 +476,7 @@ export class Kernel {
         }
       }
 
-      const ctx: RowCtx = { e, p, m, temp, contact: t?.contact ?? null, dt: KERNEL_S, burnS: this.burnS(e, p) };
+      const ctx: RowCtx = { e, p, m, temp, contact: t?.contact ?? null, dt: this.dt, burnS: this.burnS(e, p) };
       const cause = (e.state.on_fire === true ? this.fireCause.get(id) : undefined) ?? t?.cause ?? { actor: id, verb: 'heat' };
       for (const row of ROWS) {
         if (!row.requires(ctx)) continue;
