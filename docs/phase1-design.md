@@ -1,0 +1,1546 @@
+# Paperville Phase 1a: the merged design
+
+Status: a proposal for the owner to approve or change; nothing is built. Base: the "generation" design, with grafts from three others (§14). Every critique finding that held is fixed where it belongs, and §15 maps each to its fix. The owner dropped backwards compatibility ("It's ALL tossable"): one engine path for every world, and old saves and caches are deleted. The owner then asked for a smaller first step: Phase 1 proves its mechanisms on 89 catalog things, the MVP set (appendix A), and scale-out brings over the rest (§8.5). Code citations are file:line at commit 0ead13d. "Measured" means run on the real catalog by a script; "estimate" means not yet measured.
+
+## The plan on one page (for the owner)
+
+**What changes.** Today an animation says "move the part called lever 9 cm down", so a theme that renames, moves or resizes the lever silently breaks it. After Phase 1, animations point at **anchors** (a toaster's slots and slider, a chair's seat, a person's right hand, a door's handle), worked out once from each model's shape and shipped with the game, and distances are measured against the thing itself ("push the slider its full travel"). Anchors are named by what a part is and which side it is on, not by the author's part names, so a re-themed toaster with wide slots, renamed parts and the lever on the left runs the same animation. A missing or ambiguous anchor is a loud error, never a silent nothing. Houses get the same anchors, so "open the door" works on a house, a fridge and a car alike.
+
+**Things know what they are.** Every thing gets **properties**: a material, flags (toastable, meltable, flammable, conductive, magnetic, edible...) and a size class. A small, deterministic **material simulation** turns heat, water, sparks, impacts and magnets into outcomes: a slice of bread browns into toast in about 3 seconds and burns on a second go, a cheese slice melts, paper burns, a phone sparks and dies, a watermelon doesn't fit and bounces off. The toaster's animation only says "lever down, wait, lever up"; its properties make the slots hot while the lever is down, and the thing inside decides what heat does to it.
+
+**Shared verbs.** Sit, eat, drink, open, operate, pick up, carry, throw, catch, roll, ride, wave, clap, salute, tip a hat, walk and run are written once, as data, for every thing with the right anchors and properties: people, four-legged animals, birds, bugs, fish and snakes each get a body plan. Arms reach real targets (people crouch to pick things off the floor, animals bow to eat from it), wheels turn by distance ÷ radius wherever a thing moves, and feet don't slide at any size.
+
+**New animations and models on the fly.** A request for something new tries the cheapest option first: a built-in verb, the exact cache, a near match by meaning, Jev choosing among near matches, and only then the LLM. Anything new is tested headlessly (on the thing that asked, similar things and deliberately distorted copies) before it is cached. Console buttons, NPCs and simple typed commands ("the dog eats the toast") reach a cached animation in well under a tenth of a second; other typed commands wait 2 to 6 seconds for the command LLM. Your thumbs-down retires a program at once; other players' votes count through a statistical rule. An unknown word (a "segway") gets a generated model, possibly a creature, in the catalog's own builder language, checked the same way.
+
+**NPCs.** A placeholder "mind" gives instant game-AI reactions (villagers flee fire, a playful dog chases a thrown ball) behind one interface your soul API can take over later, through a server route with a per-world budget.
+
+**A small set first.** Phase 1 builds every mechanism for any thing and proves it on 89 catalog things, the MVP set (appendix A), which cover every body plan, mechanism, reaction and Phase 2 showpiece: their anchors and properties are checked by hand, their 158 click animations rewritten, and every verb, test and rating covers them. The other 3,646 things keep today's clicks until a scale-out step after the Phase 2 demo (§8.5). For players nothing disappears: everything still spawns, the other things' clicks run unchanged on the new engine (§8.1), and a typed command or shared verb on a thing outside the set works where its automatic anchors allow, else says why not.
+
+**One path, and fast.** Every world gets each change when its step ships: height-scaled hops, size-scaled walking speeds, the new sitting and walking poses, shared verbs in typed commands, and the audit's bug fixes. Nothing old is carried: saved worlds and caches are deleted at the 1b deploy and at every later contract bump. Anchors ship precomputed (about 160 KB gzipped, re-measured in 1b), IK runs only during a reach, burn and melt looks add no draw calls, and the simulation replays the same from the same command log, ready for a server to be the authority later.
+
+**Cost.** About 119 developer-days for steps 1b to 1g (137 when Phase 1 converted the whole catalog), plus about 1.5 hours of your rating time; scale-out adds about 20 days and 12 hours of rating, off Phase 1's critical path. The one-off LLM jobs cost a few dollars (estimate), and runtime LLM calls happen only on cache misses, with their token cost now recorded.
+
+**What I need from you** (section 13): whether Phase 1 covers the 89-thing set while everything else keeps today's clicks; °C or a 0-to-1 heat scale; when a generated model reaches everyone; how fast tiny things walk; hosted or local embeddings; whether fire spreads by default; what happens to the sprites look; who can vote programs out; and six smaller choices.
+
+## 0. Principles and one vocabulary
+
+**Principles.**
+
+1. **Bind to meaning, measure against the target.** Shared steps name anchor types, part kinds or canonical anchor names, never an author's part names or fixed distances.
+2. **Loud, not silent.** Missing or ambiguous anchors, missing clips, clamps, skipped steps and blown budgets each emit a coded warning, and any of them fails validation (§4.4); all but clamps and budgets also throw under `ANCHORS_STRICT` (§1.6).
+3. **Compute once.** Kinds, anchors, props, strides and offers are derived at build time or first use and cached; nothing heavy runs per frame.
+4. **Deterministic.** A fixed logic step, seeded random streams, sorted iteration and quantised meters and poses: the same command log (§7.6) gives the same world digest on the same engine build.
+5. **The LLM writes, the validator decides.** Nothing the LLM writes is cached or shown to a second player before strict parsing, binding, headless simulation and postconditions.
+6. **One path.** Every world runs the current engine and the v2 step language; old saves and caches are dropped, not carried (§8). Until scale-out (§8.5), v1 still runs the click lists of things outside the MVP set.
+7. **General mechanisms, proven on a set.** No engine code names a thing; the MVP set (appendix A) is data that tests, tools and jobs read. Phase 1 commits to it: reviewed anchors and props, converted clicks, and every verb, fixture, rating and job. Elsewhere, build-time derivations run best effort: logged, not reviewed, fixed or locked.
+
+**Vocabulary.** Each word means one thing, everywhere below.
+
+| Word | Meaning | Code name |
+|---|---|---|
+| part kind | what a part is (door, lever, wheel, hand, opening...), one of 82 | `PartKind` |
+| side | `l`, `r` or `c`, from geometry (+x is the figure's left, figure/types.ts:7-8) | `Side` |
+| anchor | a typed point on a figure or structure, with a host part and derived numbers | `FigAnchor` (`Anchor` at src/shared/types.ts:13 keeps its meaning: where a child rides) |
+| anchor type | one of 23 (slot, seat, hinge, hand...) | `AnchorType` |
+| canonical name | an anchor's only name, made from its type, side and order, or a body point (`handR`, `brow`, `slot2`); it survives renames | `FigAnchor.name` |
+| anchor reference | how a step names anchors: `role.name`, `role@type[:side]`, `role%kind[:side][.type]` | `AnchorRef` |
+| anchor set | one figure's anchors, with signature and hash | `AnchorSet` |
+| measure | a length relative to something: `{v, u, of}` | `Rel` |
+| program | a v2 act: class, roles, needs, steps | `Program` |
+| program class | `shared` (types, kinds and canonical names only; cached by key) or `thing` (may also use part names; one word's own acts) | `Program.class` |
+| role | a program slot filled by an entity (`self`, `target`, `item`...); in a streamed step, each entity id it names (§3.10) | `roles` |
+| needs | what a role must have: anchor types, flags, rig, kinds | `Need` |
+| guaranteed anchors | the anchor types a role is sure to have: its needs plus what the class contract adds (§3.3) | — |
+| bind | program + entities → runnable steps | `bindProgram` |
+| sub-script | a nested step list run by one task (`if`, `each`, `use`, `call`) | `SubScriptTask` |
+| props | material, flags, size class, mass, emits, becomes, unit | `Props` |
+| unit | the part of a thing that goes in or gets eaten on its own (`cheese#slice`) | `props.unit` |
+| meters | per-entity simulation values (temp, wet, brown, melt, char, dmg...) | `Entity.sim` |
+| event | heat, cold, wet, impact, shock, cut, magnet, noise, scare, with a cause | `SimEvent` |
+| reaction table | rows: event × props → outcome | `REACTIONS` |
+| offer | "actor can do verb to target at anchor", with a class and a utility | `Offer`, `queryOffers` |
+| occupancy | who holds each anchor slot right now | `Occupancy` |
+| command log | every input that changes shared state, stamped with its logic tick | `CommandLog` |
+| figure source | where an engine gets figures: the catalog, or a harness's private variants | `FigureSource` |
+| contract | one integer versioning kinds, anchors, props and the program schema | `CONTRACT` |
+| key | cache key: verb + projected anchor signatures | `ProgramKey` |
+| rung | one step of the generation ladder | `Rung` |
+| subject | a figure a program is validated on | `Subject` |
+| mind | decides what an NPC does next | `Mind` |
+
+## 1. The anchor contract
+
+### 1.1 Part kinds and sides
+
+Every part that moves or gets touched gets a **kind** from a closed list of 82 in 13 families:
+
+- **body (21):** head, neck, torso, pelvis, upper_arm, forearm, hand, thigh, shin, foot, tail, wing, fin, segment, antenna, claw, horn, proboscis, tentacle, shell, mane
+- **face (8):** jaw, snout, ear, eye, brow, tongue, cheek, face
+- **wear (6):** hair, hat (the one grouped kind, §3.2), eyewear, garment, shoe, jewel
+- **opener (8):** door, lid, hatch, drawer, gate, flap, curtain, zip
+- **control (7):** lever, button, switch, knob, crank, trigger, pedal
+- **rotor (7):** wheel, propeller, rotor, fan, turntable, clock_hand, pendulum
+- **light (2):** lamp, screen
+- **emit (3):** flame, nozzle, drip
+- **struct (5):** body, post, opening, blade, sail
+- **support (6):** base, surface, seat, stand, backrest, leg_struct
+- **grip (2):** held_item, handle
+- **content (5):** food, liquid, cargo, piece, subject
+- **deco (2):** label, deco
+
+`FigPart` (src/shared/figure/types.ts:64-138) gains `kind?: PartKind`; `role` (figure/types.ts:97) is untouched because the renderers switch on it. **No `side` field is added**: `FigPart.side` already means paper front/back (figure/types.ts:94), so side lives on kind tags and anchors, computed from geometry: `l` when the part's centre x > 0.15 × halfW, `r` when x < −0.15 × halfW, else `c`, with +x the figure's left (figure/types.ts:7-8). An anchor's side uses the same thresholds on its own rest point, not its host part's centre: the dump truck's seat, at x 0.5 on the root, is `seatL`.
+
+Kinds are assigned in this order, and the first answer wins:
+
+1. `kinds.overrides.json` (hand fixes, and the LLM batch's answers once reviewed);
+2. author: `kind` in `PartOpts` (dsl.ts gains it) or `.anchor()` declarations;
+3. kit: biped and quad kit joint names (hips, torso, armL, foreL, handL, legL, shinL, footL...) map 1:1;
+4. lexicon: about 300 name stems (`lever`, `knob`, `lid`, `saddle`, `wheel`, `hat`, `slot`...) matched exactly, never by prefix. The part name is split at `_` and camelCase boundaries, digits and L/R suffixes are stripped from each token, and the first token that is a stem wins, so `hat_cap_0` is a hat. `hat()` (accessories.ts:21-168) also names hair, ears and ornaments `hat_<kind>`, so for those the second token decides: mohawk and afro are `hair`, catears and bunnyears `ear`, horns `horn`, antennae `antenna`, and halo, flower, bow and headband `deco`; headphones and veils stay hats. Only 72 of the 554 bipeds have a part named exactly `hat`, but 244 have hat parts by these rules (measured);
+5. fallbacks: mover kind (swing → door/lid/flap by orientation, slide → drawer/lever, spin → wheel/rotor, light → lamp) and `piece: true` → piece;
+6. a one-off LLM batch for whatever is left, written into the overrides file once reviewed; it also answers yes or no for each geometric opening candidate (§1.3). Phase 1 runs it on the MVP set (the microwave's keypad and the pool table's pockets need it), scale-out on the rest (§8.5).
+
+Coverage on the catalog before the token split, which only adds tags: 96.8% of hand-named parts, 95.1% of act-referenced parts (1,024 via the mover fallback), all movers (measured).
+
+### 1.2 Anchors
+
+```ts
+// src/shared/figure/anchors.ts (new)
+export const ANCHOR_TYPES = [
+  'base', 'top', 'seat', 'stand', 'slot', 'inside', 'pocket', 'mouth', 'hook',      // places
+  'hinge', 'slider', 'spinner', 'light', 'wheel', 'grip', 'tip', 'emit',             // mechanisms and handles
+  'hand', 'foot', 'hip', 'chest', 'head', 'face',                                   // bodies
+] as const;
+export type AnchorType = (typeof ANCHOR_TYPES)[number];
+export type Side = 'l' | 'r' | 'c';
+
+export interface FigAnchor {
+  /** Canonical name, unique in the figure and independent of part names: a body point ('handR', 'footL', 'hip',
+   *  'brow', 'templeR', 'chin', 'face', 'mouth'), 'top' and 'base' for the derived top and base (§1.3), else
+   *  type + side (L/R, none for c) + an ordinal from 2 in canonical order: 'slot', 'slot2', 'seat', 'gripL',
+   *  'wheelR2'; other tops start at 2 ('top2', 'topL2'). */
+  name: string;
+  type: AnchorType;
+  /** Host part ('' = figure root). The anchor rides on this part's joint frame. */
+  on: string;
+  /** Position as fractions of the host part's box, each in [-0.5, 0.5]: local = box centre + u * box size. */
+  u: Vec3;
+  /** Outward unit normal in the host frame: a slot's opening, a seat's facing, the pull direction of a handle. */
+  n?: Vec3;
+  /** Extent of an opening or surface at scale 1, metres: [across, along, depth] (slot, inside, pocket, seat, top). */
+  ext?: Vec3;
+  /** Motion axis in the parent frame, for hinge, slider, spinner and wheel (the frame solve() moves parts in). */
+  ax?: 'x' | 'y' | 'z';
+  side?: Side;
+  /** How many users at once (a bench seat 3, a sofa seat 1, a toaster slot 1). Default 1, but `top` and `base`
+   *  take any number: a table holds many things. */
+  slots?: number;
+  /** Derived numbers at scale 1: r (wheel radius, m), travel (slider, m), range (hinge, deg),
+   *  len (limb length, m), reach (arm reach, m), stride and run (cycle lengths, m). */
+  m?: Partial<Record<'r' | 'travel' | 'range' | 'len' | 'reach' | 'stride' | 'run', number>>;
+  kind?: PartKind;   // the host's kind
+  src: 'author' | 'kit' | 'derived' | 'override' | 'llm';
+  sock?: string;     // the author socket's name, for v1 until scale-out (§1.2)
+}
+export interface AnchorSet { v: number; list: FigAnchor[]; sig: string; hash: string }
+```
+
+**Canonical order** is the anchors' rest positions in the figure frame, sorted by x, then z, then y, with 1 mm tolerance; it numbers canonical names and breaks every tie in §3 (never names). Anchors are stored host-relative (`on` + `u`), so they follow re-proportioning, and are memoised per `Figure` in a WeakMap like `spinners()` (anim.ts:603-615). Existing sockets (figure/types.ts:43-51) become `src: 'author'` anchors, named canonically like every other anchor. In 1b the MVP set's 13 sockets whose names differ (the toaster's two slots, the sofa's three seats, the refrigerator's `shelf`, the microwave's `inside` (`insideR`, x −0.07, objects-06.ts:2660, with its setup's attach), the lantern's `handle`, the bunk bed's `bottom`, the photo booth's `stool`, the biplane's `pilot`, the dump truck's `seat` (objects-03.ts:4330) and the blacksmith's anvil `top`) are renamed in the catalog source with every reference (no click list outside the set names them, measured): the toaster's `slot2` (z −0.036, objects-10.ts:239) becomes `slot` and `slot1` (z +0.036, :238) `slot2`, and the sofa's `` `seat${i + 1}` `` (objects-09.ts:1087) becomes `['seatR', 'seat', 'seatL'][i]`. A socket made by a helper other words share, like the person helper's `hand` (people-a.ts:37), keeps its author name until scale-out (§8.5), like every socket outside the set; its anchor, `handR`, keeps that name in `sock`, which only v1's socket lookups read (tasks.ts:850-865, engine/index.ts:363), and every attach stores `@` and the canonical name. gen-anchors fails on any other set socket named otherwise than its anchor. Part names with characters other than letters, digits and `_` wait for scale-out too, and no program can name them meanwhile; in the set only the boy's kit-made hair spikes (`spike-0.28`, kit.ts:130) have them.
+
+Two rules keep author sockets and derived anchors from fighting:
+
+- **Re-hosting.** 317 author sockets sit on the figure root (measured). Each is re-hosted on the smallest part box that contains it, else on the nearest part below it, so it follows re-proportioning.
+- **Merging.** A derived anchor of the same type as an author socket, within 0.5 × the opening's across-width or 0.25 host sizes of it, is merged into one anchor with the derived geometry (`ext`, `n`, host). The toaster therefore has exactly two slots, not four (its socket at z +0.036 re-hosts on the slot plate and merges with the opening derived there), and a chair with a `seat` socket on its seat part has one seat.
+
+### 1.3 How each type is derived
+
+| Type | Derived from | Numbers |
+|---|---|---|
+| base | lowest point under the figure's centre | — |
+| top | one per thing (below): the highest broad upward face (≥ 25% of the footprint), else the top centre of the box | ext |
+| seat | `seat` sockets; seat-kind parts (the lexicon tags a `saddle` as seat); the top of a `sittable` thing at 0.25-1.0 of its height (a rock's is all of it); a rideable animal's back (example 2) | ext; benches: slots = floor(across ÷ 0.45 m) |
+| stand | a `stand`-kind part on a rideable (a scooter deck, a segway platform) | ext |
+| slot, inside | author `slot` and `inside` sockets; parts of kind `opening` (from the lexicon, or the LLM batch's yes or no on geometric candidates) | ext, n |
+| pocket | `opening`-kind parts inset into a top surface | ext |
+| mouth | face kit mouth; quad snout tip (animals-a.ts:184); a cup's rim; the body plans below | ext |
+| hook | `hook` sockets | — |
+| hinge | swing movers: axis from `mover.axis`, hinge on the edge nearest the pivot, a `grip` on the free edge | range, ax |
+| slider | slide movers: travel from `mover.amount`, kept as a fraction of the **housing**, the largest other part whose box contains the travel path, else the figure box (250 of the 268 slide movers are root-level parts, and the fridge's freezer drawer travels 7 times its own panel's depth, measured); a `button`-kind part with no mover gets a derived slider that presses 0.4 × its cap height (example 4) | travel, ax |
+| spinner | spin movers; rotor-family kinds | ax |
+| light | light movers; lamp and screen kinds. An `operate` with `screens: true` also switches the screens on the part it moves or on any part under it, on when open and off when shut (the laptop's, §10 example 4). Otherwise a light switches only when a step names it, and lamps never follow an opener, since some light when it shuts (the tanning bed's, objects-09.ts:4060) | — |
+| wheel | wheel kind: axle along the part's thinnest horizontal extent, r = half its vertical extent at rest (the old rule, half the size across the axle, was more than 2% off on 16 of 40 fuzzed wheels, measured) | r, ax |
+| grip | handles; one on every hinge and slider (free edge, or the cap); a held item's handle; a hat's brim front (one per hat, §3.2) | n |
+| tip | the far end of a held_item, blade or nozzle | — |
+| emit | flame, nozzle, drip kinds | n |
+| hand, foot, hip, chest, head, face | the body plan of the figure's rig (below) | len, reach, stride, run |
+
+**One top.** Each thing has one derived top (the `top` row above), always named `top`, which absorbs an author `top` socket within the merge distance (§1.2); any other author `top` socket is a top of its own, numbered from 2 (`top2`, `topL2`), like the bunk bed's `bottom` (objects-02.ts:1154) and the blacksmith's anvil (people-a.ts:843) (measured). In place and point fields `role@top` means the derived top alone, and an attach with no `where` goes there (§3.5); other tops are reached by canonical name or `pick`, and test and set fields match every top. A thing that lands on another (tasks.ts:395-397), arrives on it (tasks.ts:288) or is spawned on it (place.ts:141) is attached at `@top`, as one of the top's occupants (§1.8); a landing keeps its x/z offset from the top's point, and a fall stops at the derived top's height, not the render height (§7.2). On a structure, `@top` rides the surface under the child (transform.ts:58-61).
+
+**Where an attached thing sits.** On its anchor: `world.attach` zeroes the child's offset (world.ts:182), so nothing is added twice. A slot sinks the child (§3.4) and a hook hangs it below (transform.ts:50-51). A hand, chest or mouth holds it by its grip: the grip goes on the anchor, and a thing gripped at its centre (no handle, §1.4) sits half its extent out along the anchor's normal (the palm's; forward at the chest and mouth), so a football rests against the chest.
+
+**Openings come from kinds, not colour.** An opening is a part of kind `opening` or a part hosting an author `slot` or `inside` socket; geometry only supplies its `ext` (the part's two largest extents and its depth into the host) and `n` (out of the host's nearest face). The earlier colour rule (a dark, thin, upright part flush with its parent's top) found false openings (the box of chocolates' 12 sweets, a football) and lost real ones on re-proportioned toasters (measured); its candidates now go to the LLM batch as yes or no questions. Geometric thresholds are scale-free (fractions of the host's size) with 1.5× hysteresis, so a ±30% variant cannot flip a part between opening and not. Fixtures: the toaster has 2 openings, the pool table 6 pockets, and the box of chocolates, the football and the camcorder none.
+
+**Body plans**, one per rig (the MVP set has each, appendix A):
+
+| Rig | hand | foot | hip, chest | head | mouth, face |
+|---|---|---|---|---|---|
+| biped | palms of the kit hands | soles | pelvis; front of the torso 1/3 below the shoulders | head centre (one `head` anchor; the crown is a number, the height `h` uses, §3.1) | face kit: mouth, brow, templeL, templeR, chin, face |
+| quad, dragon | — | four soles (`footL`, `footR`, `footL2`, `footR2`) | pelvis; chest | head | snout tip (animals-a.ts:184) |
+| bird | — | the ends of the two legs | body centre | head | beak tip |
+| bug | — | the end of every leg | body centre | the `head` part, else the front quarter of the body | front of the head |
+| fish | — | — | body centre | front third of the body | front tip |
+| snake | — | — | — | first segment | its front tip |
+| prop-rig creature | from kinds (hand, foot, head, snout, wing) | | | | |
+
+A **joint map** built from kinds and sides (`thighL` → whatever part is the left thigh) lets clips address joints canonically, so a clip still plays on a renamed variant (§4.4), and bugs and spiders whose legs are named `leg0L1` get leg joints by kind and side.
+
+Derivation fails in known places, each with a fixture test: an upright skateboard (0.83 m tall, measured), the concentric discs of car wheels, and false seats on a fridge top, a pool table rim and a car roof (only a `sittable` thing's top or a seat-kind part is a seat).
+
+Measured: all 554 bipeds and 190 quadrupeds get a complete body plan. In the set only the fairy's and the dolly's hand sockets sit more than 0.25 host sizes from their host, and the `shrink()` fix moves them (§8.3); elsewhere such sockets are logged.
+
+### 1.4 What each kind of thing must provide
+
+A **class contract** lists the anchors a kind of thing must have; a figure is classed by rig and props, and a missing anchor is `ANCHOR_MISSING` in the contract test and at bind time.
+
+| Class (how it is decided) | Required anchors |
+|---|---|
+| every thing | base, top |
+| biped (rig) | handL, handR, footL, footR, hip, chest, head, mouth, and the face points brow, templeL, templeR, chin and face |
+| quad, dragon (rig) | four feet, hip, head, mouth; a dragon also has `wing` kind parts if it flies |
+| bird (rig) | head, mouth, two feet; `wing` kind parts if it flies |
+| bug (rig) | head, mouth, ≥ 4 feet |
+| fish, snake (rig) | head, mouth |
+| prop-rig creature (`alive`) | head; feet or a base |
+| mount (`rideable` and `alive`) | a back seat, head, feet |
+| seating (`sittable`) | ≥ 1 seat |
+| slotted appliance (has slot or inside, `electric`) | slot or inside, and a slider, button or knob control |
+| openable (`openable`) | hinge or slider, each with a grip |
+| vehicle (`rideable`, not `alive`) | a seat or a stand (wheels are not required: the unicycle has one, a sled or a canoe none) |
+| container (`container`) | inside or mouth (rim) |
+| holdable (`holdable`) | grip: a handle if it has one, else its centre; food also names a `unit` part if sliceable (§2.7) |
+| hat (`wearable` + hat kind) | a grip at the brim |
+| structure (§1.9) | base, top; a hinge with a grip per door |
+| assembly (an act's `setup` spawns children) | every `setup` attach resolves to an anchor of the right type with a free slot (the toaster's two slices need two slots) |
+| assembled thing (an entity with children attached by a build, Phase 3) | classed on its own and those children's anchors and flags together (a board with two wheels on one axle is rideable), the hook for Phase 3's build-a-car; Phase 1 reads each entity's own anchors and props, so a person holding a sandwich is not edible |
+
+### 1.5 Storage, lock file and signatures
+
+- Derivation costs 0.40 ms per figure on average (median 0.26, p99 1.86, max 4.2 ms), 1.49 s for the catalog on top of its 2.12 s build (measured). `scripts/gen-anchors.ts` derives every figure's anchors at build time and ships them by district chunk: about 21,400, the 14,983 generation's deriver finds plus body-plan points and a grip per hinge and slider (a sketch, measured). Full records take 1,937 KB raw and 157 KB gzipped (lean tuples 64 KB) on the sketch, which lacks tips, emits and handle grips, so about 160 KB; 1b re-measures the real format. Clients load the chunks for the words they draw; phones never derive catalog anchors.
+- Units, themed models and generated models derive at run time, once per figure, memoised like catalog figures; generated and themed models also cache the result with the model.
+- `src/shared/figure/anchors.lock.json` holds the MVP set's anchors (539 in the sketch, 49 KB raw), reviewed in 1b. It is the contract test's expected output, so a change in them is a reviewable diff; anchors outside the set are logged, not locked.
+- `AnchorSet.sig` is the sorted multiset of `type:side:hostKind`; `hash` is SHA-256/16 hex of canonical JSON. The catalog has 409 distinct `plan + multiset + size` signatures (measured). The size class joins a cache key only when a program reads size (§4.2).
+
+### 1.6 Resolution and loud errors
+
+`resolveAnchor(fig, ref, field)` finds the anchors a reference names (grammar in §3.2), then applies the field's cardinality rule (§3.2). Names match exactly: canonical names, and in `thing` programs and streamed steps part names too, a part winning only in a `part` field (§3.2). **Nothing prefix-matches.** Today's `findPart` prefix rung (pose.ts:165) turns `head` into `headlightL`; no catalog act needs it (measured), and it goes with v1 (§8.5). An unknown name is `ANCHOR_MISSING`.
+
+Warn codes ride on `EngineEvent {type: 'warn', code, msg, cause}` (the warn event at engine/index.ts:48 gains `code` and `cause`, §2.4):
+
+`ANCHOR_MISSING`, `ANCHOR_AMBIGUOUS`, `NAME_IN_SHARED`, `NO_CLIP`, `EMPTY`, `UNREACHABLE`, `CLAMPED`, `STEP_SKIPPED`, `NO_SLOT`, `BUDGET_STEPS`, `BUDGET_REACTIONS`, `BUDGET_DEPTH`, `BUDGET_BURNING`, `BIND_FAILED`, `TIMEOUT`, `CONTRACT`.
+
+`ANCHORS_STRICT=1` (dev, vitest, CI, the validation harness; not the smoke test's lists outside the set, §9) turns `ANCHOR_MISSING`, `ANCHOR_AMBIGUOUS`, `NAME_IN_SHARED`, `BIND_FAILED`, `STEP_SKIPPED` and `NO_CLIP` into exceptions; in production they are logged, counted per program hash and shown in the viewer. `EMPTY` (an occupant step with nobody there) and `NO_SLOT` are outcomes, not errors.
+
+### 1.7 Theme contract
+
+Colour and fill texture never touch anchors. A **shape** change (the theme workshop) makes a new model that must keep:
+
+1. every part name a `thing` program addresses, or ship a rename map (`{ lever: 'handle' }`); `shared` programs name no parts, so they need nothing;
+2. the anchor type multiset;
+3. mover kinds, opening sense (which way "open" goes) and hinge axis class (vertical or horizontal);
+4. size class, and height within ±25%;
+5. each anchor's host kind;
+6. each anchor within 0.25 host sizes of where the host's shape says it is.
+
+**Re-proportioning**, used by the theme check and the fuzz variants (§4.4), is defined once: each part's size is multiplied per axis by a seeded factor in 0.7-1.3; a child's `at` is multiplied by its parent's factors; a root-level part's `at` is scaled about the base centre by one figure-level factor per axis, so root-level movers (most of them, §1.3) stay where the body puts them. Scaling a part scales its whole subtree in every look (§7.2).
+
+The contract test runs the model's programs on the re-themed model and compares event sequences (§9). Measured on generation's re-themed toaster (parts renamed shell, handle, slotA, slotB; lever moved left to x −0.2): the same 14 events; lever travel 0.508 of body height against 0.507; toast sticking out 0.415 of its height against 0.393.
+
+### 1.8 Occupancy
+
+Anchors with `slots` take part in an engine-wide **occupancy** table:
+
+```ts
+// src/shared/engine/occupancy.ts (new)
+export class Occupancy {
+  /** 'entityId#anchorName' -> holder ids (actors, or items a catch is waiting for), in slot order. */
+  private readonly held = new Map<string, string[]>();
+  reserve(holder: string, entity: string, anchor: string, slots: number): number | null; // slot index, or null = NO_SLOT
+  release(holder: string, entity?: string, anchor?: string): void;                        // all of the holder's by default
+  free(entity: string, anchor: string, slots: number): number;                            // reserved + attached children
+}
+```
+
+A slot is taken when an entity is attached there (`world.children(id)` with `anchor === '@name'`, as `anchorFor` checks at tasks.ts:858-861) or a running `use` step reserved it. A reserved slot is still free for its holder, whose attach there fills the reservation (`sit` attaches the sitter to the seat its `use` reserved; a caught item fills the hand reserved for it). `use` is a sub-script task (§3.8): reserve → approach → align → perform → release, the release in its `finally`, so it runs on finish, failure, removal of either entity, and preemption. Preemption, by a cancelled script (scheduler.ts:155-166) or by another script's claim on one of the actor's channels (a walk mid-approach), releases it in the same tick however deep the `use` runs (§3.8). Reservations in one logic tick are granted in sorted actor id order: four people told to sit on a three-seat sofa at once get seats in id order, and the fourth gets `NO_SLOT` and runs the program's `else`. Occupancy is rebuilt from attachments on load.
+
+### 1.9 Structures
+
+Houses, towers, mailboxes and lamp posts are structures (`entity.structure`), not figures: `figureOfEntity` returns null for them (transform.ts:29-33), and `operate` reaches them through `findMovers` (engine/index.ts:213-247, structure/joints.ts:73). `structureAnchors(s)` (`src/shared/structure/anchors.ts`) derives the same `FigAnchor` records from the structure's data, in structure-local metres, memoised:
+
+| Structure data | Anchors |
+|---|---|
+| a `hinge` joint (structure/types.ts:43-66) | `hinge` at `at`; `ax` is the axis of the unit `axis`'s largest absolute component (the well bucket's slide axis [0, −1, 0], structure/gen/props.ts:265, gives y), which classes the hinge while the joint keeps its exact axis; `range` is `amount` turned from radians into degrees; a `grip` on the free edge of the parts that carry the joint |
+| a drawn door decal (structure/joints.ts:29-35, operated as `door`, `door_1`..., joints.ts:38-41) | `hinge`, `grip` and `inside` (the doorway). The hinge side comes from the rule the renderer uses today (the door quad's vertex with the smallest dot product with up × the door's outward normal, its width axis; client/render/structures.ts:390-399), moved into shared code so the engine and the renderer agree |
+| windows (`window_n` movers, joints.ts:43-53) | `hinge` with a grip |
+| `slide`, `spin` and `light` joints | `slider` (travel = `amount`, already metres), `spinner`, `light`, with `ax` as for hinges; `stretch` and `shrink` joints (a rope paying out, water turned off) get no anchor; `operate` reaches them by joint name |
+| every structure | `base` at the centre of its footprint on the ground, and one `top`: the upper face of its highest broad roof or floor part (≥ 25% of the footprint, so the store's roof slab at 2.9 m, not its parapet's top at 3.25 m, measured), else the top centre of its box, as for figures (§1.3); a flat roof is also a `stand`. So fences, signboards, lamp posts and mailboxes meet the structure contract (§1.4) |
+
+`thingProps(entity)` gives a structure props from its parts' `mat` (structure/types.ts:10, :18): plank, thatch and shingle → wood (flammable); gingerbread and icing → food; brick, stone, concrete and plaster → stone; glass → glass; metal → metal; water → liquid; stripe, the peppermint candy (structure/index.ts:110), → food; flat, the plain paint on trim, posts and signs (:115), takes the structure's main material. The structure's `mat` is the material of most of its part volume, and the per-part materials go into `props.parts`. Structures then take part in offers, the world line, the kernel and the contract test like figures: the fire-spread digest includes a house, and "open the door" is the one shared `open` for a fridge, a car and a house. A typed structure word builds a structure (server/structures.ts:43), so a typed bench has no seat; the catalog bench has one seat with three slots.
+
+## 2. Properties and affordances
+
+### 2.1 Props
+
+```ts
+// src/shared/props/schema.ts (new)
+export const MATERIALS = ['wood', 'metal', 'plastic', 'glass', 'paper', 'cloth', 'leather', 'rubber', 'stone',
+  'ceramic', 'food', 'liquid', 'flesh', 'plant', 'wax', 'ice', 'foam', 'electronic'] as const;
+export const FLAGS = ['flammable', 'meltable', 'toastable', 'edible', 'drinkable', 'conductive', 'magnetic',
+  'breakable', 'liquid', 'alive', 'container', 'openable', 'sittable', 'holdable', 'wearable', 'rideable',
+  'rollable', 'floats', 'electric', 'magnet', 'sharp', 'soft', 'throwable', 'climbable', 'pourable', 'hot', 'cold'] as const;
+export const SIZES = ['tiny', 'small', 'medium', 'large', 'huge'] as const; // largest extent < 0.1, 0.5, 1.5, 5 m, else huge
+export const EVENTS = ['heat', 'cold', 'wet', 'impact', 'shock', 'cut', 'magnet', 'noise', 'scare'] as const;
+
+export const EmitSchema = z.object({
+  event: z.enum(EVENTS),
+  at: z.string().max(40),                 // anchor selector, a set field (§3.2): '@slot' = every slot, '@base'
+  when: z.string().max(40).optional(),    // must hold: a state key ('on_fire') or an anchor ('@slider' = its mover is on)
+  temp: z.number().min(-80).max(1200).optional(), // °C, for heat and cold
+  power: z.number().min(0).max(10).default(1),
+  radius: RelSchema.optional(),           // default: the anchor's extent; its `of` defaults to the emitting entity
+}).strict();
+
+export const PropsSchema = z.object({
+  mat: z.enum(MATERIALS),
+  parts: z.record(z.string().max(40), z.enum(MATERIALS)).optional(), // per-part override: { screen: 'glass' }
+  flags: z.array(z.enum(FLAGS)).max(12),
+  size: z.enum(SIZES),
+  mass: z.number().positive().max(1e5).optional(),  // kg; default below
+  unit: z.string().max(40).optional(),              // part name of one serving: 'slice', 'sheet', 'phone'
+  becomes: z.partialRecord(z.enum(['toast', 'burn', 'melt', 'freeze', 'break']), z.string().max(60)).optional(), // §2.4 rows
+  emits: z.array(EmitSchema).max(4).optional(),
+  conf: z.number().min(0).max(1).optional(),
+}).strict();
+export type Props = z.infer<typeof PropsSchema>;
+```
+
+The default mass is material density × the sum of the part volumes × a fill factor (0.3 for hollow kinds: containers, vehicles, appliances, buildings; 1 otherwise), not the box volume, which counts the air around a chair's legs.
+
+The toaster's props: `{mat: 'metal', flags: ['electric', 'conductive', 'holdable'], size: 'small', emits: [{event: 'heat', at: '@slot', when: '@slider', temp: 250}]}`. Its lever being down *is* the heat source (named by type, so a re-themed toaster's `handle` works too); no act writes heat.
+
+**Props of a unit.** `propsOf('cheese#slice')` is the owner's props (material, flags, `becomes`, emits) with the size class and mass of the unit part, so a slice taken off the wedge melts like cheese and is small. `propsOf` strips a harness variant suffix (`toaster~mirror`, §4.4) the same way.
+
+### 2.2 Inference and storage
+
+1. **Rules** (free): material from part kinds and names, with colour only breaking ties, since colour names a material for just 20.9% of parts and 17.2% of figures (measured) and makes dark toaster parts rubber. Flags follow from material and kinds (`edible` from food, `holdable` from size ≤ small and not alive, `sittable` from a seat, `openable` from hinges and sliders, `rideable` from wheels plus a stand or seat, or from a quad rig big enough to carry a person; `alive` from any rig but `prop`, while the LLM batch flags prop-rig creatures such as a clam or a ladybug, and unflags rigged toys, so the doll, the dolly, the action figure and the gnome, all small, stay holdable).
+2. **LLM batch** (in 1b on the MVP set, the rest at scale-out, §8.5): 50 words per request, each with its size, part kinds and anchor names, returning `PropsSchema` JSON; two passes, disagreements to step 3.
+3. **Jev second opinion** on disagreements (client in §4.7).
+4. **Human spot check**: in 1b every MVP word (about an hour); at scale-out 200 random words, every `magnetic`, `electric` and `edible` call and every rigged thing left not `alive` (about 2 hours).
+
+Storage: `src/shared/props/props.gen.json` (about 220 KB raw, estimate), `props.overrides.json` (hand edits win) and a server `thing_props` table for generated words; `figureProps(word)` returns the memoised merge, and structures use `thingProps` (§1.9).
+
+### 2.3 Materials, meters and the kernel
+
+Entities carry sparse meters, `Entity.sim?: Partial<Record<'temp' | 'wet' | 'brown' | 'melt' | 'char' | 'frost' | 'dmg', number>>`, saved with the world and quantised to 1/4096. Discrete outcomes mirror into `Entity.state` (`on_fire`, `wet`, `frozen`, `melted`, `toasted`, `burnt`, `broken`, `sparking`, `knocked_out`), so the fire and smoke effects (rules.ts:89-98) and the LLM's world line follow them. Meters and states **carry through `becomes`**: toast made from bread keeps its temperature and browning.
+
+Material thresholds (°C; see decision 2):
+
+| mat | density kg/m³ | ignite | burn s | melt | toast | notes |
+|---|---|---|---|---|---|---|
+| paper | 700 | 230 | 3 | — | — | becomes ash |
+| wood | 600 | 300 | 20 | — | — | |
+| cloth | 300 | 250 | 6 | — | — | |
+| plastic | 950 | 400 | 10 | 160 | — | |
+| wax | 900 | 250 | 30 | 60 | — | |
+| food | 600 | 300 | 30 | — | 120 | toasting needs the `toastable` flag; cheese, chocolate and butter are also `meltable` at 60 |
+| electronic | 2000 | — | — | — | — | broken at ≥ 120, or wet ≥ 0.5 while `electric` |
+| metal | 7800 | — | — | — | — | conducts; `magnetic` only when flagged |
+| glass, ceramic | 2500 | — | — | — | — | break on impact above 2 or 3 m/s |
+| ice | 900 | — | — | 0 | — | becomes puddle |
+
+**The kernel** (`src/shared/sim/kernel.ts`) runs at 10 Hz, every third fixed logic step (§7.6), over *active* entities only (non-zero meters, or inside an emitter's radius), in sorted id order. Local entities (§7.6) are not simulated. Each tick:
+
+1. **Emitters:** `props.emits` whose `when` holds; burning entities (600 °C, radius 0.5 + 0.5 × max(height, width)); and the existing `water_spray` and `rain` effects as wet sources with the radii of today's extinguish rule (2.5 m and 5 m, rules.ts:100-113).
+2. **Exchange.** *Contact heat*: a thing attached at an emitter's anchor (slot, inside or pocket contents) while the emitter's `when` holds gets `temp += 1/s × dt × (T_src − temp)`. *Air heat*: inside an emitter's radius but not at its anchor, the rate is 0.15/s × falloff. Otherwise it cools toward 20 °C at a rate set by its size class: tiny and small 1/s, medium 0.3/s, large 0.1/s, huge 0.03/s. An emitter never heats its own entity, so a toaster can't pass 120 °C and break itself. Wet rises 1/s in rain or spray and dries at 0.05/s.
+3. **Thresholds:** rows of the reaction table (§2.4) fire on crossings, with a 0.5 s cooldown per entity and row.
+4. **Quantise** every meter to 1/4096.
+
+Kernel arithmetic is limited to + − × ÷ √ min max floor (no `exp`, `sin` or `pow`), so every JS engine gives the same bits. Measured on a 220-body prototype (MAX_ENTITIES is 220, src/shared/types.ts:120): median 0.026 ms per tick in a town scene (p99 0.25, max 0.44) and 0.057 ms in a dense all-flammable one (max 0.87).
+
+### 2.4 Reaction table
+
+Rows are data in `src/shared/sim/reactions.ts`. A row can set states, swap the word (`becomes`), start effects, or `call` a verb on the reacting thing: that is how "the toaster triggers that object's melting animation".
+
+| When | Requires | Outcome |
+|---|---|---|
+| in contact heat at temp ≥ toast (120) | toastable | brown += 0.21/s, only while in contact heat; brown ≥ 0.5 → `becomes.toast` (bread → toast, which is toastable too); ≥ 1.0 → `becomes.burn` (→ burnt toast) and smoke |
+| temp ≥ melt | meltable | melt += 0.5/s; melt ≥ 1 → state melted and drip particles, then `becomes.melt` if set (ice → puddle), else `call melt(self)` |
+| temp ≥ ignite | flammable, wet < 0.3 | on_fire; char += 1/burnS per s; char ≥ 1 → `becomes.burn`, else remove (fade) and spawn `ash` |
+| temp ≥ 120, or wet ≥ 0.5 while electric | electronic or electric | shock event, sparks, state broken, lights off |
+| wet ≥ 0.5 | on_fire | on_fire false and steam |
+| temp ≤ 0 | liquid, alive or food | frost += 0.2/s; ≥ 1 → frozen, and `becomes.freeze` if set |
+| impact speed above the brittle limit | breakable | broken, `becomes.break` |
+| impact | soft or rubber | bounce: hop scaled to its own height |
+| impact above 3 m/s, shock, cut, or heat above 60 °C | alive, or breakable | dmg += the row's amount (impact (v − 3)/5, shock 0.5, cut 0.3, heat 0.1/s); dmg ≥ 1 → `knocked_out` and `fall_over` if alive, else broken |
+| magnet in range | magnetic, mass ≤ 20 × the magnet's | pulled at min(4, 0.5 + 2·power/d) m/s, d the distance in metres, to the emitting anchor and attached; later arrivals stack along its normal on the previous one, at most 8 |
+| shock | conductive and touching | passes the shock on (depth ≤ 4) |
+| noise, scare | alive | a percept for its mind (§5) |
+| a **directed delivery** (its host's emitter heating it in a slot or inside, an impact, a thrown arrival, a magnet pull) that no row can match for this thing at the source's strength | — | `inert`, once per (entity, source) episode: contents hop out of the slot, a thrown thing bounces |
+
+Two rules keep this calm. Undirected exposure (rain on a lamp post, a heater's air warming a sofa) never produces `inert`, so the world doesn't twitch in rain. A thrown item arriving at a target that has reserved a hand for it (a `catch`, §10 example 9) attaches to that hand and emits `caught` instead of `impact`.
+
+**Causes.** Every event and warning carries `cause: {cmd?: string; actor?: string; verb?: string}`, the command, entity and verb that led to it through emitters and reaction chains. Budgets count per `cause.cmd`, the viewer groups warnings by it, and Phase 2's narrator and D&D rules read it.
+
+**Budgets**, each warning when hit: reaction depth ≤ 4; ≤ 64 events, ≤ 4,000 pair checks (round-robin over the three logic steps) and ≤ 24 transitions per tick; ≤ 64 reaction firings per command; at most 24 burning things in open worlds and 6 in towns (a world setting, decision 6), the oldest burning out early. Today `Rules.onEvent` (rules.ts:87-119) has no cap. The kernel owns fire and water: today's extinguish path (rules.ts:100-113, with delays of up to 1.5 s) is deleted, and water puts a fire out within 0.5 s of reaching it (wet rises 1/s and `on_fire` clears at 0.5).
+
+### 2.5 Looks for states
+
+Generic looks are uniforms, not new meshes: `uBrown`, `uChar`, `uWet`, `uFrost`, `uMelt` and `uTime`, added through `chainShaderHook` (tint.ts:44-53) with a constant cache key and set on the materials each figure already owns, so there are no new shader programs or draw calls. Melt sags vertices toward the base: `y' = y − uMelt·k·(y − yBase)`, `x' = x·(1 + 0.6·uMelt·(1 − y/H))`. `sparks` and `drip` join `SPECS` (effects.ts:31-42), sharing the 320-particle pool (effects.ts:77). Uniforms and kernel are profiled on a mid-range phone in 1d, behind a per-world kill switch.
+
+### 2.6 Offers: affordances as one query
+
+```ts
+// src/shared/engine/offers.ts (new)
+export interface Offer {
+  id: string;          // stable: `${verb}:${target}:${anchor ?? ''}`
+  target: string; verb: string; anchor?: string; slot?: number;
+  class: 'act' | 'interact' | 'evil';   // a motion aimed at something (swing, stab, throw); open, use, sit, talk; harming or stealing
+  ok: boolean; why?: 'no_slot' | 'too_big' | 'unreachable' | 'busy' | 'state';
+  dist: number;
+  utility: number;     // static value of the verb for this actor and target
+  score: number;       // utility in context: distance, the target's state, what the actor holds, recent commands
+}
+export function queryOffers(engine: Engine, actor: string,
+  o: { target?: string; radius?: number; verbs?: string[]; classes?: Offer['class'][]; reflex?: boolean; limit?: number }): Offer[];
+```
+
+Each verb's needs are precompiled against every figure's anchors and props into a static table (word → verbs), for the role an offered thing fills. When the querying actor can fill `self` (a person and `sit`, `eat`, `open`), the thing fills `target`, else the verb's first other role (`item` in `eat`, `other` in `handshake`); otherwise the thing fills `self` (the toaster's `insert` and `toast`), the actor only starts the verb, and an `item` role takes what the actor holds. A query checks only what changes (free slots, open or closed, on fire, distance, the actor's own needs). Results sort by `score` descending, then `dist`, then `id`. Measured: under 0.1 ms per target, under 0.3 ms per radius query. `queryOffers` ships in 1b with stub verbs (sit, open, pick up, eat); the 1d library fills the table. Three users:
+
+- **Jev console buttons** (Phase 2, not blocked): A = the top `act` offer by score (swing, stab), X = the top `interact` offer (open, use), the two contextual buttons = the next two offers, and the evil button = the top `evil` offer.
+- **Minds** (§5): score picks among offers.
+- **The LLM's world line**: `does:` with up to three verbs per entity (§6).
+
+### 2.7 Units: putting a slice of something in
+
+If the whole thing doesn't fit, a program can insert one **unit**: the part named by `props.unit`, taken off as its own entity. The piece machinery already makes `word#part` a figure (`getFigure`, figure/items.ts:312-320, through `pieceFigure`, pose.ts:107-130, for any named part).
+
+**Fit uses the principal box.** Many unit parts are drawn turned (`srot`), so their world box is bigger than the thing: `paper#sheet` is 0.210 × 0.006 × 0.297 m but its world box is 0.249 × 0.006 × 0.323 (turned 8°); `smart phone#phone` is 0.080 × 0.154 × 0.011 but 0.040 thick (tilted −12°). `fits` (§3.4) and the postconditions use each unit's principal box, measured with the part's own rotation removed: slice of bread 0.122 × 0.115 × 0.014, toast 0.020 thick, `cheese#slice` 0.012 × 0.110 × 0.120, and `watermelon#slice` 0.190 × 0.110 × 0.037, which does not fit the toaster's 0.032 m slots.
+
+**Attaching turns it to fit.** `Entity` has only `yaw` and a sprite `tilt` about z (src/shared/types.ts:52, :70; view.ts:249-251), so a sheet attached as it lies would go in flat. `Entity.rot?: Vec3` (new, degrees, applied inside yaw and tilt) is set when a thing is attached at a slot, inside or pocket anchor: its thinnest principal axis goes across the opening, the middle one along it and the longest down into it. Detaching clears it.
+
+**Saying it.** Today "slice of cheese" resolves to the whole wedge through the tail rung (vocab.ts:99-105) and "cheese slice" to nothing (measured). Words resolve in **one order** in the engine, server and validator:
+
+1. the exact figure key (figure/items.ts:309), so "slice of bread", an act-only prop, is itself;
+2. the **unit rung**: `(slice|sheet|piece|wedge|bit) of X` and `X (slice|sheet|piece)` return `X#<unit>` when X has a `props.unit` part, with `how: 'unit'`; `Vocab.entry` builds it from the piece figure (today it needs a manifest row, vocab.ts:152-165);
+3. the server vocabulary's exact, alias, tail and fuzzy rungs (vocab.ts:84-120).
+
+A tail or fuzzy hit for a word with no exact entry is accepted only if Jev confirms the sense (one question in the same `ask` call, §4.7); otherwise the word is unknown and starts a model job (§4.6). Measured today: fuzzy turns "lightsaber" into "lighter" and "e-scooter" into "scooter", the tail rung turns "slice of bread" into "bread", and "segway" and "hover board" resolve to nothing.
+
+## 3. The act language, version 2
+
+v2 replaces today's step language (schema.ts:9-187; act.ts:24-62) in click acts, cached programs, models' acts and streamed commands. Today's ops keep their meaning with typed fields, and v2 adds measures, anchor references, roles with needs, conditions and eight ops (`src/shared/program/schema.ts`); `build`, `sky`, `set.params` and `remove all` appear only in streamed commands (§3.10). Typed commands move to v2 in 1b and the MVP set's clicks in 1c (§8.2); other clicks stay v1 until scale-out deletes `StepSchema` and its parser (§8.5). Every v2 object is `.strict()` (an unknown key is a parse error), because zod 4.6.7 strips unknown keys and today's tuple `.catch(undefined)` (schema.ts:136-137) silently drops `move: [0, '0.5h', 0]` and plays a stripped `unit: 'part'` move in metres (measured).
+
+### 3.1 Measures
+
+```ts
+export const UNITS = ['h', 'w', 'd', 's', 'r', 'travel', 'leg', 'reach', 'm'] as const;
+export const RelSchema = z.object({
+  v: z.number().finite().min(-50).max(50),
+  u: z.enum(UNITS),
+  of: AnchorRefSchema.optional(), // default: the anchor or part the step acts on, else the role itself
+}).strict();
+export type Rel = z.infer<typeof RelSchema>;
+/** A length: a measure, or the current height of an anchor above the ground under its entity. */
+export const LenSchema = z.union([RelSchema, z.object({ y: AnchorRefSchema }).strict(), z.literal(0)]);
+```
+
+The unit names the extent, and so the axis, that `v` is a fraction of:
+
+- `h`, `w`, `d`: height (y), width (x) or depth (z) of a role's body, or of an anchor's `ext` (w = across, d = along, h = depth), else of its host part's box. A role's `h` is its **crown height** when it has a head (the top of the head at rest) and its box height otherwise: the box overstates it by more than 10% on 110 of 554 bipeds (measured). Lengths come from the figure (box, kit) × the entity's scale, never from the vocabulary height `Entity.heightM` that `renderHeight` uses (sizing.ts:23-25).
+- `s`: the largest extent of the part, anchor or role, so a lever 1 cm thick that moves 9 cm is `{v: 0.8, u: 's'}`, not 9 of its thickness.
+- `r`: a wheel or ball radius. `travel`: a slider's travel. `leg`: leg length (for legless rigs, half the body length, §7.5). `reach`: arm reach.
+- `m`: metres. Cached programs use it only for world-scale distances (`move.by`, a place's `dist`, `near.within`), and the validator rejects it in their part motions (§4.4); streamed commands may use it anywhere (§3.10).
+
+Every unit but `m` scales with the entity. Measures become metres **when the task starts**, at the current scale, so a toaster grown earlier in the same script gets the bigger travel.
+
+### 3.2 Anchor references, cardinality and program classes
+
+```ts
+// role | role.name | role@type[:side] | role%kind[:side][.type]
+// e.g. 'self', 'self.brow', 'self.slot2', 'self@slot', 'self@hand:r', 'self%hat.grip', 'target%door:l.grip', 'g', 'toaster_1@slot'
+// The role part is a declared role, a bound name or, in a streamed step, an entity id. Ids are [A-Za-z0-9_],
+// up to 35 characters today ('declaration_of_independence_1_quill', 'odin_1_ravenL'; measured). Names are
+// [A-Za-z0-9_]; a part named otherwise can't be named until scale-out renames it (§1.2).
+export const AnchorRefSchema = z.string().regex(
+  /^[A-Za-z0-9_]{1,64}(\.[A-Za-z0-9_]{1,40}|@[a-z]{2,8}(:[lrc])?|%[a-z_]{2,16}(:[lrc])?(\.[a-z]{2,8})?)?$/);
+```
+
+- `role` alone is the role's entity, or an anchor bound by `pick`, `use … as` or `each … as` (bound names share the role namespace).
+- `role.name` matches a canonical name exactly. In `thing` programs and streamed steps it may instead name a part: in a point field the part itself, its box centre and size (`self.cueball`, example 7); in `operate`, a mover part or a structure's joint (§1.9). A name that is both (the stool's `seat`, the tree's `top`, a biped's `head`) is the part in a `part` field and the anchor elsewhere.
+- `role@type[:side]` matches every anchor of that type (and side), except that in place and point fields `role@top` is the derived top alone (§1.3).
+- `role%kind[:side]` matches parts of that kind. In a `part` field or a measure's `of` it takes the highest such parts in the tree, each with its subtree, and several are ambiguous (a car's four wheels, a dresser's drawers, two shoes) unless a side, `pick` or `each` picks one. The one exception is the grouped kind, `hat` (§1.1): hat parts hung from one parent are one group, posed as one rigid body about their combined box and measured by it. So a cap's `hat_cap_0` and `hat_cap_1` (accessories.ts:27) are one hat; 178 of the 244 bipeds with hat parts have 2 to 7, each set hung from one parent (measured). With `.type`, the anchors of that type hosted on those parts (`self%hat.grip` is the brim of whatever the hat part is called; a hat group has one grip, §1.3).
+- An anchor in a `part` field (a type reference, a bound name or a canonical name) means its host part for `pose`, `detach` and `reattach`, and for `operate` the mover it belongs to: its own for a hinge, slider, spinner or light, its hinge's or slider's for a grip (`operate part: g` in example 4).
+
+How many anchors a reference may match depends on **the field it is in**, the same everywhere (binder, runtime, validator, offers). Every reference field of §3.1, §3.4 and §3.5 is in one row:
+
+| Field class | Fields | Several matches | No match |
+|---|---|---|---|
+| place | `attach.where`, `use.at` | the first free one, in canonical order, that the entity fits (with `attach.unit`, the entity or else its unit), chosen when the step starts; only openings test the fit, however named (§3.4), except at a name bound by a `use … for` the same item, which tested it | none free that fits: `NO_SLOT`; `use` runs its `else`, and `attach` is skipped with `STEP_SKIPPED` |
+| point | `part` fields (`operate`, `pose`, `detach`, `reattach`), `reach.to`, `reach.bring`, `pose.move.to`, `pick.to`, a place's `anchor` (`spawn.at`, `move.to`, `roll.to`, `effect.at`), `emit.at`, a measure's `of`, a length's `y`; and the fallbacks, a place's `alt` and `reach.alt` | `ANCHOR_AMBIGUOUS` at bind, so validation fails: write `pick`, `each` or a side | `ANCHOR_MISSING`, but a place's `anchor` and `reach.to` first fall through to their `alt` entries, resolved when the step starts (§3.7) |
+| entity | a role in an `Id` field (an op's `id`, `face`, `rel.of`, `attach.to`, `use.for`) and the role fields of conditions | a `many` role runs the step once per member, together (§3.3) | — (roles are bound before the program runs) |
+| occupant | an `Id` field given an anchor (`self@slot`, `self.slot2`, a bound name) | in an op's `id`, every occupant of every matching anchor, as of the step's start, and the step runs once per occupant, together; in `face`, `rel.of`, `attach.to` and `use.for`, the first occupant | the step does nothing and notes `EMPTY` |
+| test | `free`, `fits.into`, `has.anchor`, `has.kind`, emitters' `when` | true when any matching anchor (for `kind`, part) passes | false |
+| set | `each.in`, `pick.from`, props `emits.at`, needs | all of them | `each` does nothing; `pick` warns `ANCHOR_MISSING` |
+| role value | `call.roles` values, with their own grammar (§3.5): an entity, or `entity.hint` (§3.3); never an occupant reference | — | an unknown entity is `BIND_FAILED` when the call binds; a hint that names no anchor warns `ANCHOR_MISSING` and is ignored |
+
+`operate.part` may also be a list of point references (≤ 40, the most movers `operateFigure` runs at once, engine/index.ts:305), so one step works a group ("gates" becomes gateL and gateR, §8.2).
+
+Every program has a **class**:
+
+- **`shared`** programs (the verb library, LLM-written verbs, anything cached under a `ProgramKey`) may use roles, types, kinds and canonical names only. A part name in one is `NAME_IN_SHARED`, a static error. They are validated on a variant with every part renamed and only kinds kept (§4.4), so one that passes cannot depend on an author's part names.
+- **`thing`** programs (one word's own click acts, converted or LLM-written, and a generated model's acts) may also use part names. They are cached by word and model hash, and validated on the renamed variant through that model's rename map.
+
+### 3.3 Roles and needs
+
+```ts
+export const NeedSchema = z.object({
+  anchors: z.array(z.string().regex(/^[a-z]{2,8}(:[lrc])?$/)).max(8).optional(), // ['seat'], ['hand:r', 'mouth']
+  flags: z.array(z.enum(FLAGS)).max(8).optional(),
+  not: z.array(z.enum(FLAGS)).max(8).optional(),
+  rig: z.array(z.enum(['biped', 'quad', 'bird', 'dragon', 'fish', 'bug', 'snake', 'prop'])).max(8).optional(),
+  kinds: z.array(z.enum(PART_KINDS)).max(4).optional(),
+  many: z.literal(true).optional(),   // the role is a set of entities ("everyone claps"); steps on it run for each, together
+}).strict();
+export const RolesSchema = z.record(z.string().regex(/^[a-z][a-z0-9_]{0,15}$/), NeedSchema)
+  .refine((r) => 'self' in r, 'a program needs a self role');
+```
+
+`self` runs the program (the person for `sit`, the toaster for its click). Needs are the binder's checks (`BIND_FAILED`, never a silent drop), the offer table's filter, and the **read set** cache keys are projected on (§4.2). A role value in a `call` may carry a **hint**, `entity.name` (`fridge_1.slider` for "open the freezer"), which `pick … by: 'primary'` applies first (§3.5): a canonical name, or in streamed calls and `thing` programs a part name.
+
+A role's **guaranteed anchors** are the types its needs list plus those the class contract (§1.4) requires of every thing the needs admit: base and top always, a grip with `holdable`, and with `rig: ['biped']` the biped's hands, feet, hip, chest, head, mouth and face points (brow, templeL, templeR, chin, face). The static check (§4.4) and the binder (§3.7) work from this set.
+
+### 3.4 Conditions
+
+```ts
+export type Cond =
+  | { fits: string; into: string; unit?: true }       // the role (or, with unit, its unit) fits a free matching opening
+  | { free: string }                                  // a matching anchor has a free slot
+  | { has: string; flag?: Flag; anchor?: string /* type selector, 'hand:r' */; kind?: PartKind }
+  | { mat: string; is: Material }
+  | { held: string; by: string }                      // attached at one of `by`'s hand, chest or mouth anchors
+  | { state: string; key: string; eq?: boolean | number | string }
+  | { meter: string; key: Meter; gte?: number; lt?: number }
+  | { cmp: [Len, '<' | '<=' | '>' | '>=', Len] }
+  | { near: [string, string]; within: Rel }
+  | { chance: number }                                // the command's seeded stream, never Math.random
+  | { not: Cond } | { all: Cond[] } | { any: Cond[] };
+
+const Role = z.string().regex(/^[A-Za-z0-9_]{1,64}$/);   // a role, a bound name, or in a streamed step an entity id (§3.2)
+export const CondSchema: z.ZodType<Cond> = z.lazy(() => z.union([
+  z.object({ fits: Role, into: AnchorRefSchema, unit: z.literal(true).optional() }).strict(),
+  z.object({ free: AnchorRefSchema }).strict(),
+  z.object({ has: Role, flag: z.enum(FLAGS).optional(), anchor: z.string().regex(/^[a-z]{2,8}(:[lrc])?$/).optional(),
+    kind: z.enum(PART_KINDS).optional() }).strict(),
+  z.object({ mat: Role, is: z.enum(MATERIALS) }).strict(),
+  z.object({ held: Role, by: Role }).strict(),
+  z.object({ state: Role, key: z.string().max(32), eq: z.union([z.boolean(), z.number(), z.string().max(40)]).optional() }).strict(),
+  z.object({ meter: Role, key: z.enum(METERS), gte: z.number().optional(), lt: z.number().optional() }).strict(),
+  z.object({ cmp: z.tuple([LenSchema, z.enum(['<', '<=', '>', '>=']), LenSchema]) }).strict(),
+  z.object({ near: z.tuple([Role, Role]), within: RelSchema }).strict(),
+  z.object({ chance: z.number().min(0).max(1) }).strict(),
+  z.object({ not: CondSchema }).strict(),
+  z.object({ all: z.array(CondSchema).min(1).max(8) }).strict(),
+  z.object({ any: z.array(CondSchema).min(1).max(8) }).strict(),
+]));
+```
+
+**fits**: with the item's principal extents (§2.7) sorted e0 ≤ e1 ≤ e2, it fits when e0 ≤ across and e1 ≤ along of the opening's `ext`, and sinks min(0.6 × e2, 0.9 × depth), keeping today's 0.6 sink for slots (transform.ts:50). With `unit: true` the whole is tried first, then its unit. Only openings test the fit: slot, inside and pocket anchors, in a `fits` test and in a place field however they are named (§3.2), so a slot bound by `pick` refuses a watermelon too. On any other type (a top, a seat, a hand, a mouth, a grip) everything fits and `slots` alone limits it, so a person can `use` a watermelon's top to bite it (§10 example 3) and a sombrero goes on a man's head. In the set only the piggy bank's penny (objects-07.ts:2820) fails it (§8.2); 6 more of the catalog's 25 attaches to a named slot or inside socket wait for scale-out (§8.5). Conditions are evaluated **at run time**, when their step starts, on the live world.
+
+### 3.5 Steps
+
+```ts
+const T = z.number().finite();
+const Sec = T.min(0).max(20);
+const Deg = T.min(-1080).max(1080);
+const Ref = AnchorRefSchema;                                    // an anchor reference; its field class is in §3.2
+const Id = AnchorRefSchema;                                     // a role, a bound name, an entity id (streamed), or an occupant reference
+const RoleValue = z.string().regex(/^[A-Za-z0-9_]{1,64}(\.[A-Za-z0-9_]{1,40})?$/); // `call.roles`: an entity (world id, role) or entity.hint
+const Name = z.string().regex(/^[a-z][a-z0-9_]{0,15}$/);
+const NewName = z.string().regex(/^[A-Za-z0-9_]{1,64}$/);      // a spawned or detached thing's ref, in the id grammar (§3.2)
+const Params = z.record(z.string().max(32), z.union([z.number(), z.boolean(), z.string().max(40)]));
+const Word = z.string().trim().min(1).max(60);
+const Len3 = z.tuple([LenSchema, LenSchema, LenSchema]);
+const at = { delay: Sec.optional() };
+
+/** A place: the relation form (strict, no catches, `of` takes a role), or an anchor with fallbacks. */
+export const Place2Schema = z.union([
+  z.object({ rel: z.enum(REL), of: Id.optional(), dist: z.union([z.enum(DIST), LenSchema]).optional(), height: z.enum(HEIGHT).optional() }).strict(),
+  z.object({ anchor: Ref, alt: z.array(Ref).max(3).optional(),  // the first of anchor, then alt, that the entity has
+    side: z.enum(['front', 'back', 'left', 'right', 'above']).optional(), dist: LenSchema.optional() }).strict(),
+]);
+
+export const Step2Schema: z.ZodType<Step2> = z.lazy(() => z.discriminatedUnion('op', [
+  // today's ops with typed fields
+  z.object({ op: z.literal('spawn'), ref: NewName, word: Word, alt: z.array(Word).max(5).optional(), at: Place2Schema,
+    face: Id.optional(), scale: T.min(0.2).max(5).optional(), ...at }).strict(),
+  z.object({ op: z.literal('move'), id: Id, to: Place2Schema.optional(), by: Len3.optional(), speed: z.enum(SPEED).optional(),
+    dur: Sec.optional(), style: z.enum(['walk', 'hop', 'slide', 'fly', 'arc']).optional(), face: Id.optional(), ...at }).strict(),
+  z.object({ op: z.literal('set'), id: Id, word: Word.optional(), scale: T.min(0.2).max(5).optional(), tilt: T.min(-180).max(180).optional(),
+    face: Id.optional(), state: z.record(z.string().max(32), z.union([z.boolean(), z.number(), z.string().max(40)])).optional(),
+    expression: z.enum(EXPRESSIONS).optional(), alt: z.array(Word).max(5).optional(), params: Params.optional(), // params: buildings
+    dur: Sec.optional(), ...at }).strict(),
+  z.object({ op: z.literal('anim'), id: Id, name: z.enum(ANIM), times: T.int().min(1).max(10).optional(), ...at }).strict(),
+  z.object({ op: z.literal('attach'), id: Id, to: Id, where: Ref.optional(), unit: z.literal(true).optional(), ...at }).strict(),
+  z.object({ op: z.literal('drop'), id: Id, ...at }).strict(),
+  z.object({ op: z.literal('detach'), id: Id, part: Ref, ref: NewName.optional(), ...at }).strict(),
+  z.object({ op: z.literal('reattach'), id: Id, part: Ref.optional(), ...at }).strict(),
+  z.object({ op: z.literal('operate'), id: Id, part: z.union([Ref, z.array(Ref).min(1).max(40)]),
+    to: z.union([z.string().max(20), T.min(0).max(1)]).optional(), dur: Sec.optional(), screens: z.literal(true).optional(), ...at }).strict(),
+  z.object({ op: z.literal('pose'), id: Id, part: Ref, rot: z.tuple([Deg, Deg, Deg]).optional(),
+    move: z.union([Len3, z.object({ to: Ref, off: Len3.optional() }).strict()]).optional(), roll: z.literal(true).optional(),
+    scale: T.min(0).max(10).optional(), spin: z.tuple([Deg, Deg, Deg]).optional(), times: T.int().min(1).max(20).optional(),
+    dur: Sec.optional(), ...at }).strict(),
+  z.object({ op: z.literal('remove'), id: Id, how: z.enum(REMOVE_HOW).optional(), ...at }).strict(),   // id 'all': everything
+  z.object({ op: z.literal('say'), id: Id.optional(), text: z.string().trim().min(1).max(120), dur: Sec.optional(), ...at }).strict(),
+  z.object({ op: z.literal('effect'), name: z.enum(EFFECTS), id: Id.optional(), at: Place2Schema.optional(), dur: Sec.optional(),
+    loop: z.boolean().optional(), ...at }).strict(),
+  z.object({ op: z.literal('wait'), dur: Sec, until: CondSchema.optional() }).strict(),   // with until, dur is the limit
+  z.object({ op: z.literal('par'), do: z.array(Step2Schema).min(1).max(32) }).strict(),
+  // streamed commands only (§3.10); parts are CustomPartSchema (schema.ts:62-79) made strict and range-checked
+  z.object({ op: z.literal('build'), ref: NewName, word: Word, at: Place2Schema, gen: z.string().max(24).optional(),
+    params: Params.optional(), parts: z.array(CustomPart2Schema).max(MAX_CUSTOM_PARTS).optional(), ...at }).strict(),
+  z.object({ op: z.literal('sky'), time: z.enum(SKY_TIMES), ...at }).strict(),
+  // new ops
+  z.object({ op: z.literal('if'), cond: CondSchema, then: z.array(Step2Schema).max(40), else: z.array(Step2Schema).max(40).optional() }).strict(),
+  z.object({ op: z.literal('each'), in: Ref, as: Name, do: z.array(Step2Schema).min(1).max(20) }).strict(),
+  z.object({ op: z.literal('pick'), as: Name, from: Ref, by: z.enum(['nearest', 'farthest', 'free', 'primary']), to: Ref.optional() }).strict(),
+  z.object({ op: z.literal('reach'), id: Id, limb: z.enum(['handL', 'handR', 'hands', 'footL', 'footR', 'head', 'mouth']),
+    to: Ref.optional(), off: Len3.optional(), bring: Ref.optional(), alt: z.array(Ref).max(3).optional(),
+    lean: z.boolean().optional(), follow: z.boolean().optional(), meet: z.boolean().optional(), back: z.boolean().optional(),
+    hold: Sec.optional(), times: T.int().min(1).max(10).optional(), dur: Sec.optional(), ...at }).strict(),
+  z.object({ op: z.literal('roll'), id: Id, by: LenSchema.optional(), to: Place2Schema.optional(), speed: z.enum(SPEED).optional(), ...at }).strict(),
+  z.object({ op: z.literal('emit'), id: Id, event: z.enum(EVENTS), at: Ref.optional(), temp: T.min(-80).max(1200).optional(),
+    power: T.min(0).max(10).optional(), dur: Sec.optional(), ...at }).strict(),
+  z.object({ op: z.literal('use'), id: Id, at: Ref, as: Name.optional(), for: Id.optional(),
+    do: z.array(Step2Schema).min(1).max(40), else: z.array(Step2Schema).max(20).optional() }).strict(),
+  z.object({ op: z.literal('call'), verb: Name, roles: z.record(Name, RoleValue), prog: z.string().regex(/^[0-9a-f]{16}$/).optional() }).strict(),
+]));
+```
+
+`move` takes exactly one of `to` and `by` (a refinement). Field meanings beyond today's:
+
+- **`move.by`** arrives on the **3D** distance, over `dur` if given, else at the speed; today's move tests arrival horizontally and then snaps the height (tasks.ts:233-236, :256-262), so a purely vertical move finishes at once. Style `arc` detaches the item (as move tasks do, tasks.ts:170) and flies a parabola peaking 0.25 × the distance up.
+- **`operate.to`** takes a state word (`open`, `on`, `up`, `toggle`...) or a number 0..1, a fraction of travel or range; with `screens: true` the moved part's screens follow (§1.3).
+- **`pose.move`** takes `[Len, Len, Len]` or `{to, off}`; `roll: true` turns a ball by distance ÷ r. `pose.move.off` and `reach.off` are in the `id` entity's frame (+x left, +y up, +z front, figure/types.ts:7-8).
+- **A place's `side`** moves it from the anchor along its entity's axis for that side (`above` is up) to `dist` (default 0) beyond the anchor's host box.
+- **`roll.by`** is a signed distance along the entity's facing; negative rolls back.
+- **`attach`** with no `where` goes to the target's derived top (§1.3); with `unit` it attaches the whole if it fits the chosen place, else one unit taken off it (§2.7).
+- **`pick`** runs when its step starts: `nearest` and `farthest` measure from `to`; `free` takes the first free one; `primary` keeps the grips on a role hint's mover or host part (§3.3, example 4), and with no hint, or no grip there, ranks grips by mover kind, door > lid > hatch > drawer > gate > flap > curtain > zip, then takes the nearest. Ties within 1 mm go to the lowest x, then z, then y (canonical order), never to names.
+- **`use`** reserves its place (for `for`, an arriving item, else the actor), approaches (0.75 × the actor's reach out along `n`, on the side a hinge's free edge swings away from), aligns (faces it, IK), runs `do` and releases. An anchor with no `n`, or `n` within 45° of vertical (a base, a top), is approached from the nearest edge of its host's footprint. A rig without hands (a dog eating from the ground) reaches with its head and neck. A place on the actor itself (a catch's own hand) or a set `for` skips approach and align; a place below the actor's leaning reach that a `reach … lean` in `do` targets is only faced, and that reach approaches (§7.4). Inside `do`, `as` names the reserved anchor.
+- **`reach`**: `hands` puts both palms on one point, each offset by half its hand's thickness along the contact normal, or, on another entity's grip, one palm on each side of it, half its width out along the actor's x; `head` is a look-at; `mouth` moves neck and head (quads eating); `lean` lets the body help out of reach (a lean, then a crouch and stoop, or a bow, §7.4); `bring` puts a held thing, or an anchor on it, on the target instead of the palm, first moving it to the reaching hand if it is held elsewhere; `meet` solves both actors' arms to the midpoint (handshake); `follow` keeps solving while the target moves (a door handle during `operate`); `back` returns the limb to its clip pose.
+- **`call.prog`** pins one cached program by hash: the server pins the ladder's choice in a streamed `call` and sends its body first (§4.8); an unknown or unbindable pin is `BIND_FAILED`.
+- **`wait.until`** ends the wait early when the condition holds (a catch waiting for the ball).
+
+### 3.6 Programs
+
+```ts
+export const ProgramSchema = z.object({
+  v: z.literal(2),
+  class: z.enum(['shared', 'thing']),
+  verb: z.string().regex(/^[a-z][a-z0-9_]{1,31}$/),
+  roles: RolesSchema,
+  setup: z.array(Step2Schema).max(12).optional(),
+  steps: z.array(Step2Schema).min(1).max(40),
+  note: z.string().max(200).optional(),
+}).strict();
+export type Program = z.infer<typeof ProgramSchema>;
+```
+
+v2 numbers are range-checked, not clamped: an out-of-range number fails validation. Until v1 goes at scale-out, its `num()` (schema.ts:22-25) and tuple catches warn `CLAMPED` with the path; the catalog's nine silent clamps, none in the set, are converted then (§8.5).
+
+In 1c each MVP word's `ActDef` (act.ts:65-68) becomes v2 `setup` steps and one `thing` program per click (verb `click`, §8.2), stored in `FigAct.v2` (§7.2), and `Engine.act` (engine/index.ts:312-340) runs a figure's v2 programs when it has them, else its v1 list. At scale-out the rest follow (§8.5), and the `A` helpers emit v2 and gain `A.reach`, `A.roll`, `A.use`, `A.if`, `A.emit`, `A.call` and `rel(v, u, of?)`, and the metres example at act.ts:1-17 is rewritten with them. When built-in programs share a verb (eat for people and for quadrupeds), the first whose needs bind wins, rig-restricted before general.
+
+### 3.7 Binding
+
+`bindProgram(engine, prog, roles: Record<string, string>, opts) → { steps: ResolvedStep2[]; warns: Warn[] }` lives in `src/shared/program/bind.ts`, and `Engine.prepareAct` (engine/index.ts:358-427) calls it. It:
+
+1. checks every role's entity against its needs (`BIND_FAILED` with what is missing); a `many` role binds each member;
+2. checks the class rule (`NAME_IN_SHARED`);
+3. resolves every name to an anchor (canonical names, and part names in `thing` programs and streamed steps), and checks that every type and kind reference matches at least one anchor on its role's figure (`BIND_FAILED`; after §4.4's static check, which uses the guaranteed anchors of §3.3, this fails only on a figure that breaks its class contract). Three kinds are exempt and resolve when their step starts: test and set fields (`free`, `fits.into`, `has`, `each.in`, `pick.from`; a test that matches nothing is false); references with fallbacks (a place's `anchor` or `reach.to` with its `alt`), which warn `ANCHOR_MISSING` only if every alternative misses; and those in an `if` branch guarded by a `has`, `fits` or `free` test on the same role and type or kind. So a throw at a wall, which has no hands or chest, skips the catch and lands on its top (§10 example 9);
+4. resolves **point** fields to exactly one anchor (`ANCHOR_AMBIGUOUS`, `ANCHOR_MISSING`), except those naming a bound name and the exempt ones of step 3, which resolve when their step starts, as do **place**, **occupant** and `pick` fields, because occupancy and attachments change while the script runs;
+5. keeps measures as `Rel` until task start;
+6. counts bound steps against the budget (≤ 200) and splits a `par` over 32 into chunks with a `BUDGET_STEPS` warning, replacing today's silent cut to 10 (engine/index.ts:418, :423).
+
+Binding also fixes two bugs: refs persist per entity across clicks (engine/index.ts:359), and an unknown id or attach target warns `STEP_SKIPPED` where `one()` silently returns `[]` today (engine/index.ts:373-406).
+
+### 3.8 Runtime tasks
+
+Today a script is a flat list: `beginStep` pops one step and starts its actions, a `par`'s together (scheduler.ts:145-153), and nothing can insert steps. So `if`, `each`, `use` and `call` run as **sub-scripts**:
+
+- **SubScriptTask** (`src/shared/engine/subscript.ts`) owns a child `Script` with its own `steps`, `cursor`, `running` and `lost` (scheduler.ts:19-32) and claims no channel. The per-script body of `Scheduler.update` (scheduler.ts:107-140) becomes `advance(script, dt)`, which the scheduler calls for each root script and a sub-script task calls for its child in its own `update`; `beginStep` is unchanged. `Script` gains `parent` and `vars` (bound names, looked up through the parent chain). `claim()` compares **root** scripts (scheduler.ts:93 compares scripts directly today), so a child never marks its own parent `lost`; when a claim from another root marks a child `lost` for an entity, the notice goes up the child's parent chain, and every UseTask on it whose actor that is cancels its child and runs `fin` in the same tick (§1.8); when a child ends, its `lost` set merges into the parent's. `cancel()` cancels the child's running tasks, then runs the task's `fin` (occupancy release, IK `back`) in a `finally`. Child scripts are not in `scheduler.scripts`, so `busy` still counts commands only. Budgets count on the root command id.
+- **IfTask** evaluates its condition when it starts and runs the chosen branch as its child; inside a `par` it runs beside the other actions, so `float_up` flaps while it rises.
+- **EachTask** fixes its set when it starts (≤ 8 members) and runs `do` once per member, in order.
+- **UseTask**: reserve (sorted actor id order within a tick, §1.8) → approach → align → `do` → release in `fin`; on `NO_SLOT` it runs `else`.
+- **CallTask** binds the callee when its step starts (so it sees things spawned earlier in the script) and runs it as its child; depth ≤ 4, cycles rejected at validation and at run time.
+- **ReachTask** runs analytic two-bone IK (§7.4) over `dur`, claims `pose:<joint>` channels by **resolved** joint names, and writes the pose deltas.
+- **RollTask** moves the entity like a move task, turning its wheels (§7.5).
+- **EmitTask** registers a timed emitter with the kernel. **PickTask** binds its name and finishes in the same tick.
+
+### 3.9 Budgets per command
+
+Call depth ≤ 4; `each` ≤ 8; ≤ 200 bound steps; ≤ 32 actions per bound `par`; ≤ 8 concurrent reaches; ≤ 64 reaction firings; total command time ≤ 60 s. Each limit emits its `BUDGET_*` warning with its cause; the viewer shows counts per program.
+
+### 3.10 Streamed commands
+
+The command LLM streams v2 steps (§6.2), checked as they arrive (§6.4). A streamed command declares no roles: each world entity id it names is a role bound to that entity, as are `player` and the refs of things it spawns or detaches, and the id allocators (validate.ts:84-92, engine/index.ts:660-669) cut the stem so every id fits the role grammar's 64 characters (§3.2). A name may be a canonical name or a part name the world line prints (`dump_truck_1.bed`, §6.1); other parts are reached by kind (`dog_1%tail`). `m` is allowed anywhere, part motions included. `call` reaches the shared verbs (§6.2). `build`, `sky`, `set.params` and `remove all` are allowed only here. A name that matches nothing is `ANCHOR_MISSING`, repaired or dropped as §6.4 says.
+
+## 4. Generation, cache and validation
+
+### 4.1 The ladder
+
+The owner's cost order is "procedural << embed << jev << LLM" and the quality order "physics > logical animations > cached custom animations > custom". A request for verb V with roles R climbs these rungs:
+
+| Rung | What | Cost | Accept when |
+|---|---|---|---|
+| 0 | built-in shared verb (the 1d library's 41 verbs, §8.4) | 0 | needs satisfied |
+| 1 | exact cache: `ProgramKey` hit (§4.2) | < 1 ms (SQLite) | a validated program for the key, not retired |
+| 2 | embedding: nearest cached program for a similar verb phrase, in the same role-signature partition | 3-50 ms | cosine ≥ 0.92 and it binds |
+| 3 | Jev: pick among the top three of rung 2 with cosine 0.80-0.92 | ≤ 2.5 s timeout | p ≥ 0.7 and it binds |
+| 4 | LLM writes a program (job), validated (§4.4) | 2-6 s (estimate) | passes validation |
+
+The embedding rung scans by brute force within a partition (verb family × role signature). A 100k scan takes 32 to 48 ms (measured), so an ANN index comes when a partition passes 10k. **If the embedding API fails, the rung is skipped**, never replaced by lexical matching.
+
+While a rung-4 job runs, the actor plays `think` (anim.ts:168) and a short `say`; after two failed attempts the nearest cached program that binds runs, else a `say`.
+
+**Latency depends on the entry point.** The ladder starts once a verb and roles are known:
+
+| Entry point | Path | Cache hit | First time |
+|---|---|---|---|
+| typed command | the command LLM streams steps (provider.ts:47-60); each `call` in it climbs the ladder | 2-6 s | 2-6 s plus the rung |
+| typed "subject verb object" that the router parses | the ladder directly, no command LLM | < 0.1 s | the rung's time |
+| console button, offer, NPC mind | the ladder directly | < 0.1 s | the rung's time |
+| click on a thing | its own `thing` program | 0 | 0 |
+
+The **router** (`src/server/gen/router.ts`, decision 14) runs before the command LLM: if the text parses as subject, verb and optional object, the subject and object each resolve to exactly one entity in the world line, and the verb is a library verb or a cached verb phrase, the server streams a single `call` step at once; anything else goes to the LLM.
+
+### 4.2 Cache keys
+
+`ProgramKey = verb | sig(role) for every declared role, in role-name order` for `shared` programs (for `throw`, the signatures of `item`, `self` and `target`); `thing` programs are keyed by word, model hash and click index. Each `sig` is the role's anchor set **projected on the program's read set**: only the anchor types, kinds and flags its needs and steps mention, with counts capped at 2+, plus side and axis class where the steps use them, plus the size class only if the program reads size (a `fits`, a `cmp`, an `m` measure, or a place field that can resolve to an opening, which tests the fit, §3.4), so figures that read the same share a key. Rung 1 projects a request's roles on each distinct read set among the verb's cached programs and takes the best-ranked validated, unretired hit. Measured on the catalog with the size class always in the key (so real counts are equal or lower), `open` needs 4 keys for 616 things (vertical hinge, horizontal hinge, slider z, slider y), `sit` 2 for 749, `roll` 4 for 203, `insert` 3 for 77, `switch` 3 for 588, `wave` 1 for 554 bipeds, `walk` 7 for 875 and `eat` 3 for 366. Per-thing click acts don't share like this (3,952 distinct templates, 3,460 used once, measured), so they are `thing` programs.
+
+### 4.3 Storage
+
+New SQLite tables in `src/server/db.ts`, created like the existing ones at db.ts:54-90:
+
+```sql
+CREATE TABLE IF NOT EXISTS programs (hash TEXT PRIMARY KEY, verb TEXT NOT NULL, class TEXT NOT NULL,
+  contract INTEGER NOT NULL /* the contract it was validated under */, body TEXT NOT NULL,
+  source TEXT NOT NULL /* builtin|llm|human */, parent TEXT, created_at INTEGER NOT NULL,
+  retired INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS program_keys (key TEXT NOT NULL, hash TEXT NOT NULL, rank INTEGER NOT NULL DEFAULT 0,
+  traffic REAL NOT NULL DEFAULT 1, PRIMARY KEY (key, hash));
+CREATE TABLE IF NOT EXISTS program_vecs (hash TEXT PRIMARY KEY, part TEXT NOT NULL, phrase TEXT NOT NULL, vec BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS validations (hash TEXT NOT NULL, subject TEXT NOT NULL, contract INTEGER NOT NULL, ok INTEGER NOT NULL,
+  report TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (hash, subject, contract));
+CREATE TABLE IF NOT EXISTS program_votes (hash TEXT NOT NULL, voter TEXT NOT NULL /* 'owner' | 'dev:<id>' */, score REAL NOT NULL,
+  weight REAL NOT NULL DEFAULT 1, comment TEXT NOT NULL DEFAULT '', at INTEGER NOT NULL, PRIMARY KEY (hash, voter));
+CREATE TABLE IF NOT EXISTS thing_props (word TEXT PRIMARY KEY, props TEXT NOT NULL, source TEXT NOT NULL, conf REAL);
+CREATE TABLE IF NOT EXISTS gen_models (hash TEXT PRIMARY KEY, word TEXT NOT NULL, contract INTEGER NOT NULL,
+  body TEXT NOT NULL, anchors TEXT NOT NULL, status TEXT NOT NULL /* trial|live|retired */, requester TEXT, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS gen_jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0, error TEXT, tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+  cost_usd REAL NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS mind_memory (world TEXT NOT NULL, entity TEXT NOT NULL, at INTEGER NOT NULL, note TEXT NOT NULL,
+  PRIMARY KEY (world, entity, at));
+-- and on the existing commands table (db.ts:62-71): tokens_in, tokens_out and cost_usd columns
+```
+
+Hashes are SHA-256 of canonical JSON (sorted keys, no whitespace), truncated to 16 hex, over the body only. `worlds` (db.ts:54-60) gains a `contract` column too. At every start the server deletes each world, non-builtin program, generated model (with its word's props) and validation stored under an older `CONTRACT`, with their keys, vectors and votes, and re-inserts the builtins from source (§8).
+
+**Cost counting.** The provider asks for usage on every stream (`stream_options: {include_usage: true}` at provider.ts:47-60, which reads none today), and the command route and job runner write `tokens_in`, `tokens_out` and `cost_usd` per command and job, which the viewer shows.
+
+### 4.4 Validation
+
+Every program from rung 4, a conversion (§8.2, §8.5) or bulk fill passes all of these before it is cached or kept:
+
+1. **Parse** with the strict `ProgramSchema`.
+2. **Static checks**: roles declare `self`; every reference's role is declared; every `@type` is one of its role's guaranteed anchors (§3.3), every `%kind` is in its role's `needs.kinds`, and in a `shared` program every canonical name is a body point its role is guaranteed (`brow`, `templeR`), so the binder can't fail on a figure that passed the offer filter, except in the references §3.7 exempts, where a fallback chain needs one guaranteed entry; no part name in a `shared` program; no `build`, `sky`, `set.params` or `remove all` in any program; no `m` units in part motions; no point field that could be ambiguous on a subject; budgets (§3.9) statically possible; `call` targets exist, form no cycle, and get roles whose guaranteed anchors and flags cover the callee's needs, unless a guard on the call covers them (eat's `pick_up` runs only when `has item holdable`).
+3. **Bind** against up to eight **subjects**: the requester, up to four things with the same `ProgramKey` (sampled deterministically from the MVP set, whose anchors are reviewed, and from the catalog after scale-out), and three **fuzz variants** of the requester: re-proportioned (§1.7), mirrored, and renamed (every part renamed, kinds kept; for a `thing` program, the renames go through a rename map applied to the program too).
+4. **Simulate** each subject headlessly with the act-lab harness (`runAct`, scripts/lib/act-lab.ts:74-145, moved to `src/shared/engine/lab.ts` for the server), at the fixed 1/30 s instead of today's 0.05 s (act-lab.ts:93), with seed 7 (act-lab.ts:77) and `ANCHORS_STRICT`: 0.3-0.5 ms per click on ordinary things, 1.3-1.6 ms for the toaster (measured). **The harness never touches the shared figure registry**, which `runAct` overwrites today (§8.3). Subjects get unique keys (`toaster~mirror`, `toaster~p3`) and go through a `FigureSource` overlay that `getFigure` (figure/items.ts:309) consults first during the synchronous run and removes in a `finally`; the global piece cache (figure/items.ts:312-319, :318) is skipped for overlay owners, and re-registering a generated word evicts its `<word>#*` pieces. A stock word can never resolve to a variant.
+5. **Postconditions** per verb, on every subject, checked against geometry, not just against anchors:
+
+| Verb family | Postcondition |
+|---|---|
+| insert | the item (or its unit) is attached at a slot or inside anchor and its principal box lies inside the opening's box (`ext` across and along, `depth` down) |
+| sit | the hip anchor is within 0.1 × leg above the top face of the seat's host part, and no part of the sitter's pelvis or thighs is inside that part's box |
+| reach-based (eat, drink, salute, clap, tip hat, handshake) | end effector, or the point `bring` names, within 0.15 hand sizes of the target at hold time, or a declared fallback fired |
+| roll, ride | each wheel's turn within 5% of distance ÷ (r × scale) |
+| open, operate | mover state on, part moved ≥ 80% of its range or travel; on a structure, the joint's state reads open (§7.2) |
+| walk, run | foot slip < 5% of stride during stance |
+| throw | the item left the hand and arrived within 0.5 × target width of the target anchor, or was caught |
+| any | zero `ANCHOR_MISSING`, `ANCHOR_AMBIGUOUS`, `NAME_IN_SHARED`, `BIND_FAILED`, `STEP_SKIPPED`, `NO_CLIP`, `CLAMPED` or `BUDGET_*` warnings |
+
+A failed rung-4 program gets **one repair turn** with the validation report (failing subject, warning codes, real anchor names), in jobs only, never in the command stream (§6.4).
+
+### 4.5 Ratings and regeneration
+
+Today `anim_ratings` holds one verdict per (word, click) (db.ts:73-81) and keeps serving the viewer. Votes need voters, and today none can be told apart: the ratings routes sit behind the one passcode every player shares (`APP_PASSCODE`, server/env.ts:8) and record no voter (anim-ratings.ts:100-122). So `program_votes` has two kinds of voter:
+
+- **`owner`**: a request carrying an owner cookie, issued by `POST /api/auth` for a second, owner-only passcode (`OWNER_PASSCODE`, new; the shared one cannot tell the owner from players). The owner's vote is a veto: a thumbs-down retires the program at once and queues a regeneration; a thumbs-up pins it (never retired by crowd votes). The viewer's new "regenerate" action does the same without a vote.
+- **`dev:<id>`**: anyone else, identified by a random device id the client keeps in local storage; one vote per device per program: up = 1, meh = 0.5, down = 0. Unpinned programs are **retired and regenerated** when the 95% Wilson *upper* bound of the crowd votes drops below 0.6 with at least 3 votes: three downs give 0.56, one up in eight 0.47 (computed). A lower-bound rule would regenerate a perfect program: three ups of three reach only 0.44.
+
+**A/B:** a regenerated program enters as a challenger on the same key with `traffic` 0.5; once both have 5 crowd votes, the higher Wilson lower bound wins and the loser retires. `parent` keeps the lineage. **Looks** are rated separately in the existing `anim_looks` (keyed by word, with `look_hash`, db.ts:83-89); generated models are voted on in `program_votes` under the model hash.
+
+### 4.6 Models
+
+An unknown word (§2.7: nothing at any rung, or a tail or fuzzy hit Jev rejects) starts a **model job**: the LLM writes the model in the catalog builder's own terms, as data rather than code:
+
+```ts
+export const ModelPartSchema = z.object({
+  shape: z.enum(['box', 'cyl', 'ball', 'cone', 'capsule', 'torus', 'wedge']),
+  size: z.tuple([z.number().min(0.001).max(2), z.number().min(0.001).max(2), z.number().min(0.001).max(2)]), // units of h
+  at: z.tuple([z.number().min(-2).max(2), z.number().min(0).max(2), z.number().min(-2).max(2)]),              // units of h
+  pivot: z.tuple([z.number().min(-2).max(2), z.number().min(0).max(2), z.number().min(-2).max(2)]).optional(), // units of h; default at
+  name: z.string().regex(/^[a-z][A-Za-z0-9]{0,23}$/), kind: z.enum(PART_KINDS).optional(),
+  parent: z.string().optional(), rot: Vec3Deg.optional(), color: z.string().max(24),
+  mover: z.object({ kind: z.enum(['swing', 'spin', 'slide', 'light']), axis: z.enum(['x', 'y', 'z']).optional(),
+    amount: z.number().min(-1080).max(1080).optional() /* degrees for swing and spin; a fraction of the housing for slide */ }).strict().optional(),
+}).strict();
+const Vec3H = z.tuple([z.number().min(-2).max(2), z.number().min(-2).max(2), z.number().min(-2).max(2)]);        // units of h
+export const ModelAnchorSchema = z.object({ type: z.enum(ANCHOR_TYPES), on: z.string(), at: Vec3H, ext: Vec3H.optional(), n: Vec3.optional() }).strict();
+export const ModelSchema = z.object({ v: z.literal(1), word: z.string(), h: z.number().min(0.01).max(60),
+  rig: z.enum(['prop', 'biped', 'quad']),
+  kit: z.record(z.string().max(24), z.union([z.number(), z.string().max(24), z.boolean()])).optional(), // person()/quadruped() options
+  parts: z.array(ModelPartSchema).max(40),        // props: the whole model; bipeds and quads: extras on the kit body
+  anchors: z.array(ModelAnchorSchema).max(16).optional(),   // declared anchors the derivers can't find
+  props: PropsSchema, acts: z.array(ProgramSchema).max(2).optional() }).strict();
+```
+
+- **Pivots.** `part()` defaults a part's pivot to its centre (`o.pivot ?? at`, dsl.ts:92), so a generated door without `pivot` would swing about its middle; the checks require every swing mover's pivot on its part's box edge.
+- **Creatures.** `rig: 'biped'` or `'quad'` builds the body with the catalog kits, `person()` and `quadruped()` (kit.ts:92, :191), from `kit` options drawn from their option types (kit.ts:47-71, :158-188), with `parts` as extras (a hat, a saddle). Birds, bugs, fish and snakes stay out of generation in Phase 1 (the kits exist, kit.ts:259, creatures.ts:23-99, but their option surfaces are not yet a schema).
+- **Interactions.** A model job also writes up to two validated `thing` click programs for the new word.
+
+`compileModel` turns it into builder calls, `m(word)` (dsl.ts:300) through `done()` (dsl.ts:286-296), registering it under its own key. It and `ModelSchema` live in `src/shared/figure/model.ts`, so the server's checks and every client that receives a model (§4.8: binding happens in the receiving engine) build it the same way. Checks: ≤ 40 parts; connected (each part within 2% of h of its parent's box); height within ±40% of the LLM's stated real size; pivots on edges; the class contract for its props and rig (§1.4); anchors derived as for catalog things, plus declared ones within 0.25 host sizes of their host, all named canonically (§1.2); then validation (§4.4) of every shared verb its offers list and of its own acts. A passing model is stored in `gen_models` as `trial` with its anchors and requester, and goes live on the owner's thumbs-up, or once device votes in the viewer, which lists trial models, put its 95% Wilson lower bound at 0.5 or more (four ups and no downs give 0.51).
+
+**Delivery.** The command stream sends `{t: 'model', word, hash, body, anchors}` before the first step that uses the word. Other clients fetch `GET /api/models/:word` (latest live, or trial for its requester), and a world's load prefetches every generated word it contains. Who sees a `trial` model is decision 3 (§13); the others see the placeholder card (vocab.ts:141-150) until it is live.
+
+### 4.7 Models used
+
+- **Program and model writing:** the command model, `grok-4-1-fast-non-reasoning` through the OpenAI SDK, `response_format: json_object` (provider.ts:58); `max_tokens` 3,000 for program jobs and 4,000 for model jobs (commands keep 2,000, provider.ts:56); temperature 0.2 for jobs (commands keep 0.4, provider.ts:42); usage reported on every call (§4.3).
+- **Embeddings:** hosted `text-embedding-3-small` truncated to 256 dims, or local MiniLM (384 dims) in the server process (decision 5).
+- **Jev:** today's client asks one fixed question (is it a building, classify.ts:49-50), thresholded at p ≥ 0.5 (classify.ts:84). It becomes `ask(state, questions) → Record<string, number>`: several typed questions per call, the same 2.5 s timeout (classify.ts:65), a per-(word, question) cache. Uses: buildings, word sense (§2.7), rung 3, console verbs, material tie-breaks.
+
+### 4.8 Delivery to clients and version skew
+
+- `CONTRACT` (one integer in `src/shared/program/schema.ts`) is bumped when kinds, anchor meanings, props or the program schema change meaning.
+- `CommandRequestSchema` (schema.ts:268-271) gains `contract`. On a mismatch the server streams `{t: 'error', msg: 'reload'}` and `{t: 'done', steps: 0, reason: 'contract'}` (`done` already has `reason`, schema.ts:237), and the client reloads. The `meta` event (schema.ts:233) carries the server's contract, so a new client meeting an old server mid-deploy also stops. `WorldBody` (routes/worlds.ts:19-31) gains `contract` too: a PUT under another contract saves nothing and gets 409 `{error: 'reload'}`, and the client reloads, so a tab left open across a bump cannot write its old world back (today a PUT recreates a missing world, db.ts:115-117).
+- The stream gains `{t: 'program', hash, body}` (once, before the first `call` that uses it), `{t: 'model', ...}` (§4.6) and `{t: 'warn', code, msg}`. A `call` crosses the wire as one step, so the `MAX_STEPS` = 40 abort (routes/command.ts:71-75) counts calls; the 200-step budget (§3.9) applies after binding.
+- **Binding happens in the receiving engine** (today the client's, later the server's), which has the live state for `if`, occupancy and scale; the server still dry-binds each `call` against the request's world first, so an unbindable program fails loudly there.
+
+## 5. The placeholder mind
+
+```ts
+// src/shared/mind/types.ts (new)
+export interface Traits { bravery: number; curiosity: number; energy: number; sociability: number; playful: number } // 0..1, seeded from word+id
+export interface Percept {
+  t: number; self: string;
+  near: Array<{ id: string; word: string; dist: number; flags: Flag[]; state: Entity['state']; moving: boolean }>; // <= 12, sorted
+  events: Array<{ kind: 'fire' | 'thrown' | 'impact' | 'noise' | 'scare' | 'said' | 'used'; from?: string; at?: Vec3; text?: string; cause?: Cause }>;
+  offers: Offer[];                                                                            // queryOffers, <= 8
+  players: Array<{ id: string; pos: Vec3 }>;                                                  // every player, sorted by id
+}
+export interface Intent {
+  kind: 'do' | 'move' | 'flee' | 'say' | 'face' | 'idle';
+  verb?: string; target?: string; to?: Place; text?: string;
+  urgency: number; ttl: number; source: 'reflex' | 'plan';
+}
+export interface Brief { self: { id: string; word: string; traits: Traits; mood: string }; percept: Percept; memory: string[]; goals: string[] }
+export interface Mind { readonly name: string; reflex(p: Percept, rng: () => number): Intent[]; plan?(b: Brief, signal: AbortSignal): Promise<Intent[]> }
+```
+
+- **Where minds run.** `MindSystem` (`src/shared/mind/system.ts`) runs inside the shared engine's fixed step: in each client's engine in Phase 1, and on the server when it becomes the authority, with no change to the minds. Every 8th fixed step (about 0.27 s) it calls `reflex()` on at most 20 minds, round-robin in id order, and turns intents into scripts through `call` and offers. A reflex may preempt idle life, never a command. Today's idle becomes LocalMind's "nothing urgent" branch, keeping its 12 s hands-off after a command (idle.ts:13) and two starts per tick (idle.ts:15).
+- **LocalMind** is classic game AI: a **wiring table** (data: percept kind → reflex rows, so Phase 2 adds rows, not code) plus utility over offers, weighted by traits, on the per-entity seeded stream. A thing that is not alive gets a mind only if it has rows of its own, and runs only those: that is how Phase 2's in-game buttons work (a `used` event → `call` a verb on a wired target, §10 example 16).
+- **RemoteMind** is where the soul API plugs in later. It calls `POST /api/mind/plan` on our server (which holds the API key, a per-world budget of calls per minute and the `mind_memory` table), never the API directly from a client. `plan()` runs when something notable happens near the NPC, when a player names it, and otherwise at most every few minutes; it times out after 1.5 s for reactions and 8 s for plans; results replace only *queued* intents, never a running script; three failures in a row open a 60 s breaker back to LocalMind. Remote intents enter the command log with the logic tick they apply at (§7.6), so a replay uses them instead of calling the API.
+
+## 6. The LLM interface
+
+### 6.1 The world line
+
+`CompactEntitySchema` (schema.ts:241-259) gains `size: [h, w, d]`, `anchors` (≤ 16 strings of ≤ 40 chars, `name(type[, free|n/m][, 0..1][, part])`), `flags` (≤ 8) and `does` (≤ 3 offer verbs), and in 1b loses `movers` and `sockets` (`moves:` and `holds:`, prompt.ts:139-140), which the anchors replace. `parts:` (pieces that come off, and a building's joints with their state) stays. `compactWorld` (net/api.ts:81-107) fills the new fields from the shipped anchors (§1.5), the props, `structureAnchors` for buildings (§1.9) and `queryOffers`. `describe()` (prompt.ts:117-149) prints:
+
+`- toaster_1: toaster | 2m ahead | size 0.21x0.36x0.18m | anchors: slot(slot, free), slot2(slot, free), sliderL(slider, 0, lever), base, top | is: electric, conductive | does: insert, toast`
+
+Each anchor prints its canonical name, with `(type)` left out when the name is its type and there is no state to show (`base`, `top`). A mover's anchor adds its part's name, so movers of one type can be told apart (the dump truck's `hinge(hinge, 0, bed)` and `hingeL(hinge, 0, door)`; 110 of the 1,046 things with movers have movers of one kind under different name stems, measured). Grips derived on movers are not printed (`operate` on the mover's anchor works the same part), nor are body points, which the prompt lists per body plan (§6.2). Measured on the catalog's 3,735 figures: the longest string is 33 characters (`spinnerR2(spinner, 0, propeller2)`), and anchor lists have median 9 characters, mean 26, p90 58 and max 451 before the cut to 16. At about 3 characters a token (an estimate), 40 entities add about 350 input tokens.
+
+### 6.2 The system prompt
+
+It stays static per vocabulary version (prompt.ts:4-7), built once like today's (routes/command.ts:25), so the provider's prompt cache keeps working. Rewritten for v2:
+
+- ACTIONS (prompt.ts:17-34) in v2: anchor references (`toaster_1@slot`, `dump_truck_1.bed`, `dog_1%tail`), with the 82 part kinds and each body plan's points as static lists (about 120 words), measures (`{v: 0.4, u: "h"}`), `pose.move` relative to the part where shape matters, metres as `{v, u: "m"}` where a fixed distance is meant, and strict objects (an unknown key drops the step, §6.4);
+- `call {op:"call", verb, roles:{...}}` and the verb list (from 1e, when the ladder lands; pinned into the vocabulary version and refreshed at most daily), with one sentence: "for anything that must fit a thing's shape or size (put in, sit on, open, eat, throw at), use call";
+- "use the anchors listed; name a part only as the world line prints it, else by kind" replaces the `moves:` and `holds:` rule at prompt.ts:52, whose last sentence ("Any named part can also be moved with pose") is wrong today, since an unknown part fails silently (tasks.ts:816-817); prompt.ts:22's `open_<part>` state flags go too, since they do nothing for code-drawn things;
+- the 17 examples (prompt.ts:57-90) in v2, plus one `call` (insert) and one kind `pose` (`dog_1%tail`) with a relative move.
+
+**Output size** against the 2,000-token cap (provider.ts:56), at about 3 characters a token (an estimate; the characters are measured): the 17 examples grow from 4,417 to 4,423 characters, and a long script, 40 steps (`MAX_STEPS`) that each move a part on two axes in metres, from about 960 to 1,440 tokens. At the cap the provider ends the stream: the steps already sent stand, and a step cut off mid-object gets an `error` event, where today the parser drops it silently (stream-parser.ts:1-5).
+
+### 6.3 Job prompts
+
+New in `src/server/llm/`: `program-prompt.ts` (the v2 reference, units, anchor types, the cardinality table, the two program classes and six example programs; the user message gives the verb phrase, props, and each role's anchors and sizes for the requester and two same-key subjects); `model-prompt.ts` (`ModelSchema`, class contracts, kit options, two example models); `props-prompt.ts` and `kinds-prompt.ts` for the 1b batches. All parse strictly and allow one repair turn.
+
+### 6.4 Validation of streamed commands
+
+`CommandValidator.handle` (validate.ts:39-58) parses each step with `Step2Schema` instead of `StepSchema`; a step that fails the parse is dropped with an `error` event (validate.ts:40-44). Today's id mapping reads v1 fields (validate.ts:94-240) and descends one `par` (:47-55), so it is rewritten: the validator walks every `Id`, `Ref`, `Role` and `RoleValue` field, through `par`, `if`, `each`, `use` and conditions, and maps each role part. `player` becomes the player's id; the ref of a thing the command spawned or detached becomes its allocated id (§3.10); a world entity id stays, and so does a name bound by `pick`, `each` or `use … as` inside its step; any other role drops the step with an `error` event. It resolves `call` through the ladder (before 1e, a `call` is dropped with an `error` event) and checks every anchor and part name as the engine will bind it (§3.7; a building's joints by name through `findMovers`). On the client, `Engine.append` (engine/index.ts:643-645) binds each arriving step as a one-step program whose roles are the ids it names.
+
+Repairs are **free and inline only**: a reference that resolves to nothing is replaced, with a `warn` event, when exactly one anchor the field can take fits (for `operate`, one on a mover); a part name is never guessed. Otherwise the step is dropped with an `error` event listing the real anchors (errors already stream, routes/command.ts:66-68). No LLM repair turn runs inside a stream.
+
+## 7. Engine and runtime changes, by file
+
+### 7.1 New files
+
+| File | Contents |
+|---|---|
+| `src/shared/figure/kinds.ts`, `kinds.overrides.json` | `PartKind`, lexicon, tagger, sides, joint map |
+| `src/shared/figure/anchors.ts`, `anchors.lock.json` | `FigAnchor`, derivers and body plans, `resolveAnchor`, class contracts, signatures |
+| `src/shared/structure/anchors.ts` | `structureAnchors`, `thingProps`, the shared hinge-side rule (§1.9) |
+| `src/shared/props/{schema,infer,figureProps}.ts`, `props.gen.json`, `props.overrides.json` | section 2 |
+| `src/shared/program/{schema,bind,rel,codemod}.ts`, `verbs/*.ts` | section 3; 1d's shared verbs as data |
+| `src/shared/engine/{subscript,ik,gait,wheels,occupancy,offers,log,digest,lab}.ts` | 3.8, 7.4, 7.5, 7.5, 1.8, 2.6, 7.6, 7.6, 4.4 |
+| `src/shared/sim/{kernel,materials,reactions}.ts` | 2.3, 2.4 |
+| `src/shared/mind/{types,local,remote,system}.ts` | section 5 |
+| `src/shared/figure/model.ts` | `ModelSchema` and `compileModel` (§4.6), shared by the server's model jobs and the clients that build delivered models |
+| `src/server/gen/{ladder,router,embed,jobs,validate-program,models}.ts`, `src/server/routes/{programs,models,mind}.ts` | sections 4 and 5 (`models.ts` runs model jobs) |
+| `src/server/llm/{program,model,props,kinds}-prompt.ts` | the job prompts (§6.3) |
+| `scripts/{gen-anchors,check-contract,fuzz,pairing}.ts`, `scripts/mvp-set.json`, `.github/workflows/ci.yml` | sections 8 and 9; the MVP set (appendix A) |
+
+### 7.2 Changed files
+
+- **engine/index.ts:** `advance(realDt)` runs a fixed 1/30 s `step()` from an accumulator and exposes `alpha` for rendering; `update(dt)` (:625-632) stays a thin wrapper while `engine.fixedStep` is off (§7.6). `rngFor(salt)` = `makeRng(hash32(worldSeed, commandId or tick, entityId, salt))` replaces `pokePiece`'s `Math.random` (:209). `act()` (:312-340) runs a figure's v2 click program, else its v1 list until scale-out (§3.6); `prepareAct` calls `bindProgram` (§3.7) and keeps refs per entity, `append` (:643-645) binds each streamed step (§6.4), and the engine gains hooks for occupancy, the kernel, minds, budgets and the command log. `operateFigure` (:254-307) reads hinge range and slider travel from anchors, accepts `to` in 0..1, reaches derived sliders on moverless buttons (§10 example 4) and switches screens with `screens` (§1.3). The structure branch of `operate` (:218-247) takes an anchor's joint (a hinge, its grip or a door decal's key, §1.9) or a joint name, reads a number `to` as open or on at ≥ 0.5, and keeps joints two-state (`e.state[key]`, :229). `EngineEvent` (:29-48) gains `cause` on every event and `code` on `warn`.
+- **engine/scheduler.ts:** the per-script body of `update` (:107-140) becomes `advance(script, dt)`; `Script` gains `parent` and `vars`; `claim()` (:86-96) compares root scripts (§3.8).
+- **engine/tasks.ts:** the v2 move (3D arrival, `dur`, `arc`); the sub-script tasks, ReachTask, RollTask, EmitTask and PickTask; channel claims after resolution (:800 vs :816); every move turns wheel anchors through the wheel helper (§7.5); attach places through `resolveAnchor`; arrivals (:288) and landings (:395-397) attach at `@top` (§1.3), and `anchorFor` (:850-865) stores canonical names (§1.2) and falls back to `@top` (:864) until it goes with v1 at scale-out; height-scaled whole-body anims, Froude speeds, the fly bob and angle wrapping at script end (§8.1); `FallTask` (:312) takes an optional starting velocity and gravity scale (§11), which `push` uses.
+- **engine/sizing.ts:** footprints come from the figure's box, not the sprite's aspect (`renderWidth` and `footprintRadius`, :28-41).
+- **engine/place.ts:** `on` attaches at `@top` (:139-142), and `above` and `supportAt` (:146, :216) use the derived top, not `renderHeight`.
+- **engine/world.ts:** `attach` defaults to `@top` (:169); `Transient` (:9-18) gains `clip?: {name, t0, rate, phase}`, `seated?` and `frames?` (memoised `solve()` keyed by pose version and scale).
+- **shared/types.ts:** `Entity.sim?`, `Entity.rot?` (§2.7), `Entity.local?` (§7.6); `World.seed` (:100), else `hash32(slug)`, seeds every random stream.
+- **engine/transform.ts:** `anchorOffset` (:41-70) resolves `@name` by canonical name on `poseOf` (§7.3), with re-hosted and merged geometry and §1.3's holding rule, and `@top` on a structure rides the surface under the child (:58-61); plain `top` (:57-62), used only by v1 until scale-out, returns the derived top's point, not the render height; `worldPos` (:73-89) reads memoised frames; `figureOfEntity` (:29-33) ignores the client's look (decision 12).
+- **figure/pose.ts:** `anchorWorld(e, fig, anchor, t)` on `poseOf` replaces `socketOffset` (:81-94); `findPart`'s case and prefix rungs (:165) go with v1 at scale-out.
+- **figure/anim.ts:** no `Math.random` defaults (:671, :825); re-authored biped walk and run and procedural gaits by body plan (§7.5); kind-driven `flap` and `hover` clips for every figure with `wing` parts, and clips address joints through the joint map (§1.3); `clipForGesture` (:846-860) warns `NO_CLIP` for a gesture (`isGesture`, gestures.ts:52) whose clip the rig lacks (§7.3); `setSpeed` (:699-704) uses leg length × scale, not unscaled `heightM` (:701), and flies any figure with wings, not only rigs with a `hover` clip (:702); prop wheel clips (:511-512) give way to the wheel helper and idle spinners come from spinner anchors instead of words (:508-510).
+- **figure/sculpt.ts:** `standsApart` (:267-274) also keeps opener, control, wear and hand kinds apart, because programs pose them.
+- **figure/types.ts:** `FigPart.kind?`; `FigAct` (:59-62) gains `v2?: {setup?: Step2[]; click: Program[]}`, which `Engine.act` prefers (§3.6) and which the 1c codemod writes at each set word's entry through a new act.ts helper, `withProgram(fig, v2)`; at scale-out `setup` and `click` become v2 and the `v2` field goes (§8.5); the mover doc at :25 is corrected (slides move along the *parent* frame's axes, figure/math.ts:60).
+- **figure/items.ts:** `figureFor` tries the exact key before stripping articles (:344-347); `getFigure` (:309) consults the `FigureSource` overlay first (§4.4).
+- **client/app.ts:** the engine is seeded from the world, not `Date.now()` (:122); at the end of 1c, `engine.advance(dt)` with interpolation replaces `engine.update(dt)` (:470); contract check and reload; the dev console (:341-344) sends v2 steps, and its offline fallback, `resolveStepsLocally` (engine/resolve-local.ts), is deleted; the look reaches only the renderer (`setFiguresDrawn`, :197, :209).
+- **client/app/state.ts:** a 409 `reload` on save (§4.8) reloads the page; other 409s load the server's copy as today (:161-166).
+- **client/traffic.ts:** its cars and passengers (:1232, :1301) are `local: true`; their wheels turn through the wheel helper, not a spin switched on above 0.3 m/s (:746-748); `seatSpots` (:1634-1667), also used by driving (client/drive.ts:205-282), returns seat anchors.
+- **client/render/figure/view.ts:** `Entity.rot` (§2.7) applies inside yaw and tilt (:249-251); locomotion clip and phase come from engine `clip`; the seated pose comes from the engine (§7.3) instead of the client-only `sit()` (:156-173), which today runs for bipeds only (:219); the airborne test becomes 0.25 × h instead of 0.35 m (:207); lights work in every look, not only cel (:220-223).
+- **client/anim/{ratings,viewer}.ts:** votes (the `PUT` at ratings.ts:238) carry the device id; the viewer lists trial models and gains the regenerate action (§4.5, §4.6).
+- **client/render/figure/paper.ts:** a posed part's scale applies to its subtree, as in the solid looks (:267).
+- **client/render/scene.ts:** held things use engine `anchorWorld`, not just a facing fix (:404-420).
+- **client/render/structures.ts:** the door hinge side comes from the shared rule (:382-407 moves to `structure/anchors.ts`).
+- **client/render/{tint,toon,cel,effects}.ts:** surface uniforms; `sparks` and `drip` particles.
+- **server:** prompt, validator, command route (router, usage), provider (usage), db, classify and vocab as in sections 2, 4 and 6; the mock provider's canned scripts (llm/mock-scripts.ts, provider.ts:3) in v2, in 1b; `WorldBody`'s contract (§4.8); routes for models and mind plans; `auth.ts` and `env.ts` gain the owner passcode (§4.5).
+
+### 7.3 Clip state, seated pose and held things
+
+`poseOf(e, t) = samplePose(fig, clip.name, phase) + seatedPose(e) + partOverrides(e, t, fig) + IK deltas` is computed in the shared engine; the client's `Animator` reads `Transient.clip`, not its own random start (anim.ts:673). The **seated pose** moves from the client's `sit()` into `poseOf`, for every rig with hips and legs, so headless validation and the sit postcondition see it: the hip anchor goes onto the seat anchor; leg IK plants the feet when the seat is at most 1.05 × leg high, else the legs hang, and a seat whose part's lexicon stem is `saddle`, or a mount's back seat, straddles. Blinking and talking stay client-side. `worldPos` (28 callers, measured) solves the whole figure on every call today (pose.ts:86-87 via transform.ts:73-89; scene.ts:398 calls it per figure per frame), so it moves to the memoised frames.
+
+An `anim` gesture whose clip a rig lacks warns `NO_CLIP` (strict in tests). The seven whole-body moves at the head of `ANIM` (schema.ts:15) are engine tasks that need no clip (`clipForGesture` returns null for `spin` by design, anim.ts:853-854, and prop rigs have no `hop` or `bounce` clip), so they never warn: a slice of bread hops and a watermelon bounces on any rig. Today `anim flap` on the winged fairy and angel finds no clip and does nothing (anim.ts:846-860).
+
+### 7.4 Reaching
+
+Analytic two-bone IK on kit chains (shoulder → elbow → hand, hip → knee → foot; poles down and back for elbows, forward for knees) writes pose deltas, `toEuler(R_local) − rest` (pose.ts:145-158), because `solve()` builds rotations from `rest + extra` (figure/math.ts:57-58). Out of reach, the fallbacks run in order: an `alt` anchor; with `lean`, a head ≤ 25° and torso ≤ 15° lean (CCD), then a crouch and stoop or a bow; bring the object to the hand (hats); else `UNREACHABLE` and the canned clip. The **crouch and stoop**, for a target below the lean, is one path from the lean to knees bent from 180° to 45° and the torso to 80°, the hips dropping while leg IK keeps the feet planted (§7.3); bisection finds its first pose that brings the target within reach of the shoulder (for `mouth`, of the mouth). A quadruped's mouth **bows** instead: the body pitches nose-down up to 25° about the hind feet while the front legs swing forward to stay planted. Such a reach does its own approach, which a `use` around it leaves to it (§3.5): the actor walks to where the found pose puts its reaching shoulder (the shoulders' midpoint for `hands`, the mouth for `mouth` and a bow) straight above the target, then lowers. The search runs once, when the reach starts, at most two per logic step (the rest wait), and the body keeps the pose until the next reach or `back`.
+
+Measured on the set's 12 bipeds, a salute reaches the brow on 5 and the right temple on all 12 (on the catalog's 549 people, 460 and 549), so the temple fallback makes it universal; the brow is out of reach for big-headed figures (for the boy it is 0.375 m from the shoulder against a 0.343 m reach, for the baby 0.241 against 0.179), which is what `lean` is for. Clap leaves a gap of −0.01, −0.01 and −0.03 hand widths at 1×, 0.25× and 3× (palms just touching, §3.5), against today's 0.717. Facepalm reaches the face on the same 5 (434 people in the catalog). No set biped that wears a hat (the fairy, the farmer, the dolly) reaches its brim with the arm alone, so tip hat brings the hat down to the hand; 1b re-measures all of these on the real anchors.
+
+Measured on the real figures, feet planted, standing where that rule puts them: the lean alone leaves the man's palm at 0.84 m and his mouth at 1.28 m. To grip a tennis ball on the floor (0.034 m up) he bends his knees to 51° and his torso to 77°, hips 0.32 m (0.50 leg) down, with the ball 0.64 m in front of the point between his feet and 0.21 m to his right; a football (0.11 m) takes 59° and 73°. For the tennis ball the boy needs 55° and 75°, the baby 65° and 71°, the man at 3× 49° and 78°. His mouth reaches a watermelon's top on a 0.76 m tabletop (a test surface, not the catalog's table) at 128° and 40°; on the floor it stops 5 mm above the 0.262 m top, which the boy (57°, 74°) and the baby (106°, 51°) reach. A dog's neck and head alone leave its mouth 0.11 m up (a cat's 0.11, a horse's 0.43); a bow of 12° (cat 17°, horse 20°) brings it to the ground 0.24 m ahead of the dog's centre (cat 0.17, horse 0.68).
+
+### 7.5 Walking without foot slide
+
+Engine-side phase advances by distance, `phase += v·dt / stride`, with stride **sampled from the clip** through `solve()` on first use (0.24 ms per person, cached by rig and proportions hash), never from a formula. That is not enough: the current biped walk (anim.ts:85-94) moves the lowest foot *forward* relative to the hips for 52% of a cycle (measured). So 1b re-authors biped walk and run with a linear stance sweep and knee bend only in swing. Quadrupeds lift their feet 0.036 leg lengths against the biped's 0.148 (measured), so they get a procedural diagonal gait. Every other legged plan gets a procedural gait by kind and side for any leg count (a tripod gait for six legs, a wave gait for eight), birds walk or hop, and fish and snakes advance a swim or slither phase by distance with no foot test.
+
+Speeds scale by Froude similarity: speed words (`walk` 1.4, `run` 4, tasks.ts:15) and kind defaults (tasks.ts:172) are multiplied by √(L·s / 0.648), with L the leg length, s the scale and 0.648 m the man's leg, so the man keeps 1.4 and 4 m/s and everyone walks at Froude number 0.31, within two limits (decision 4(b)): walking never drops below 0.6 m/s, and a walker whose cadence (speed ÷ sampled stride) would pass 4 cycles a second hops instead, or flutters if it has wings. Legless rigs use L = 0.5 × body length. Walk switches to run at Fr = v² / (g·L·s) > 0.5, with hysteresis 0.45 to 0.55.
+
+**Wheels turn wherever a thing moves.** The wheel helper (`engine/wheels.ts`) adds `distance / (r × scale)` radians to each `wheel` anchor's spin for every metre a thing travels, accumulated, never wrapped, in every move task, `roll`, the traffic cars and the player's driving.
+
+### 7.6 Determinism
+
+A fixed 30 Hz logic step sits behind `engine.fixedStep`: on for the server, the validation harness and tests in 1b, and for the client at the end of 1c, with render interpolation. Today the frame `dt` (client/app.ts:470) drives the scheduler (scheduler.ts:105-143), so identical commands can end in different places on different machines.
+
+**What must be the same, and what makes it so:**
+
+- **One seed.** `World.seed`, else `hash32(slug)`; every random draw comes from `rngFor` streams (§8.3), and the client stops seeding from `Date.now()` (client/app.ts:122).
+- **One input stream.** The **command log** records everything that changes shared state, stamped with the logic tick it applies at: command text and the streamed steps as they arrived, clicks and pokes, player positions and vehicle input, and remote mind intents (§5). Replaying the log on the same world gives the same digest.
+- **One view of players.** Idle life today faces the local player and keeps to things within 60 m of them (idle.ts:71; client/app.ts:131), and engine steps that mean "the player" read the local one: a move to the player (tasks.ts:177-198), a piece popping off toward them (:341, :352), an effect with no place put 3 m in front of them (:916). Minds and idle read the shared player list (§5) in id order, and "the player" in a step is the player who issued the command (its `cause`).
+- **No client-only things in the simulation.** Traffic is client-only and never saved (traffic.ts:1-8), yet its cars and passengers live in the engine's world (traffic.ts:1232, :1301) and update from the camera position (client/app.ts:469). `Entity.local` keeps them out of the kernel, offers, minds, occupancy and the digest.
+- **The look is render-only** (decision 12): today the sprites look makes `figureOfEntity` return null (transform.ts:29-33, set from client/app.ts:197, :209), which changes anchors, acts and poses for that client alone, and the paper look makes moving things turn toward the viewer (`isSolidFigure`, transform.ts:23-27; tasks.ts:240-252), which changes their yaw.
+- **Ordered, quantised state.** The kernel runs every 3rd step and minds every 8th, both over sorted ids; meters are quantised to 1/4096.
+
+`digest(world)` is FNV-1a over the non-local entities in id order: id, position to 1 mm, yaw, `rot` and pose angles to 0.01°, pose offsets to 1 mm, state, meters, attachments and occupancy. Digests are compared on one engine build (its id is in the digest header), since any clip or rule change legitimately changes them.
+
+### 7.7 Performance budget (per logic step, 30 Hz)
+
+| Item | Budget | Basis |
+|---|---|---|
+| anchors | 0 per frame | shipped (§1.5); 0.40 ms mean (4.2 ms max) per runtime-derived figure, once, memoised |
+| frames (`solve`) | ≤ 0.2 ms | ≤ 20 holders or reachers × 0.01 ms per `solve()` (measured), memoised |
+| IK | ≤ 0.16 ms | ≤ 8 reaches × about 6.3 µs (7.3 crouching), only while reaching, plus at most 2 crouch searches of 0.05 ms (all measured) |
+| kernel | ≤ 0.3 ms per step | its 10 Hz tick (≤ 0.9 ms desktop worst case, measured max 0.87) spread over 3 steps |
+| minds | ≤ 0.4 ms on mind steps | 20 × 0.02 ms (estimate), every 8th step |
+| offers | ≤ 1.2 ms (4 radius queries); 0.3 ms on phones (1 query) | 0.3 ms per radius query, measured |
+| **total** | **about 2 ms desktop worst case; about 7 ms on a phone at the assumed 3× slowdown, about 4 ms with one offer query** | sum of the rows |
+| looks | 0 new programs, 0 new draw calls | uniforms on existing materials |
+| download | about +160 KB anchors and +30 KB props, gzipped | lazy per district; re-measured in 1b |
+
+The phone figures are assumptions, so 1b ends with a **phone check**: the kernel, minds and offers are profiled on a mid-range phone in a town scene, and if a step costs over 1 ms the kernel drops to 5 Hz and pair checks halve before anything else changes; a per-world kill switch turns the kernel and its looks off entirely (§2.5). The client fixed step (decision 10) waits for that check.
+
+## 8. Migration plan
+
+**One path.** Every world gets each change when its step ships. The 1b deploy sets the first `CONTRACT`; at it and every later bump the server deletes saved worlds and the programs, models and validations of older contracts (§4.3), and stale tabs reload (§4.8).
+
+**The set first.** Phase 1's commitments cover the MVP set (appendix A). The other 3,646 things keep their 5,751 click lists, unchanged, on v1 (§3.6). They get every engine change (§8.1) and best-effort anchors and props (principle 7); typed commands and shared verbs reach them where those anchors allow, else fail loudly (§1.6); the smoke test (§9) guards their clicks. Scale-out converts them and deletes v1 (§8.5).
+
+**1b, foundations:** the shared machinery every later step uses (§12's 1b row), with the set's 13 sockets renamed in the catalog source (§1.2). Until 1c every click list runs on v1.
+
+### 8.1 What players will notice
+
+- **1b.** Whole-body moves scale with the thing: hop 0.4·h within [0.04, 2.4] m (today a 0.15-0.6 m clamp, tasks.ts:634), shake 0.06·h with no 0.15 m cap (:640), bounce 0.03·h (today 0.05 m, :646-648), fly_away 6·h (today 10 m, :709), the fly bob 0.08·h (today 0.2 m, :277). Speeds, gaits and wheels follow §7.5; turn targets wrap at script end, so the scooter's 980° wheels (objects-05.ts:4113) no longer jump +100° on the way back; a thing is drawn airborne above 0.25·h (today 0.35 m, view.ts:207). Winged figures flap and hover, sitting knows seat height, held and attached things ride their anchors on the posed figure, dropped things rest on the derived top, and `operate` uses anchors' range and travel (§7.2, §7.3). Typed commands stream v2: an unknown attach place is `ANCHOR_MISSING`, not today's fall back to the top (tasks.ts:864), and a full one `NO_SLOT`, not shared (tasks.ts:856-861). The §8.3 bugs are fixed.
+- **1c.** The set's clicks follow each thing's size and shape; other things keep their v1 clicks.
+- **1d.** The kernel and the reaction table: fire spreads, a slice of bread toasts, cheese melts, and water puts fires out instead of today's extinguish rule (§2.3, §2.4).
+- **1e.** Typed commands reach the shared verbs through `call`, the router answers "subject verb object" without the command LLM (§4.1), and unknown words get generated models (§4.6).
+- **1g.** Minds replace idle life (§5).
+
+### 8.2 1c, converting the set's 158 click lists
+
+1c converts the MVP set's 158 click lists and 3 setups once: `codemod(v1) → v2` writes each word's `setup` steps and one `thing` program per click (verb `click`, §3.6) at its entry in the catalog source, and each must pass the v2 validator (§4.4). The codemod:
+
+1. turns a part name into `self.<part>` and a socket name, canonical since 1b, into `self.<canonical name>` (`'self.slot2'`), in an attach's `where` (all 9 of the set's attaches name a socket) and in ids, where it is an occupant reference;
+2. turns the set's 18 fixed-metre moves (in 12 things) into measures, since at ±30% part sizes 35% of the catalog's land more than 15% off (measured): part motions become fractions of the part's largest extent (unit `s`), whole-thing moves fractions of `h`, and the button's cap move into `cyl1` a move to that reference, `move: {to: 'self.cyl1', off}`;
+3. turns each `operate` name into the movers today's matcher reaches (engine/index.ts:257-275), resolved once: 8 of the set's 99 reach two, so "gates" becomes `part: ['self.gateL', 'self.gateR']`;
+4. leaves angles, times and words alone.
+
+A program that fails validation gets an LLM-assisted rewrite from the v1 list, the anchors and the report, plus one repair turn; one that still fails is dropped and logged, and its thing loses that click. The piggy bank's penny, which fails the fit (§3.4), is the known case; a dry run at the start of 1c finds any others.
+
+### 8.3 Audit bugs and fragilities
+
+Bugs fixed in 1b, each with a regression test of the new behaviour:
+
+| Bug | Where | Test |
+|---|---|---|
+| refs don't survive between clicks | engine/index.ts:359; check-catalog.ts:45-46 shares one ref set across lists, hiding it | the package's clicks in order, no `STEP_SKIPPED` |
+| "the constitution" draws nothing | figure/items.ts:345 strips "the" before lookup, missing other.ts:3743 | `figureFor('the constitution')` finds it |
+| unstable part names in animals-b (94 entries) | `uid` never reset (animals-b.ts:18, :27; animals-a.ts:19-24 resets it) | two builds give identical names |
+| `shrink()` doesn't scale sockets | people-a.ts:266-269; the fairy's hand socket is 3.9 hand-widths off (measured) | sockets within 0.25 host sizes |
+| lights only work in cel | view.ts:220-223 | the lamp lights in every look |
+| silent clamps | schema.ts:22-25, :136-137; 9 catalog acts, none in the set | check-catalog fails on a new `CLAMPED` (§3.6) |
+| prefix part matching | pose.ts:165 | the v2 resolver matches names exactly (§1.6), so `hand` never reaches `handle` |
+| pose channel claimed on the raw name, so two references to one part don't preempt each other | tasks.ts:800 vs :816 | `self.lever` and `self@slider` (the same part) preempt each other |
+| unknown pose part fails silently | tasks.ts:816-817 | `ANCHOR_MISSING` |
+| `Math.random` in the engine | engine/index.ts:209, anim.ts:671, :825 | digest test (§9) |
+| harness replaces catalog figures | act-lab.ts:75, figure/items.ts:352-354 | a validation run leaves `getFigure(word)` unchanged |
+| check-catalog not in `npm test`; no CI | package.json:19 is `vitest run`; no .github | CI runs it |
+
+Fragilities found in the audit: sizes from the vocabulary height (sizing.ts:23-25) give way to the figure's body × scale (§3.1); the sprites look, which changes the simulation (transform.ts:29-33), becomes render-only (decision 12); parts melted together can't be posed (sculpt.ts:267-274), so kinds that programs pose stand apart (§7.2); fetch, today only for a fixed list of dog words (DOG_LIKE, anim.ts:821), becomes the `playful` trait on any quad (example 16); the origami look's rebuilt face accessories (shrunk, or a rod split into `<name>` and `<name>_back`, face-layout.ts:175-251, :216) are ignored: anchors come from the engine's figure, and face anchors from the body plan (§1.3); arms assumed to hang at ±6° (anim.ts:675-684), so other rest poses read as held stances, wait for Phase 2.
+
+### 8.4 Definitions of done
+
+| Step | Done when |
+|---|---|
+| 1b | playable: typed commands load the toaster and work its lever, open a door, seat someone on a chair and wag a dog's tail, all through anchors; the set's lock file is committed and reviewed; the contract, smoke, digest and sub-script tests pass in CI, with the fixtures (toaster 2 slots, pool table 6 pockets, chocolates 0, sofa 3 seats, §9's tops and streamed commands); the phone check is measured |
+| 1c | playable: the set's clicks run v2 and the client runs the fixed step; each of the 158 click lists is a validated program in the source, or dropped and logged; the set runs without strict warnings |
+| 1d | playable: a slice of bread toasts and then burns, cheese melts, fire spreads through the house scene and a bucket puts it out; these 41 shared verbs validate on every rig and class in the set they claim: `sit`, `stand_up`, `ride`, `mount`, `dismount`, `insert`, `toast`, `melt` (the reaction table calls it, §2.4), `open`, `close`, `operate`, `press`, `toggle`, `switch`, `pull`, `turn`, `pick_up`, `put_down`, `drop`, `carry`, `give`, `throw`, `catch`, `fetch`, `eat`, `drink`, `push`, `roll`, `float_up`, `walk`, `run`, `extinguish`, `wave`, `clap`, `salute`, `facepalm`, `tip_hat`, `handshake`, `hug`, `bow` and `dance`; the toaster matrix and the fire digest pass; structures burn and open; the kernel meets the phone check |
+| 1e | playable: a rain dance is written once, then cached; "the dog eats the toast" starts in under 0.1 s through the router, without the LLM; a segway gets a model, and a generated model and creature reach a second client; the ladder runs end to end on the mock and the real provider; costs are recorded |
+| 1f | playable: every offer on the set plays a rated, validated program, and a thumbs-down retires one; the **pairing harness** (`scripts/pairing.ts`) rates 400 random (actor, verb, target) triples from the set and at least 372 are sensible, which puts the 95% Wilson lower bound at 0.90; the owner's rating hours are done |
+| 1g | playable: a farmer with bravery < 0.7 flees a burning house and a dog with playful ≥ 0.6 fetches a thrown tennis ball (example 16); minds run reflexes in a town scene without budget warnings; the 1,000-command fuzz has no crashes; two clients replaying one command log reach the same digest; viewer complaints become tests |
+
+### 8.5 Scale-out
+
+A step of its own, off Phase 1's critical path: about 20 days and 12 hours of owner rating (§12). Recommended after the Phase 2 demo, which acts only on set things and merely draws the rest, so the engine has settled first.
+
+- **Rename** the other sockets, helper-made ones included (440 of the 1,140 come from direct builder calls, measured): a helper's once (`hand` → `handR`), a loop's by a per-index list; and the 255 parts on 41 figures whose names hold characters other than letters, digits and `_` (`armR~0`, people-c.ts:515), each such character becoming `_`.
+- **Convert** the other 5,751 click lists by §8.2's rules, editing helpers and expressions too: a metre value computed from a figure's dimensions becomes a measure there, else per figure, and a move to the ground goes to `self@base`. They hold 965 fixed-metre moves in 624 things and `operate` names reaching up to 24 movers; moves beyond 50 h, the nine clamped lists and the six failed fits go to the LLM pass, at most 650 entries (about a dollar, estimate).
+- **Fill and test** the rest: the kinds batch (863 parts on 609 things) and opening candidates (329 on 113 props), props and their spot check (§2.2), the catalog's lock file and review, bulk fill and ratings, validation subjects from the whole catalog (§4.4), and the catalog-wide contract, re-theme, IK and toaster-matrix tests (§9).
+- **Delete v1**: `StepSchema`, its parser, `anchorFor` and `FigAnchor.sock`, `FigAct`'s v1 `setup` and `click` (`v2` takes their place), the operate matcher and `findPart`'s case and prefix rungs, with their tests (tests/unit/acts.test.ts:113); the `A` helpers emit v2 (§3.6).
+
+## 9. Testing and CI
+
+- **Contract test** (`scripts/check-contract.ts`, also a vitest suite) builds the MVP set and its eight structures (appendix A), diffs the figures' anchors against `anchors.lock.json`, checks class contracts and clip coverage per rig, then binds and simulates every program with postconditions on the stock figure and five variants (re-proportioned, mirrored, renamed, scale 0.25, scale 3): about 2 s (estimate). It is the roadmap's re-proportion test; the **re-theme test** runs it on every model the theme workshop emits for a set word, and the **class-contract test** on every generated model. Scale-out widens it to the catalog (about 14 s).
+- **Smoke test:** check-catalog (scripts/check-catalog.ts:36-135) builds a chunk's figures and runs each v1 click list headless. CI runs every chunk, with `ANCHORS_STRICT` only for the set, and fails on a crash, a check-catalog error or a coded warning outside a baseline reviewed in 1b (the nine clamped lists, §8.3, and the penguin costume's `anim flap` on a biped; never an attach to an author-named socket, §1.2), which scale-out works down. From 1c the set's v2 clicks are the contract test's.
+- **Tops** (§1.3): on the bunk bed, whose top bunk absorbs the `top` socket (objects-02.ts:1153), a point field's `@top`, an attach with `where: "bunk_bed_1@top"` and one with no `where` reach the top bunk, and `bunk_bed_1.topL2` (:1154) the bottom one; the blacksmith's `@top` is his derived top, not the anvil's `topR2` (people-a.ts:843). A ball dropped on a chair rests on the seat (0.50 m, not the 0.92 m render height) where it fell, with no snap, as an occupant of its top.
+- **Streamed commands** (§3.10, §6.4): `attach` with `where: "toaster_1@slot"` and one slice already in takes the free slot; `operate biplane_1.spinner` starts the propeller and `operate dump_truck_1.bed` tips the bed; `operate stool_1.seat` spins the stool's seat part, and a move to `tree_1.top` goes to the derived top (§3.2); `pose dog_1%tail` wags the tail; a misspelt anchor name is repaired inline when exactly one anchor the field can take fits, never into a part name, else dropped with an `error` event; a `use … as` name and a spawned ref inside an `if` both map, and a `call` before 1e is dropped with an `error` event; a 35-character detached-piece id (`declaration_of_independence_1_quill`) binds as a role.
+- **Toaster tests:** the three-click fixture with the real task timings (example 1): toast at about 2.8 s, burnt toast on the second click, not the first; the toaster with 0, 1 (in either slot) and 2 slices; the toaster matrix: every MVP word goes into the stock and the re-themed toaster, checked against stored outcomes.
+- **Occupancy and sub-scripts (§3.8):** 0 to 4 people told to sit on the sofa in the same tick; a `sit` preempted by a `walk` mid-approach, or mid-hop two `if`s deep, releases its seat in the same tick, as does a `use` whose target is removed; nested `call` depth 5 fails with `BUDGET_DEPTH`; `float_up` takes its 1.2 s to rise, flapping from the same tick on the fairy and the angel, and bobs at most 0.1 h.
+- **Openings and units:** the opening fixtures (§1.3); a paper sheet, a phone and a cheese slice go into a slot turned to fit; a watermelon slice is refused, also by a slot bound with `pick`, and a person's `use` of a watermelon's top is never refused for size (§3.4).
+- **IK contact harness:** clap, salute, facepalm and tip-hat on the set's 12 bipeds; any drop from §7.4's counts fails. Standing where §7.4 puts them, the man, the boy, the baby and the man at 3× pick a tennis ball and a football up from the floor with no `UNREACHABLE`, a dog, a cat and a horse eat from it, and the boy and the baby bite a watermelon's top there; the man bites it on a 0.76 m test surface.
+- **Gait and wheels:** foot slip < 5% for every legged rig at walk and run, at scale 0.25, 1 and 3; a car driven 10 m turns its wheels 10 / r radians within 1%; the french doors' doorL and doorR (objects-04.ts:2993-2994) both open on one click of their converted act.
+- **Throw and catch:** a bottle a person catches doesn't break; one thrown at a wall does.
+- **Determinism:** a command log run twice, or with entities inserted in reverse order, gives the same digest; two simulated clients with different looks, cameras and traffic replay one log to the same digest; the fire-spread scene gives a fixed digest, with its house's plank walls pinned (a typed house picks its walls by seed, structure/index.ts:221); the rain-dance scene makes nothing hop out (undirected exposure, §2.4).
+- **Command fuzz:** `scripts/fuzz.ts` runs 1,000 commands (the mock provider's scripts, src/server/llm/mock-scripts.ts, and recorded LLM ones) against random worlds; crashes fail, warnings are counted, and viewer complaints become fixtures (1g).
+- **Ladder and cache tests:** key projection, Wilson thresholds, trial-model promotion and the owner veto, contract rejection, a world saved under an old contract (409, nothing saved), the rows a bump deletes and the builtins it re-inserts, the router, and the embedding rung skipped on API failure.
+- **CI:** `.github/workflows/ci.yml` runs typecheck, vitest, check-catalog, the contract test and a 200-command fuzz on every push, and the full fuzz nightly; `npm test` gains check-catalog and the fast contract subset.
+
+## 10. The sixteen worked examples
+
+Programs appear exactly as the LLM or a verb author writes them; numbers are bound values for the named things.
+
+**1. Toaster.** Two shared verbs from 1d, `insert` (rung 0) and `toast` (the converted click 1, made generic); the reset click (fresh bread, objects-10.ts:245) stays the toaster's own `thing` program.
+
+```json
+{"v":2,"class":"shared","verb":"insert","roles":{"self":{"anchors":["slot"]},"item":{}},"steps":[
+ {"op":"if","cond":{"free":"self@slot"},"then":[
+  {"op":"if","cond":{"fits":"item","into":"self@slot","unit":true},
+   "then":[{"op":"attach","id":"item","to":"self","where":"self@slot","unit":true}],
+   "else":[{"op":"if","cond":{"cmp":[{"v":1,"u":"h","of":"item"},"<=",{"v":3,"u":"h","of":"self"}]},
+     "then":[{"op":"move","id":"item","to":{"anchor":"self@top"},"style":"hop"},{"op":"anim","id":"item","name":"bounce"},
+             {"op":"move","id":"item","to":{"rel":"front","of":"self","dist":"touch"},"style":"hop"}]},
+    {"op":"say","id":"self","text":"Won't fit!"}]}],
+  "else":[{"op":"say","id":"self","text":"Full!"}]}]}
+{"v":2,"class":"shared","verb":"toast","roles":{"self":{"anchors":["slot","slider"]}},"steps":[
+ {"op":"operate","id":"self","part":"self@slider","to":1},{"op":"say","id":"self","text":"Tick tick tick...","dur":2.5},{"op":"wait","dur":3},
+ {"op":"operate","id":"self","part":"self@slider","to":0},
+ {"op":"par","do":[{"op":"anim","id":"self@slot","name":"hop"},{"op":"say","id":"self","text":"Ding!","dur":1.5}]}]}
+```
+
+`item` needs nothing: the watermelon (0.512 × 0.264 × 0.322 m, medium) is not `holdable`, and a `holdable` need would fail the bind instead of saying "Won't fit!". `self@slot` is a place field in `attach` (the first free slot the item fits), a test field in `free` and `fits`, and an occupant field in the final `anim` (both slices hop); `self@slider`, a point field, has one match.
+
+The toaster's props emit heat at 250 °C into its slots while its slider is on. The real task timings set the heat window: `operate` lasts 0.5 s (tasks.ts:867-878), and `say` holds the script for at most 0.8 s whatever its `dur` (tasks.ts:880-895), so the lever goes up at 4.3 s. Contents take contact heat at 1/s, reach 120 °C after about 0.5 s, cool at 1/s once the lever is up (below 120 °C 0.8 s later), and brown only in contact heat (kernel prototype, measured):
+
+- **Slice of bread** (principal box 0.122 × 0.115 × 0.014) fits and becomes `toast` at about 2.8 s, with brown 0.80 when the lever goes up. A second click finishes it: `burnt toast` about 1.5 s into the second heating, as the hand-made act does today (objects-10.ts:240-247).
+- **Cheese:** the wedge (0.12 thick) doesn't fit, so its unit `cheese#slice` (0.012) goes in, turned to fit, and melts at about 2.0 s; `call melt(self)` sags it and drips.
+- **Paper:** the ream doesn't fit, so one `paper#sheet` (0.006 thick) goes in, ignites at about 2.3 s and becomes ash about 3 s later.
+- **Smart phone:** 0.07 thick with its stand, so its unit `smart phone#phone` (0.011) goes in and, at 120 °C after about 0.5 s, sparks, breaks and goes dark.
+- **Watermelon:** neither the whole nor its slice (0.037 thick against a 0.032 opening) fits. It is under three toaster heights tall, so it hops onto the toaster, bounces off, and the toaster says "Won't fit!".
+
+**Re-themed toaster** (wider 0.30 × 0.052 slots, lever on the other side, every part renamed): both programs and the heat emitter bind by type, and the lever travels 0.5 of the body height either way. The watermelon slice now fits; heating it is a directed delivery that no row matches (food but not toastable, and 250 °C is below its ignite point), so it goes `inert` once and hops out: the outcome changed because the shape did, not because anything broke.
+
+**2. Sit** on a chair, bench, stool, sofa, rock or horse.
+
+```json
+{"v":2,"class":"shared","verb":"sit","roles":{"self":{"anchors":["hip","foot"]},"target":{"anchors":["seat"]}},"steps":[
+ {"op":"use","id":"self","at":"target@seat","as":"s","do":[
+   {"op":"if","cond":{"cmp":[{"y":"s"},">",{"v":1.2,"u":"leg","of":"self"}]},
+    "then":[{"op":"if","cond":{"has":"self","kind":"wing"},
+      "then":[{"op":"move","id":"self","to":{"anchor":"s"},"style":"fly"}],
+      "else":[{"op":"move","id":"self","to":{"anchor":"s"},"style":"hop"}]}]},
+   {"op":"attach","id":"self","to":"target","where":"s"}],
+  "else":[{"op":"say","id":"self","text":"No room."}]}]}
+```
+
+`use` reserves one seat and names it `s`, so the move and the attach go to that seat. Seat heights (measured): chair 0.50, stool 0.48 (swivel), sofa three seats at 0.50, bench 0.455 with three slots (1.6 m across), rock 0.58 (its top, at 1.0 of its height), horse back 1.314 (0.73 of its 1.8 m). The man (leg 0.648) sits on the chair with his feet planted (§7.3) and hops onto the horse, whose back is above 1.2 × his leg (0.78 m); the fairy (leg 0.075) flies up to every seat. On a **mount** (a `rideable`, `alive` quad, §1.4), sitting is the first step of `ride`, which then makes the rider follow the mount's moves.
+
+**3. Eat any food, drink from any cup.**
+
+```json
+{"v":2,"class":"shared","verb":"eat","roles":{"self":{"rig":["quad"],"anchors":["mouth"]},"item":{"flags":["edible"]}},"steps":[
+ {"op":"use","id":"self","at":"item@base","as":"b","do":[
+  {"op":"reach","id":"self","limb":"mouth","to":"b","lean":true,"hold":0.4},
+  {"op":"if","cond":{"has":"item","flag":"holdable"},
+   "then":[{"op":"attach","id":"item","to":"self","where":"self@mouth"},{"op":"remove","id":"item","how":"pop"}],
+   "else":[{"op":"say","id":"self","text":"Munch!","dur":1},{"op":"set","id":"item","state":{"bitten":true}}]},
+  {"op":"reach","id":"self","limb":"mouth","back":true}]}]}
+{"v":2,"class":"shared","verb":"eat","roles":{"self":{"anchors":["hand:l","hand:r","chest","mouth"]},"item":{"flags":["edible"]}},"steps":[
+ {"op":"if","cond":{"has":"item","flag":"holdable"},
+  "then":[{"op":"call","verb":"pick_up","roles":{"self":"self","item":"item"}},
+   {"op":"reach","id":"self","limb":"handR","to":"self@mouth","bring":"item","hold":0.6},
+   {"op":"say","id":"self","text":"Nom nom!","dur":1.2},{"op":"remove","id":"item","how":"pop"},
+   {"op":"reach","id":"self","limb":"handR","back":true}],
+  "else":[{"op":"use","id":"self","at":"item@top","as":"t","do":[
+   {"op":"reach","id":"self","limb":"mouth","to":"t","lean":true,"hold":0.5},{"op":"say","id":"self","text":"Nom!","dur":1},
+   {"op":"set","id":"item","state":{"bitten":true}}]}]}]}
+{"v":2,"class":"shared","verb":"drink","roles":{"self":{"anchors":["hand:l","hand:r","chest","mouth"]},"item":{"flags":["drinkable","holdable"],"anchors":["mouth"]}},"steps":[
+ {"op":"call","verb":"pick_up","roles":{"self":"self","item":"item"}},
+ {"op":"reach","id":"self","limb":"handR","to":"self@mouth","bring":"item@mouth","hold":0.3},
+ {"op":"pose","id":"self","part":"self@hand:r","rot":[-60,0,0],"dur":0.5},{"op":"say","id":"self","text":"Ahh!","dur":1},
+ {"op":"pose","id":"self","part":"self@hand:r","rot":[0,0,0],"dur":0.4},{"op":"reach","id":"self","limb":"handR","back":true}]}
+```
+
+Rung 0 tries the quadruped program first (§3.6), so a dog bows to eat from the ground and a person brings food to the mouth. The person's needs list both hands and the chest because `pick_up` needs them (§4.4), and `bring` moves a thing held at the chest into the right hand (§3.5). A person bends to bite the top of a food too big to hold, such as a watermelon (§7.4): the man reaches it on a table-height (0.76 m) surface, but on the floor his bite is `UNREACHABLE` and plays the canned clip, while the boy and the baby reach it. `bring` puts the cup's rim (`mouth`, derived at (0, 0.1, 0)), not the hand, on the lips; its grip is the handle torus at (0.057, 0.05, 0) (measured), or the side of a cup without one.
+
+**4. Open and work things.** One program covers doors, lids, drawers, gates, laptops, car doors, mailboxes and house doors:
+
+```json
+{"v":2,"class":"shared","verb":"open","roles":{"self":{"anchors":["hand:r"]},"target":{"anchors":["grip"],"flags":["openable"]}},"steps":[
+ {"op":"pick","as":"g","from":"target@grip","by":"primary","to":"self"},
+ {"op":"use","id":"self","at":"g","do":[{"op":"reach","id":"self","limb":"handR","to":"g"},
+  {"op":"par","do":[{"op":"operate","id":"target","part":"g","to":1,"dur":0.6,"screens":true},{"op":"reach","id":"self","limb":"handR","to":"g","follow":true,"dur":0.6}]},
+  {"op":"reach","id":"self","limb":"handR","back":true}]}]}
+```
+
+`pick … by: 'primary'` takes the door before the lid, the lid before a drawer, and so on (§3.5), so "open the car" opens a door, not the bonnet; "open the freezer" passes the hint `fridge_1.slider`, which wins. `operate` on a grip works its mover over its full range (`to: 1`); `close` is the same program with `to: 0`. With `screens: true` the laptop's screen, a part under its lid (objects-05.ts:4578), lights as the lid opens (§1.3). The fridge door swings −110° about y (objects-08.ts:851) and the freezer slides 0.42 m (:859), measured. `use` approaches from the side the free edge swings away from, so the car door never passes through the person. `press`, `toggle`, `pull` and `turn` share the shape (`to` 1-then-0, a toggle, 1, 1) for the light switch (rocker 16°), the pry-bar lever (11°), the door knob (latch 0.015 m) and the mechanical button, which has no mover today: its kind gets a derived slider with travel 0.4 × the cap's height (16 mm on a 4 cm cap; today's default would be 0.3 m, engine/index.ts:291).
+
+**5. Kick scooter.**
+
+```json
+{"v":2,"class":"shared","verb":"roll","roles":{"self":{"anchors":["wheel"]}},"steps":[
+ {"op":"roll","id":"self","by":{"v":1.5,"u":"d","of":"self"}},{"op":"say","id":"self","text":"Whirr!","dur":1},
+ {"op":"roll","id":"self","by":{"v":-1.5,"u":"d","of":"self"}}]}
+```
+
+The 0.82 m scooter rolls 1.23 m, and with wheel radius 0.07 (objects-05.ts:4103, half the wheel's vertical extent) its wheels turn 1,007° out and −1,007° back. At scale 2 it rolls 2.46 m with the same 1,007°. A theme with 0.18 m wheels makes the scooter 0.86 m long, so it rolls 1.29 m and the wheels turn 821° (measured). Because every move turns wheels (§7.5), "push the scooter to the house" turns them too. A rider uses `ride`: `use scooter@stand`, attach, then three times push one foot down and back by 0.5 leg and `roll` the scooter 0.8 leg.
+
+**6. Fairy and angel: one "float up".**
+
+```json
+{"v":2,"class":"shared","verb":"float_up","roles":{"self":{"rig":["biped"]}},"steps":[
+ {"op":"par","do":[{"op":"move","id":"self","by":[0,{"v":0.4,"u":"h","of":"self"},0],"style":"fly","dur":1.2},
+  {"op":"if","cond":{"has":"self","kind":"wing"},"then":[{"op":"anim","id":"self","name":"flap","times":3}],"else":[{"op":"anim","id":"self","name":"arms_up"}]},
+  {"op":"effect","name":"sparkle","id":"self","dur":1.6}]},
+ {"op":"wait","dur":1.2},{"op":"move","id":"self","by":[0,{"v":-0.4,"u":"h","of":"self"},0],"style":"fly","dur":1.2}]}
+```
+
+`self` needs `rig: ['biped']`: `arms_up` plays the biped's `cheer` clip (anim.ts:848), which no other rig has. It works because the vertical move takes its 1.2 s (§3.5), the `if` runs beside the move as a sub-script (§3.8), and `flap` exists for every figure with `wing` parts (§7.3). The fairy (crown 0.221 m) rises 0.088 m and the angel (crown 1.754 m) 0.70 m. Her fly bob is 0.08 × h, 1.8 cm, not the fixed 0.2 m (tasks.ts:277), and the relative airborne test (0.25 × h) switches her hover clip on at 5.5 cm; today's fixed 0.35 m (view.ts:207) never triggers for her.
+
+**7. Pool table: the cue ball goes to the nearest pocket.** A `thing` program, since it names the cue ball, a part with no anchor, in point fields (its box centre and size, §3.2):
+
+```json
+{"v":2,"class":"thing","verb":"pot","roles":{"self":{"anchors":["pocket"]}},"steps":[
+ {"op":"pick","as":"p","from":"self@pocket","by":"nearest","to":"self.cueball"},
+ {"op":"par","do":[{"op":"pose","id":"self","part":"self.cueball","move":{"to":"p"},"roll":true,"dur":0.8},{"op":"say","id":"self","text":"Clack!","dur":1}]},
+ {"op":"pose","id":"self","part":"self.cueball","move":{"to":"p","off":[0,{"v":-1,"u":"h","of":"self.cueball"},0]},"dur":0.2},
+ {"op":"say","id":"self","text":"...plop!","dur":1},{"op":"wait","dur":1},
+ {"op":"pose","id":"self","part":"self.cueball","move":[0,0,0],"rot":[0,0,0],"dur":0.01}]}
+```
+
+The six pockets (parts `cyl7`-`cyl9` and `cyl17`-`cyl19`, tagged `opening` by the LLM batch) sit at x ∈ {−1.3, 0, 1.3}, z = ±0.68 (objects-07.ts:3823), and the cue ball at (0.65, 0.84, 0) (:3830), so four pockets tie at 0.94 m. The tie-break (lowest x, then z, §3.5) picks the side pocket at (0, −0.68), which lies ahead of the cue: it points along −x, from its butt at x 1.9 to its tip at 0.72 (:3831). The roll is 33.0 rad (1,891°) at r = 0.0285.
+
+**8. Contact gestures.**
+
+```json
+{"op":"reach","id":"self","limb":"hands","to":"self@chest","off":[0,0,{"v":0.35,"u":"reach","of":"self"}],"times":3,"dur":0.25}
+{"op":"reach","id":"self","limb":"handR","to":"self.brow","alt":["self.templeR"],"lean":true,"hold":1}
+{"op":"reach","id":"self","limb":"handR","to":"self.face","lean":true,"hold":1}
+{"op":"reach","id":"self","limb":"handR","to":"self%hat.grip","lean":true}
+{"op":"par","do":[{"op":"pose","id":"self","part":"self%hat","move":[0,{"v":0.3,"u":"s","of":"self%hat"},0],"rot":[-18,0,0]},{"op":"reach","id":"self","limb":"handR","to":"self%hat.grip","follow":true}]}
+{"op":"reach","id":"self","limb":"handR","to":"other@hand:r","meet":true,"times":3,"dur":0.3}
+```
+
+These are the cores of clap, salute, facepalm, tip hat (two steps) and handshake; every reference is a type, a kind or a canonical name, so they are `shared`. Their `self` needs `rig: ['biped']`, which guarantees the chest, hands, brow, temples and face (§3.3); tip hat also needs kind `hat` (its grip is the brim front, §1.3), and handshake's `other` needs `hand:r`. `self%hat` finds the hat whatever it is called and however many parts it has (§3.2). Hits and fallbacks are in §7.4. Wave stays a clip, because its arm angles don't depend on size.
+
+**9. Throw anything at anything, and catch.**
+
+```json
+{"v":2,"class":"shared","verb":"throw","roles":{"self":{"anchors":["hand:l","hand:r","chest","head"]},"item":{"flags":["holdable"]},"target":{}},"steps":[
+ {"op":"if","cond":{"not":{"held":"item","by":"self"}},"then":[{"op":"call","verb":"pick_up","roles":{"self":"self","item":"item"}}]},
+ {"op":"reach","id":"self","limb":"handR","to":"self@head","off":[0,0,{"v":-0.4,"u":"reach","of":"self"}],"dur":0.3},
+ {"op":"par","do":[
+  {"op":"if","cond":{"all":[{"has":"target","anchor":"hand:l"},{"has":"target","anchor":"hand:r"},{"has":"target","anchor":"chest"}]},
+   "then":[{"op":"call","verb":"catch","roles":{"self":"target","item":"item","from":"self"}}]},
+  {"op":"reach","id":"self","limb":"handR","back":true,"dur":0.15},
+  {"op":"move","id":"item","to":{"anchor":"target@chest","alt":["target@top"]},"style":"arc","speed":"run"}]}]}
+{"v":2,"class":"shared","verb":"catch","roles":{"self":{"anchors":["hand:l","hand:r","chest"]},"item":{},"from":{}},"steps":[
+ {"op":"set","id":"self","face":"from"},
+ {"op":"use","id":"self","at":"self@hand:r","for":"item","do":[
+  {"op":"reach","id":"self","limb":"hands","to":"self@chest","off":[0,0,{"v":0.3,"u":"reach","of":"self"}],"dur":0.3},
+  {"op":"wait","until":{"held":"item","by":"self"},"dur":3},
+  {"op":"if","cond":{"held":"item","by":"self"},"then":[{"op":"say","id":"self","text":"Got it!","dur":1}],"else":[{"op":"anim","id":"self","name":"shrug"}]},
+  {"op":"reach","id":"self","limb":"hands","back":true}]}]}
+```
+
+The catcher starts in the same tick as the throw, faces the thrower (`from`) and has its hands up before the item arrives; its own hand is the place, so `use` skips approach and align (§3.5). `target@chest` and its `alt` resolve when the move starts (§3.7), so a wall, which has no chest, is hit at its top. An item arriving at a hand reserved for it (`use … for`) is `caught` if it is no bigger a size class than the catcher (§2.4); otherwise it emits `impact` with its speed and mass: glass breaks above 2 m/s, a rubber ball bounces, a person or animal gets a percept and maybe `dmg`.
+
+**10. Fire spreads, water puts it out.** The kernel does it, no program. "The house catches fire" sets `on_fire` on a structure whose plank walls give it wood props (§1.9), making it a 600 °C source (§2.3): paper beside it ignites in about 3 s, wood later, stone never, with at most 24 things burning at once in an open world and 6 in a town (decision 6). "Put it out" plays `rain` or `water_spray`, which put the fire out within 0.5 s of reaching it (§2.4), with steam; nothing ignites while wet ≥ 0.3. On the uncapped prototype, in a dense, all-flammable scene, 16 of 109 things burned in 90 s, at most 15 at once, and rain put a fire out in one tick (measured); 1d re-measures with the caps and the 0.5 s rule.
+
+**11. Magnet pulls metal.** The magnet's props are `flags: ['magnet']` and `emits: [{event: 'magnet', at: '@base', radius: {v: 10, u: 'h'}}]`, which is 1.16 m for the 0.116 m catalog magnet. Things flagged `magnetic` inside that radius with mass (density × part volumes × fill, §2.1) at most 20 × the magnet's slide toward its base anchor (§2.4), about 2.2 m/s from 1.16 m and faster as they close in, attach, and stack, at most 8; a heavier one, like a car, pulls a free magnet to itself; wood ignores it. Measured on the prototype with the old box-volume masses: 4 of 7 metal things in range moved; 1d re-measures with part volumes.
+
+**12. Pick up, hold, carry.**
+
+```json
+{"v":2,"class":"shared","verb":"pick_up","roles":{"self":{"anchors":["hand:l","hand:r","chest"]},"item":{"flags":["holdable"]}},"steps":[
+ {"op":"use","id":"self","at":"item@grip","as":"g","do":[
+  {"op":"if","cond":{"cmp":[{"v":1,"u":"w","of":"item"},">",{"v":1,"u":"w","of":"self@chest"}]},
+   "then":[{"op":"reach","id":"self","limb":"hands","to":"g","lean":true},
+    {"op":"attach","id":"item","to":"self","where":"self@chest"},{"op":"reach","id":"self","limb":"hands","to":"g"}],
+   "else":[{"op":"reach","id":"self","limb":"handR","to":"g","lean":true},
+    {"op":"attach","id":"item","to":"self","where":"self@hand:r"},{"op":"reach","id":"self","limb":"handR","back":true}]}]}]}
+```
+
+A thing wider than the carrier's chest is taken with both hands, a palm on each side (§3.5), and attached at the chest, against which it rests (§1.3); `carry` keeps the palms on it with a `follow` reach while walking. Anything else goes in the right hand. From the floor the reach crouches and stoops, after walking to where that pose reaches (§7.4). A held thing follows its hand or chest through the walk clip because anchors resolve through the engine's `poseOf`.
+
+**13. Walk and run at any size without foot slide.**
+
+| Walker | Leg | Walk | Run | Switch above |
+|---|---|---|---|---|
+| man | 0.648 m | 1.4 m/s | 4.0 m/s | 1.78 m/s |
+| man at 0.25× | 0.162 | 0.70 | 2.0 | 0.89 |
+| man at 3× | 1.944 | 2.42 | 6.93 | 3.09 |
+| fairy | 0.075 | 0.60 (pure Froude 0.48) | 1.36 | 0.61 |
+
+The fairy's walk is decision 4(b)'s 0.6 m/s floor; her stride on today's clip is about 5.5 cm a cycle (the man's sampled 0.47 m, scaled by leg length; evolve's measurement), so walking or running she would pass the 4 Hz cap, and she flutters instead. A spider walks with a wave gait by leg kind and side; a snake's L is half its body length.
+
+**14. A ritual dance the LLM writes once.** The first "do a rain dance" finds no `rain_dance` verb; the nearest embedding, `dance`, is below cosine 0.92, and Jev says it is not a rain dance (p < 0.7). So the LLM writes this, in about 3 s (estimate):
+
+```json
+{"v":2,"class":"shared","verb":"rain_dance","roles":{"self":{"rig":["biped"],"anchors":["hand:l","hand:r","foot:l","foot:r"]}},"steps":[
+ {"op":"par","do":[{"op":"anim","id":"self","name":"arms_up"},{"op":"say","id":"self","text":"Oh clouds, hear me!","dur":2}]},
+ {"op":"move","id":"self","by":[{"v":0.5,"u":"leg","of":"self"},0,0],"style":"hop"},{"op":"anim","id":"self","name":"stomp"},
+ {"op":"move","id":"self","by":[{"v":-1,"u":"leg","of":"self"},0,0],"style":"hop"},{"op":"anim","id":"self","name":"stomp"},
+ {"op":"reach","id":"self","limb":"hands","to":"self@head","off":[0,{"v":0.4,"u":"reach","of":"self"},0],"times":2,"dur":0.4},
+ {"op":"anim","id":"self","name":"spin"},{"op":"effect","name":"rain","at":{"rel":"near","of":"self"},"dur":6},
+ {"op":"say","id":"self","text":"It worked!"}]}
+```
+
+It is validated on the requester, four bipeds and three fuzz variants. It reads no size, so its one key covers every biped; from then on it starts at rung 1. Its rain is undirected exposure (§2.4), so nothing hops out. A dog asked to rain-dance has another key and gets its own program once.
+
+**15. An unknown word.** "A segway appears": no rung resolves "segway" (measured), so the placeholder card appears at once (vocab.ts:141-150) and a model job starts. The LLM returns about 8 parts in units of h (a platform of kind `stand`, two `wheel`s 0.33 h across, a post, a bar, two `handle` grips) with `rig: 'prop'`, `props {mat: 'metal', flags: ['rideable', 'electric', 'conductive'], size: 'medium'}` and one `thing` click program (lean forward and roll). It passes the vehicle contract (its stand), connectivity and the height check (1.2 m, within ±40% of its stated size), derives 2 wheels, the stand, 2 grips, base and top, validates `ride`, `roll`, `push` and its click, and is stored as `trial`; the requester's card morphs into it about 3 to 6 s after the command (estimate). "hoverboard" maps to "hoverboard (real)" (vocab.ts:130-139), or to "hoverboard (sci-fi)" when a Jev sense question finds the command means floating; "hover board" gets an alias. "e-scooter" fuzzy-matches "scooter", and only Jev's yes to "is an e-scooter a scooter?" skips the model job. "a hippogriff", not a catalog word (measured), gets a quad-rig model: the quadruped kit plus wings.
+
+**16. NPC reactions.** LocalMind's wiring table:
+
+| Percept | Who | Intent |
+|---|---|---|
+| something burning within 6 m | alive, bravery < 0.7 | flee: run away from it, say "Fire!" |
+| something burning within 6 m | bravery ≥ 0.7, a water offer within 10 m | do the offered `extinguish` |
+| a thrown, `throwable` thing in flight | quad rig and playful ≥ 0.6 | `fetch`: run to the landing point, attach at the mouth anchor, bring it back, drop it, wag |
+| impact on self | alive | say "Ow!" and face the source |
+| noise or scare | alive | look at the source |
+| `used`: a verb ran on this thing (a button pressed) | a thing with a row of its own (Phase 2's in-game buttons) | `call` the wired verb on the wired target (open the gate) |
+
+Any playful quadruped fetches any throw, and the soul API's `plan()` can later override the reflex.
+
+## 11. Risks, open questions, out of scope
+
+**Risks.**
+
+- **Phone cost** of the kernel, minds and offers, measured on desktop only; the 1b phone check and its fallbacks (§7.7) are the mitigation.
+- **Re-authored clips change the feel** of every biped walk; the owner rates side-by-side strips in the viewer before they ship.
+- **Derived anchors can be wrong** (false seats, the upright skateboard, car discs, merged sockets). On the set, the lock-file diff review, the overrides file and fixture tests catch them.
+- **Outside the set**, 5,751 click lists stay on v1, where the smoke test catches crashes and new warnings but not changed looks, and unreviewed anchors can be wrong or missing; each loud failure is logged for scale-out.
+- **The set may miss a shape the catalog has.** Appendix A's coverage table is the checklist, and scale-out runs the catalog-wide tests before v1 goes.
+- **The LLM batch decides openings and leftover kinds.** A wrong yes on a candidate opening makes a slot where there is none; the reviewed overrides file and the opening fixtures are the guard.
+- **Valid but dull LLM programs.** Ratings, the owner veto and A/B (§4.5) catch them only as fast as votes come in.
+- **Cache keys too coarse:** two things share a key but need different motion. Validation on four same-key subjects catches most; a key with a failing subject is split by the failing anchor's side or axis class.
+- **Sub-scripts touch the scheduler**, the heart of every animation; the sub-script and contract tests (§9) come before anything lands on top.
+
+**Open questions.** Is a hosted embedding call acceptable inside a command's latency budget (decision 5)? How much of the soul API's plan format should `Intent` anticipate (its shape is deliberately small)? Should per-part materials ship in 1b, or only for the ~200 things where they matter (phones, lamps, cars)? Should generation cover birds, bugs, fish and snakes in Phase 2 (§4.6)?
+
+**Out of scope for Phase 1, and not blocked:** server authority, layers and construction, scale levels, Jev console buttons, D&D combat, a narrator, and the creator lab and marketplace. Their hooks: the fixed step, command log and digest; kinds, units and anchors; measures; offers with a class and score; `cause` on every event; `dmg` rows and `cut`; `many` roles; the wiring table; `FallTask`'s starting velocity and gravity scale (tasks.ts:312), so push and levitate are steps; and contract-versioned, validated models and programs.
+
+## 12. Effort estimate
+
+| Step | Work | Dev-days |
+|---|---|---|
+| 1b | kinds, tagger and the LLM batch on the set; anchors, body plans, re-hosting and merging, the set's lock file and socket rename, v1's socket bridge, contracts; structure anchors; props and the set's spot check; measures, binder, cardinality and classes; sub-scripts and occupancy; IK with crouch, stoop and bow (absorbed); wheels, gaits, stride sampling, flap and hover clips, joint map; clip state and seated pose; units and `Entity.rot`; footprints; the unit rung; kind groups; offers with stub verbs; typed commands in v2 (ops, prompt, world line, validator, mock); fixed step, seeding, command log and digest headless; coded warnings; audit bugs; contract and smoke tests; CI; phone check | 40 (was 46) |
+| 1c | the codemod and the LLM-assisted pass on the set's 158 click lists; `Engine.act` dispatch; client fixed step; look render-only; local entities | 11 (was 18) |
+| 1d | the 41 shared verbs of §8.4 across the set's body types; coupled screens; kernel, materials and reaction table; structures in the kernel; uniforms and particles; reaction budgets; phone profiling | 23 (was 26) |
+| 1e | ladder and router; embeddings; Jev client; program and model jobs and prompts; model delivery; server validation harness and overlay; tables, votes and veto; cost counting; `call` in prompt and validator; stream changes | 23 |
+| 1f | bulk fill jobs for the set; Wilson and A/B; viewer wiring; the pairing harness; plus about 1.5 h of owner rating (1,100 ratings at 5 s) | 6 (was 8) |
+| 1g | MindSystem, LocalMind and its wiring table, RemoteMind through the server; per-command budgets; fuzz; two-client replay; complaints to tests | 16 |
+| **Phase 1** | | **119** (was 137) |
+| scale-out (§8.5) | catalog-wide work moved out of 1b (6 days), 1c (7), 1d (3) and 1f (2): rename, codemod and LLM pass, kinds, props and lock review, bulk fill, catalog tests, deleting v1; 2 more for a second pass; plus about 12 h of owner rating | about 20 |
+
+## 13. Decisions for the owner
+
+1. **The MVP set.** (a) Phase 1 covers the 89 things of appendix A; the other 3,646 keep today's clicks on v1 and get best-effort anchors and props until scale-out (§8.5); (b) as (a), but worlds spawn only the 89 until scale-out; (c) convert the whole catalog in Phase 1, the old plan. *Recommendation: (a)*: every step ends with something playable, Phase 1 is 18 days shorter (119 against 137), and nothing in today's worlds disappears; (b) hides 3,646 things to avoid errors that are already loud and logged.
+2. **Temperature scale.** (a) °C thresholds (paper 230, wood 300); (b) a unitless 0-to-1 heat level. *Recommendation: (a)*: authors and the LLM already know paper burns before wood, and the kernel is identical either way.
+3. **When a generated model goes live.** (a) at once, for everyone, as `trial`; (b) for the requester only, until your thumbs-up or enough device votes in the viewer promote it (§4.6); (c) only after your approval. *Recommendation: (b)*: the requester sees it in seconds, others after a vote, keeping the vocabulary clean.
+4. **Speed of tiny things.** (a) pure Froude scaling (a fairy walks 0.48 m/s); (b) Froude with a 0.6 m/s floor, cadence capped at 4 Hz, and a hop or flutter style above that. *Recommendation: (b)*: pure physics feels sluggish when waiting for a fairy.
+5. **Embeddings.** (a) hosted `text-embedding-3-small` at 256 dims (a network call, about $0 at this volume); (b) local MiniLM at 384 dims (no network, about 90 MB of server memory). *Recommendation: (b)* if the server has the memory: it removes a failure mode from the command path.
+6. **Fire spread default.** (a) on everywhere, at most 24 burning things; (b) only in worlds marked "chaos"; (c) on, at most 24 burning things in open worlds and 6 in towns. *Recommendation: (c)*: spread is the fun part, and the lower town cap keeps towns from emptying.
+7. **Can heat change a word?** (a) yes, through `becomes` (bread → toast, paper → ash); (b) looks only, and the word stays. *Recommendation: (a)*, with looks for in-between states; today's toaster act already turns bread into toast.
+8. **Unreachable gestures.** (a) salute falls back to the temple, the hat comes down to the hand, and the body crouches, stoops or bows to reach the floor; (b) fall back to the canned clip. *Recommendation: (a)*: it takes salutes from 5 to all 12 of the set's people (from 460 to all 549 in the catalog) and lets people pick things up from the floor (measured).
+9. **Gait fix.** (a) re-author the clips with a linear stance; (b) plant feet with IK every frame (about 1.2 ms for 20 walkers on desktop, estimate); (c) both, with IK only near the camera. *Recommendation: (a)*, adding (c) later if close-ups need it.
+10. **Client fixed step.** (a) with 1b; (b) at the end of 1c, after the phone check. *Recommendation: (b)*: it touches every client tween, and the server and tests get it first.
+11. **First-person arms in IK verbs** (pick up, open). The engine runs the same reach and IK in every camera (client/ui/hud.ts:61), so outcomes and digests don't depend on it (§7.6). First person already draws the player's own arms and what they hold as a viewmodel (client/render/first-person.ts): an arms-only copy of the avatar, scaled to its eye height and posed by IK in a ready stance that is checked to keep the middle of the screen clear (client/render/figure/arm-stance.ts). (a) those arms follow the avatar's reaches, so the hand goes to the door handle on screen; (b) they keep their stance and only the result shows (the door opens, the ball is in the hand). *Recommendation: (b)* for Phase 1: no new work; (a) can follow without engine changes, since the stance's IK can take the reach's target.
+12. **The sprites look.** Today it switches the engine to treating things as pictures (transform.ts:29-33), so two players with different looks see different outcomes. (a) render-only: the engine always simulates the drawn model, and the sprites look draws pictures where it says; (b) retire the sprites look; (c) keep it as an engine mode, single-player only. *Recommendation: (a)*: it keeps the look and makes multiplayer and validation agree.
+13. **Who can vote programs out.** (a) a session opened with a new owner-only passcode is the owner, whose thumbs-down retires at once and whose thumbs-up pins, and other devices' votes (players share the app passcode) count through the Wilson rule; (b) owner votes only; (c) every vote equal. *Recommendation: (a)*: you keep control, and players still help find bad programs.
+14. **The command router.** (a) "subject verb object" commands skip the command LLM and start in under 0.1 s when cached; (b) every typed command goes through the LLM. *Recommendation: (a)*: it is the only way typed commands get fast, and anything the router can't parse goes to the LLM; the cost is the LLM's small flourishes on those commands.
+
+## 14. Alternatives considered
+
+- **Generation (the base):** kinds, host-relative anchors, the v2 language and binder, projected keys, the ladder, fuzzed validation, models in units of h. Corrected: structured measures, sampled strides (§7.5), a reaction budget, a fixed step, the Wilson upper bound.
+- **Smart objects:** anchor normals and `slots`, occupancy, `queryOffers`, units, housings and free-edge grips; not its per-kind advert records.
+- **Simulation:** the kernel, the °C table, the determinism rules, surface uniforms, engine-side clip state, the toaster matrix and fire digest; not physics as the main source of animation, nor its colour-based openings (§1.3).
+- **Evolve:** optional `FigPart.kind`, height-scaled anims, `ANCHORS_STRICT`, IK as pose deltas with fallbacks, stride through `solve()`, Froude speeds, free inline repair, `inert`; not unit-tagged moves (§3.1).
+
+## 15. Critique findings and where they are fixed
+
+Every finding below held when checked against the code or the critic's script; ‡ marks blocking ones. Prefixes name the round: F and C the first critiques, FC the consistency check, VA to VC its checks, R2A to R3B and V a fourth check, LEAD the lead's review, NC the previous revision's check, MVP the small-set rescope and its checks. Related findings share a row; those whose fix only kept old worlds or v1 working share one.
+
+| # | Finding | Fixed in |
+|---|---|---|
+| OWNER | "for now all changes should make it to all worlds… It's ALL tossable" | principle 6; one step language (§3, §6); canonical names (§1.2, §1.6); bumps delete saves and caches (§4.3, §4.8, §8); §8.2; §8.5; §12; §13 |
+| F8, C15, FC1, FC10, FC11, VA4, VA5, VA9, VB1, VB2, VB22, VC2, R2A-VC5, R2A-VC8, R2B-VC3, R3A-V-R3d, R3A-V-R3e, R3B-V3-02, V3-01; the compatibility halves of C18, V-R3c and R3B-V3-03 | old worlds, v1 beside v2, aliases, per-world gating, the golden trace | superseded: one path (principle 6) |
+| F1 ‡, FC9, VA2, VA7 | step splicing assumed; `use` kept its seat when preempted, or refused its holder; the lost notice stopped at one level | §3.8; §1.8; §9 |
+| F2, C3 | bread burnt on the first click; the toaster timeline; the watermelon failed `holdable` | §2.3; §2.4; §9; example 1 |
+| F3, C22 | units didn't fit as attached; unit props, runtime derivation, assemblies | §2.7; §2.1; §1.5; §1.4 |
+| F4, C10 | colour-based openings; hat and pocket names defeated the lexicon | §1.3; §1.1 |
+| F5, C14 | part-less and duplicated sockets; weak postconditions | §1.2; §4.4 |
+| F6 | housing and re-proportioning undefined for root-level parts | §1.3; §1.7 |
+| F7, FC17 | the harness replaced catalog figures; overlay pieces leaked into the cache | §4.4; §8.3 |
+| F9 | vertical moves finish at once; the fly bob swamps small fliers | §3.5 `move.by`; §8.1; example 6 |
+| F10 | ratings have no voter identity | §4.5; decision 13 |
+| F11, C7, FC15 | generated models: schema, pivots, units, creatures, acts, delivery, promotion | §4.6; decision 3; §9 |
+| F12 | the pool tie was broken by part names | §3.5; example 7 |
+| F13, VB15 | anchors in `id` and `part` fields meant nothing | §3.2 |
+| F14, F15, VB8 | derivation cost, lock size, IK hits and body-anchor counts mis-stated | §1.3; §1.5; §7.4; §7.7; decision 8; the summary |
+| F16 | the wheel radius rule and the 783° figure | §1.3; example 5 |
+| F17, C31 | latency ignored the command LLM; no per-step total or phone check | §4.1; decision 14; §7.7 |
+| F18, C30 | fuzzy and tail rungs pre-empted model jobs; several resolution orders | §2.7; example 15 |
+| F19, C6, C29, VB19 | the digest missed poses and the seed; clients diverged (look, traffic, local player); which units scale | §7.6; decision 12; §3.1 |
+| F20, R2B-VC6, R3B-V3-03 (citations) | citation off-by-ones (classify.ts, acts.test.ts) | fixed throughout; §4.7; §8.5 |
+| C1 ‡, FC3 | how many anchors a reference may match was undefined | §3.2; §3.4; §3.5; example 7 |
+| C2 ‡ | the renamed variant broke every program that used names | §1.2; §3.2; §4.4 |
+| C4 | `inert` fired on any unmatched event | §2.4 |
+| C5, FC16, VA8, VB14, R2B-VC7, R2B-VC11 | structures had no anchors, props or tops; `operate` couldn't reach their joints | §1.9; §7.2; §4.4 |
+| C8 | body plans and gaits beyond bipeds and quads | §1.3; §1.4; §7.5 |
+| C9, VB5, VB6 | winged bipeds couldn't flap; `NO_CLIP` on whole-body moves; `float_up` on every rig | §7.2; §7.3; example 6 |
+| C11, FC4 | sitting client-only; horse and rock seats out of range; no stand or saddle | §1.1; §1.3; §1.4; §7.3; example 2 |
+| C12, FC8, VB12 | catch late and facing away; `use` on own anchors, vertical normals, armless rigs | §3.5; §2.4; example 9 |
+| C13, VB3, VB21 | codemod: thin parts, operate fan-out, `pose.move.to` | §3.1; §3.2; §8.2; §8.5 |
+| C16 | wheels turn only in `roll` | §7.5 |
+| C17 | step, condition and place schemas unwritten | §3.4; §3.5; §3.10; §6.2 |
+| C18 | hashes over the contract orphan the cache | §4.3 |
+| C19 | no done criteria, offer order, cost counting or pairing harness | §8.4; §2.6; §4.3; §12 |
+| C20, FC14 | Phase 2 and 3 hooks missing or partial | §1.4; §2.4; §2.6; §3.3; §5; §8.3; §8.4; §11; example 16 |
+| C21 | where minds run and how the soul API is reached | §5 |
+| C23 | audit fragilities unhandled | §8.3; §3.1 |
+| C24, VB16 | which grip `open` takes; coupled lights | §3.5; §3.3; example 4 |
+| C25 | eat fallback, quadruped eat, rung-0 choice | example 3; §3.6 |
+| C26, C27 | fire caps and extinguish timing; magnet mass, pull and stacking | §2.1; §2.4; examples 10 and 11; decision 6 |
+| C28, VB11, R2B-VC12 | size class in every key; keys assumed `target`; rung 1 had no read set | §4.2; §2.6 |
+| C32 | the promised mapping was missing | this section |
+| FC2, VA1, R3B-V3-07 | needs missed used anchors; fallbacks and guards failed at bind; the static check missed kinds and names | §3.3; §3.7; §4.4; §1.4; examples 8 and 9 |
+| FC5, FC6, FC7 | strict mode overstated; today's shake mis-stated; the dragon's feet disagreed | principle 2; §8.1; §1.4 |
+| FC12, FC13, VB18 | client fixed step timing; file plan and effort gaps | decision 10; §7.1; §7.2; §7.6; §4.6; §12 |
+| FC18 | long against the brief's 6,000 to 10,000 words | compatibility text cut and §15 compressed (30,736 words, then 29,132, 29,100 with appendix A, now 29,031); the one-page summary is the owner's read |
+| VA3 | the verb list left out `melt` | §8.4; §4.1; §12 |
+| VA6 | assembled things pooled every holder's flags | §1.4 |
+| VB4, R2A-VC3, R2A-VC4, R2A-VC6, R2B-VC5, R3B-V3-04 | multi-part hats ambiguous; same-kind sets grouped; ears and halos counted as hats; hat counts disagreed | §1.1; §1.3; §3.2; §7.4; example 8 |
+| VB7, R2A-VC7 | the vehicle contract failed mounts and wheel-less rideables; nothing set `alive` | §1.3; §1.4; §2.2; example 15 |
+| VB9 | the body described decision 4's (a), not (b) | §7.5; example 13 |
+| VB10 | decision 11(b) unclear on the engine | decision 11 |
+| VB13 | `top` and `base` held one thing at a time | §1.2 `slots` |
+| VB17, R3A-V-R3g, R2A-VC2 | coupled lights and the button slider only in examples; screens followed only `open` | §1.3; §3.5; §7.2; example 4; §12 |
+| VB20 | an emitter could heat its own entity | §2.3 |
+| VB23 | the biped plan invited two `head` anchors | §1.3 |
+| VC1 (fit), R3A-V-R3a | the fit test refused big-food bites, 12 of 40 top attaches and 7 of 25 named opening attaches; names skipped it | §3.2; §3.4; §8.2; §9 |
+| VC1 (top), V-R3c, R3A-V-R3b | `@top` not unique (the bunk bed's bottom bunk); the plain `top` landings ride unstated | §1.3; §3.2; §3.5; §7.2; §8.4; §9 |
+| LEAD-CROUCH, R3A-V-R3f, NC-A1, NC-A8, NC-F3 | nothing lowered the body to the floor; then stand-offs, shoulder offset and a search cap missing | §7.4; §3.5; §7.7; §9; examples 3 and 12; decision 8 |
+| R2B-VC4 | no fridge has doorL and doorR | §9 |
+| R2B-VC8, R2B-VC9, R3B-V3-05, R3B-V3-06 | `attach … unit` tried only the whole; several fields undefined (`becomes` keys, `roll.by`, emitter radius, `side`, `dist`, `off`, `call.prog`) | §2.1; §2.3; §2.4; §2.5; §3.2; §3.5 |
+| R2B-VC10, R3B-V3-09 | the world line hid mover grips and silently abbreviated `base` and `top` | §6.1 |
+| R3B-V3-08 | example 12's two-handed carry was prose only | example 12; §3.4; §3.5 |
+| NC-V1 | the validator mapped v1 fields and one `par`; nothing bound a streamed step | §6.4; §7.2; §3.5; §9 |
+| NC-V2, NC-F2 | the prompt never taught `%kind`; same-type movers printed alike (110 of 1,046 things) | §6.1; §6.2; §3.10; §6.4; §9 |
+| NC-V3 | tops other than the derived one had no names | §1.2; §1.3; §9 |
+| NC-V4, NC-V9, NC-V10, NC-V13 | 1c's failure path, LLM pass and click verb unclear; helpers, loops and computed metres ignored; names with `~`, `-` or spaces | §8.2; §8.5; §3.6; §4.2; §1.2 |
+| NC-V5, NC-V11 | a stale tab could save an old world back; what a bump deletes was vague | §4.8; §4.3; §7.2; §8; §9 |
+| NC-V6, NC-A3, NC-F1 | plain `top` rode the render height; landed and arrived things were not occupants | §1.3; §7.2; §9 |
+| NC-V7, NC-V8 | token rate read as measured; cap effect unstated; mock and dev console v1; early `call` undefined | §6.2; §6.4; §7.2 |
+| NC-V12, NC-V14 | a compatibility figure in the summary; decision 11(b) predated first-person arms | the summary; decision 11 |
+| NC-A2, MVP-F4 | example 3's cake, then the wedding cake (0.44 × 0.478 × 0.44 m), is small and holdable | the watermelon alone; the wedding cake leaves the set (§3.4; §7.4; §9; example 3; appendix A) |
+| NC-A4, NC-A5, NC-A6, NC-F4 | `pick_up` called without its needs; held placement contradicted itself | §4.4; examples 3, 9 and 12; §3.5; §1.3 |
+| NC-A7, NC-A9, NC-A10, NC-A12 | rigged toys unholdable; screens under a moved part didn't follow; size-reading places lacked the size class; the prefix fix sat in 1b | §2.2; §1.3, §3.5, §7.2, example 4; §4.2; §8.3 |
+| MVP-OWNER, MVP-L1 | a small set first, while the engine settles: at most 100 words covering every mechanism, example and Phase 2 showpiece | appendix A; the summary; principles 6 and 7; decision 1 |
+| MVP-L2 to MVP-L5 | general mechanisms, set-scoped commitments; v1 clicks, best-effort derivations and a smoke test for the rest; catalog-wide work as its own step; each step playable | principle 7; §1.2; §1.5; §2.2; §3.6; §8; §8.2; §8.4; §8.5; §9; §11 |
+| MVP-L6 to MVP-L8 | effort and decisions assumed the whole catalog; the doc must get shorter | §12; decisions 1 and 8; §8.5; FC18 |
+| MVP-COV | checking the set: the bench seats three; the store's top was its parapet; a typed house's walls vary by seed; "griffin" is a catalog word, "glass" none; tests named things outside the set; 5 of 12 bipeds reach the face, none a hat brim | example 2; §1.9; §9; example 15; §8.3; §7.4 |
+| MVP-S1, MVP-S2, MVP-F1, NC-V9 (bridge) | after 1b, v1 and traffic still named author sockets, and the smoke test could not pass strict | §1.2; §1.6; §7.2; §8.5; §9; §11 |
+| MVP-S3 to MVP-S7, MVP-F2, MVP-F3 | structure words read as figures; part and anchor names could clash; §7.7's lost sources; 1g's seeded traits; "clicks as before"; a roadmap quote | appendix A; §1.6; §3.2; §9; §7.7; §8.4; the summary; §8.1; §4.1 |
+
+## Appendix A. The MVP set
+
+The 89 catalog words (`figureKeys()` keys) Phase 1 commits to, chosen to cover every mechanism, body plan, worked example, fixture and Phase 2 showpiece, core mechanisms by two or more shapes. `scripts/mvp-set.json` lists each with the checklist items it covers (301 in all); tests, tools and jobs read it, never the engine. Eight are also structure words: typed, they build a structure (§1.9) whose generator, params and seed `mvp-set.json` pins for the contract test (§9), with anchors derived at run time, not locked; their namesake figures and clicks count like any others.
+
+| Word | Covers |
+|---|---|
+| you | avatar; combat |
+| man | avatar; reference body |
+| woman | avatar; clap, handshake |
+| boy | avatar; big head |
+| girl | avatar; rain dance |
+| baby | smallest person |
+| fairy | tiny winged biped; `shrink()` |
+| angel | big winged biped |
+| giant | 6.1 m; stomps a town |
+| farmer | villager: hat, flees fire, sword |
+| blacksmith | anvil top; crafting |
+| dolly | rigged toy, holdable |
+| dog | quad: eats, fetches, wags |
+| cat | quad: bows, flees |
+| horse | mount |
+| tabby | kit quad: mouth merges |
+| dragon | dragon rig |
+| duck | bird |
+| butterfly | six-legged bug |
+| spider | eight legs, no head; `uid` |
+| goldfish | fish |
+| snake | snake; `uid` |
+| ladybug | prop-rig creature |
+| toaster | slots, slider, setup, heat |
+| slice of bread | becomes toast |
+| toast | becomes burnt toast |
+| burnt toast | burn product |
+| cheese | melts; slice unit |
+| paper | sheet unit; ash |
+| smart phone | phone unit; sparks |
+| watermelon | refused; bitten |
+| cup | rim and handle |
+| ash | burn product |
+| snowball | melts; grows |
+| puddle | water; freezes |
+| microwave | inside, turntable, keypad |
+| refrigerator | door, freezer hint |
+| lamp | light in every look |
+| candle | hot flame; melts |
+| lantern | the set's only hook |
+| chair | seat |
+| bench | three slots; structure word: no seat |
+| stool | mover named `seat` |
+| sofa | three seats |
+| rock | sittable top |
+| bunk bed | two tops |
+| door | door |
+| wooden gate | mover named `door` |
+| steel gate | two leaves; wired |
+| french doors | two doors, one click |
+| dresser | drawers |
+| mailbox | inside, setup; structure word: two hinges |
+| laptop | lid; screen follows |
+| package | flaps; refs |
+| trapdoor | hatch |
+| photo booth | curtain |
+| leather jacket | zip |
+| box of chocolates | no openings |
+| camcorder | swinging screen |
+| light switch | toggle |
+| lever | pull |
+| door knob | turn |
+| button (mechanical) | press; in-game button |
+| car | four wheels, door |
+| kick scooter | stand; example 5 |
+| scooter | "e-scooter" |
+| hoverboard (real) | "hoverboard" |
+| hoverboard (sci-fi) | no wheels |
+| skateboard | stored upright |
+| biplane | propeller; `pilot` |
+| dump truck | six wheels; bed |
+| pool table | pockets |
+| declaration of independence | long piece id |
+| bottle | caught or broken |
+| tennis ball | thrown, fetched |
+| football | floor pick-up |
+| tree | part named `top`; burns |
+| bucket | puts fires out |
+| magnet | pulls metal |
+| nail | magnetic |
+| sword | blade, tip; combat |
+| piggy bank | failed fit |
+| hat | brim grip |
+| house | structure word: door, windows; burns |
+| well | structure word: slide, stretch, hinge |
+| lamppost | structure word: light joint |
+| wall | structure word (fence): no chest; brick piece |
+| fountain | structure word: shrink joint |
+| store | structure word (house): flat roof |
+
+**Coverage.**
+
+| Mechanism | Words |
+|---|---|
+| body plans and sizes | fairy, dolly, baby, man, giant; dog, tabby, horse; dragon, duck, butterfly, spider, goldfish, snake, ladybug |
+| anchors: renames, tops, merging | toaster, sofa, biplane, stool, tree; bunk bed, blacksmith; tabby |
+| openings and units | toaster, microwave, piggy bank, pool table; cheese, paper, smart phone, watermelon |
+| eight openers, four controls | door, laptop, trapdoor, dresser, package, steel gate, photo booth, leather jacket; light switch, lever, door knob, button (mechanical) |
+| seats and occupancy | chair, bench, stool, sofa, rock, horse |
+| 0, 2, 4 and 6 wheels | hoverboard (sci-fi), kick scooter, car, dump truck |
+| structures (typed) | house, store, mailbox, bench, well, lamppost, wall, fountain |
+| reactions | slice of bread, cheese, paper, smart phone, candle, snowball, puddle, bucket, bottle, magnet, nail |
+| reach and IK | man, boy, baby, woman; cup, tennis ball, football, watermelon; dog, cat, horse |
+| conversion | toaster, kick scooter, steel gate, french doors, button (mechanical), piggy bank |
+| minds and Phase 2 | farmer, dog, cat; giant, rock, sword, blacksmith, house |
+
+**Gaps.** No structure generator makes a spin joint, so a unit test covers §1.9's spin row. The set's clicks spawn eight words outside it (carrot, letter, mug, teddy bear, penny, cobweb, mouse, apple), which run best effort. Nothing breaks structures yet, so a giant's stomp breaks nothing before Phase 2.
