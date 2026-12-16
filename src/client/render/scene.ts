@@ -405,6 +405,7 @@ export class SceneView {
         fv.camPos = style === 'paper' && e.look !== 'paper' ? cam.pos : null;
         fv.priority = this.priorityOf(e, pos, camDist);
         fv.basePos = model.worldPos(e);
+        fv.drawYaw = model.renderYaw(e);
         // in another thing's socket (bread in a toaster): turn with the owner
         fv.heldFacing = null;
         fv.seated = false;

@@ -928,7 +928,7 @@ Repairs are **free and inline only**. Before the parse, a reference the model sp
 - **figure/sculpt.ts:** `standsApart` (:267-274) also keeps opener, control, wear and hand kinds apart, because programs pose them.
 - **figure/types.ts:** `FigPart.kind?`; `FigAct` (:59-62) gains `v2?: {setup?: Step2[]; click: Program[]}`, which `Engine.act` prefers (§3.6) and which the 1c codemod writes at each set word's entry through a new act.ts helper, `withProgram(fig, v2)`; at scale-out `setup` and `click` become v2 and the `v2` field goes (§8.5); the mover doc at :25 is corrected (slides move along the *parent* frame's axes, figure/math.ts:60).
 - **figure/items.ts:** `figureFor` tries the exact key before stripping articles (:344-347); `getFigure` (:309) consults the `FigureSource` overlay first (§4.4).
-- **client/app.ts:** the engine is seeded from the world, not `Date.now()` (:122); at the end of 1c, `engine.advance(dt)` with interpolation replaces `engine.update(dt)` (:470); contract check and reload; the dev console (:341-344) sends v2 steps, and its offline fallback, `resolveStepsLocally` (engine/resolve-local.ts), is deleted; the look reaches only the renderer (`setFiguresDrawn`, :197, :209).
+- **client/app.ts:** the engine is seeded from the world, not `Date.now()` (:122); from 1c the client sets `engine.fixedStep`, so `engine.update(dt)` runs `advance(dt)`, and drawing interpolates (§7.6); contract check and reload; the dev console (:341-344) sends v2 steps, and its offline fallback, `resolveStepsLocally` (engine/resolve-local.ts), is deleted; the look reaches only the renderer (`setFiguresDrawn`, :197, :209).
 - **client/app/state.ts:** a 409 `reload` on save (§4.8) reloads the page; other 409s load the server's copy as today (:161-166).
 - **client/traffic.ts:** its cars and passengers (:1232, :1301) are `local: true`; their wheels turn through the wheel helper, not a spin switched on above 0.3 m/s (:746-748); `seatSpots` (:1634-1667), also used by driving (client/drive.ts:205-282), returns seat anchors.
 - **client/render/figure/view.ts:** `Entity.rot` (§2.7) applies inside yaw and tilt (:249-251); locomotion clip and phase come from engine `clip`; the seated pose comes from the engine (§7.3) instead of the client-only `sit()` (:156-173), which today runs for bipeds only (:219); the airborne test becomes 0.25 × h instead of 0.35 m (:207); lights work in every look, not only cel (:220-223).
@@ -963,7 +963,7 @@ Speeds scale by Froude similarity: speed words (`walk` 1.4, `run` 4, tasks.ts:15
 
 ### 7.6 Determinism
 
-A fixed 30 Hz logic step sits behind `engine.fixedStep`: on for the server, the validation harness and tests in 1b, and for the client at the end of 1c, with render interpolation. Today the frame `dt` (client/app.ts:470) drives the scheduler (scheduler.ts:105-143), so identical commands can end in different places on different machines.
+A fixed 30 Hz logic step sits behind `engine.fixedStep`: on for the server, the validation harness and tests from 1b, and for the client from 1c, with render interpolation. Before each step `advance` notes where every top-level thing stands, and after a frame's steps it notes where they ended. Drawing (`WorldModel.renderPos`, `renderYaw`) slides a thing from the first to the second by `alpha`, the share of the next step real time has reached, and anything held moves with its holder. Only what the steps moved slides: a thing the client moves between steps (traffic, the car you drive) is drawn where it is, and a jump of more than 3 m is drawn at once. Part poses and reaches show at the step rate. Before 1c the frame `dt` (client/app.ts:470) drove the scheduler (scheduler.ts:105-143), so identical commands could end in different places on different machines.
 
 **What must be the same, and what makes it so:**
 
@@ -1036,6 +1036,22 @@ The step's mean fits the phone budget above without the kernel, and an offer que
 4. leaves angles, times and words alone.
 
 A program that fails validation gets an LLM-assisted rewrite from the v1 list, the anchors and the report, plus one repair turn; one that still fails is dropped and logged, and its thing loses that click. The piggy bank's penny, which fails the fit (§3.4), is the known case; a dry run at the start of 1c finds any others.
+
+**As built (1c).** `scripts/codemod-1c.ts` converted all 158 lists and 3 setups. They live in one file, `src/shared/figure/set-acts.ts`, keyed by word: written once by the codemod and edited by hand from then on. `getFigure` applies them with `withProgram` (figure/items.ts), and the v1 lists stay in the catalog entries until scale-out for the tools that read them. Beyond the four rules above:
+
+- an `operate` name resolves through `moversNamed` (engine/index.ts), the same matcher v1 uses, so a list is written only where a name reaches several movers (the gate's two leaves, the french doors, the package's flaps, the car's lights);
+- a socket that is its thing's only anchor of its type is named by type (`self@inside`), because a mirrored variant renames `insideR` to `insideL`;
+- poses in one `par` that share a move vector share a unit, so the scooter's deck and wheels move together;
+- a thing turning to face the player is dropped, as v1 dropped it at run time;
+- v2 `operate` writes no state when a mover is already where it is asked to go by default (the blacksmith's lit forge, `on` at rest).
+
+The validator, `scripts/lib/set-acts.ts` (run by tests/unit/set-acts.test.ts), does three things:
+
+- parses each program strictly;
+- runs it on the stock figure and the five contract variants, with §4.4's `any` codes failing;
+- compares each click on the stock figure with its v1 list: the same parts end in the same poses, the same movers in the same states, the same things in the world, the same lines said, and no outcome (`NO_SLOT`, `EMPTY`) that v1 did not have.
+
+One program needed a rewrite, and none was dropped. As predicted, the piggy bank's penny fails the slot fit: the catalog's penny is a pile of coins, 67 × 27 × 31 mm, against a 12 mm slot. Its click now drops a nickel (21 × 21 × 3 mm). The outcomes left on variants are physical: full-size bread does not fit a quarter-scale toaster (`NO_SLOT`, then `EMPTY`). In the browser, the phase1 demo's 80 things with acts went through three rounds of clicks on the client's fixed step with no strict warning. The demo's toaster starts empty on purpose, so that typing can load it (§8.4 1b), and clicking it empty notes `EMPTY` for its slots.
 
 ### 8.3 Audit bugs and fragilities
 
@@ -1364,7 +1380,7 @@ Any playful quadruped fetches any throw, and the soul API's `plan()` can later o
 7. **Can heat change a word?** (a) yes, through `becomes` (bread → toast, paper → ash); (b) looks only, and the word stays. *Recommendation: (a)*, with looks for in-between states; today's toaster act already turns bread into toast.
 8. **Unreachable gestures.** (a) salute falls back to the temple, the hat comes down to the hand, and the body crouches, stoops or bows to reach the floor; (b) fall back to the canned clip. *Recommendation: (a)*: it takes salutes from 5 to all 12 of the set's people (from 460 to all 549 in the catalog) and lets people pick things up from the floor (measured).
 9. **Gait fix.** (a) re-author the clips with a linear stance; (b) plant feet with IK every frame (about 1.2 ms for 20 walkers on desktop, estimate); (c) both, with IK only near the camera. *Recommendation: (a)*, adding (c) later if close-ups need it.
-10. **Client fixed step.** *Decided by the owner:* a fixed-rate game clock, like Minecraft's ticks (ours run at 30 Hz, the kernel every third tick, minds every eighth), on the client at the end of 1c after the phone check; it touches every client tween, and the server and tests get it first in 1b.
+10. **Client fixed step.** *Decided by the owner:* a fixed-rate game clock, like Minecraft's ticks (ours run at 30 Hz, the kernel every third tick, minds every eighth), on the client at the end of 1c after the phone check; it touches every client tween, and the server and tests got it first in 1b, and the client got it in 1c, with interpolation (§7.6).
 11. **First-person arms in IK verbs** (pick up, open). The engine runs the same reach and IK in every camera (client/ui/hud.ts:61), so outcomes and digests don't depend on it (§7.6). First person already draws the player's own arms and what they hold as a viewmodel (client/render/first-person.ts): an arms-only copy of the avatar, scaled to its eye height and posed by IK in a ready stance that is checked to keep the middle of the screen clear (client/render/figure/arm-stance.ts). (a) those arms follow the avatar's reaches, so the hand goes to the door handle on screen; (b) they keep their stance and only the result shows (the door opens, the ball is in the hand). *Recommendation: (b)* for Phase 1: no new work; (a) can follow without engine changes, since the stance's IK can take the reach's target.
 12. **The sprites look.** Today it switches the engine to treating things as pictures (transform.ts:29-33), so two players with different looks see different outcomes. (a) render-only: the engine always simulates the drawn model, and the sprites look draws pictures where it says; (b) retire the sprites look; (c) keep it as an engine mode, single-player only. *Recommendation: (a)*: it keeps the look and makes multiplayer and validation agree.
 13. **Who can vote programs out.** (a) a session opened with a new owner-only passcode is the owner, whose thumbs-down retires at once and whose thumbs-up pins, and other devices' votes (players share the app passcode) count through the Wilson rule; (b) owner votes only; (c) every vote equal. *Recommendation: (a)*: you keep control, and players still help find bad programs.

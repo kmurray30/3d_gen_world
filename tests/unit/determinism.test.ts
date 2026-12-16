@@ -20,6 +20,7 @@ import { makeEntity } from '../../src/shared/engine/make-entity';
 import { getFigure, withFigures } from '../../src/shared/figure/items';
 import { withProgram } from '../../src/shared/figure/act';
 import { DOOR_V2, LIGHT_SWITCH_V2, TOASTER_V2 } from './programs.fixtures';
+import { thing } from './program-helpers';
 import type { PathSpec } from '../../src/shared/terrain/field';
 import type { Step2 } from '../../src/shared/program/schema';
 import type { StepResolutions } from '../../src/shared/program/streamed';
@@ -270,6 +271,40 @@ describe('determinism', () => {
     frame.update(0.05);
     expect(frame.tick).toBe(1);
     expect(frame.time).toBe(0.05);
+  });
+
+  it('draws a moving thing between its last two steps (the client runs the fixed step from 1c on)', () => {
+    const e = thing('box', 'chair');
+    const engine = new Engine({ ...WORLD, entities: [e] });
+    engine.fixedStep = true;
+    const it = engine.world.get('box')!;
+    // a logic step moves it 0.3 m: 0.6 of the way into the next step it is drawn 0.6 of the way there
+    engine.advance(STEP_S);
+    const tick = engine.step.bind(engine);
+    engine.step = () => {
+      tick();
+      it.pos = [it.pos[0] + 0.3, 0, 0];
+      it.yaw = (it.yaw ?? 0) + 30;
+    };
+    engine.advance(STEP_S * 1.6);
+    expect(engine.world.drawAlpha).toBeCloseTo(0.6, 9);
+    expect(engine.world.renderPos(it)[0]).toBeCloseTo(0.3 - 0.3 * 0.4, 9);
+    expect(engine.world.renderYaw(it)).toBeCloseTo(it.yaw! - 30 * 0.4, 9);
+    // a jump of more than 3 m is drawn where it lands, never smeared across the world
+    engine.step = () => {
+      tick();
+      it.pos = [it.pos[0] + 10, 0, 0];
+    };
+    engine.advance(STEP_S);
+    expect(engine.world.renderPos(it)[0]).toBeCloseTo(it.pos[0], 9);
+    // a thing the client moves between steps (a car in traffic) is drawn where it is, never behind it
+    engine.step = () => {
+      tick();
+      it.pos = [it.pos[0] + 0.3, 0, 0];
+    };
+    engine.advance(STEP_S * 1.5);
+    it.pos = [it.pos[0] + 0.05, 0, 0];
+    expect(engine.world.renderPos(it)[0]).toBeCloseTo(it.pos[0], 9);
   });
 
   it('seeds every random stream from the world: its seed, else its slug', () => {

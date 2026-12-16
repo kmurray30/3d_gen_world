@@ -4,7 +4,7 @@ import { figureOfEntity, isSolidFigure } from './transform';
 import { getFigure } from '../figure/items';
 import { findPart, pieceFigure, restFacing } from '../figure/pose';
 import { reactionFor } from '../figure/anim';
-import type { Figure } from '../figure/types';
+import type { FigPart, Figure } from '../figure/types';
 import { v1AnchorName } from '../figure/anchors';
 import { entityProps } from '../props/figureProps';
 import { resolveFigureWord, unitLabel } from '../props/units';
@@ -319,26 +319,9 @@ export class Engine {
   private operateFigure(e: Entity, part: string, to?: string): boolean {
     const fig = figureOfEntity(e);
     if (!fig) return false;
-    const all = fig.parts.filter((p) => p.mover);
-    const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, '');
-    const match = (want: string) => {
-      const stem = want.replace(/s$/, '');
-      let f = all.filter((p) => norm(p.name) === want);
-      if (!f.length) f = all.filter((p) => norm(p.name).startsWith(stem));
-      if (!f.length) f = all.filter((p) => p.mover!.kind === stem || (stem === 'propeller' || stem === 'fan' || stem === 'rotor' || stem === 'engine' || stem === 'motor' ? p.mover!.kind === 'spin' : stem === 'lamp' || stem === 'light' ? p.mover!.kind === 'light' : false));
-      if (!f.length && (stem === 'all' || stem === 'it' || stem === 'everything')) f = all;
-      return f;
-    };
-    // "lever (in)" as the world line shows it, "front door", "the lid": the whole name, then each word, last first
-    const clean = part.toLowerCase().replace(/\(.*?\)/g, ' ').replace(/\b(the|a|an)\b/g, ' ').trim();
-    const tries = [norm(clean), ...clean.split(/[^a-z0-9]+/).filter((w) => w.length >= 2).reverse()].filter(Boolean);
-    let found: typeof all = [];
-    for (const want of tries) {
-      found = match(want);
-      if (found.length) break;
-    }
+    const found = moversNamed(fig, part);
     if (!found.length) return false;
-    const stateOf = (p: (typeof all)[number]) => (typeof e.state[`op_${p.name}`] === 'boolean' ? (e.state[`op_${p.name}`] as boolean) : !!p.mover!.on);
+    const stateOf = (p: FigPart) => (typeof e.state[`op_${p.name}`] === 'boolean' ? (e.state[`op_${p.name}`] as boolean) : !!p.mover!.on);
     const current = found.every(stateOf);
     const t = (to ?? 'toggle').toLowerCase();
     const ON = ['open', 'on', 'start', 'go', 'run', 'spin', 'out', 'lit', 'light', 'extend', 'pull', 'unlock'];
@@ -866,10 +849,13 @@ export class Engine {
     // a hair short of a whole step counts, so 20 frames of 1/20 s make 30 steps however the sums round
     while (this.acc >= STEP_S - 1e-9) {
       this.acc -= STEP_S;
+      this.world.markStep();
       this.step();
       n++;
     }
+    if (n) this.world.markStepped();
     this.alpha = Math.min(1, Math.max(0, this.acc / STEP_S));
+    this.world.drawAlpha = this.alpha;
     return n;
   }
 
@@ -1237,4 +1223,29 @@ export type { Bump } from './collide';
  *  unit rung ("slice of cheese" is `cheese#slice`), the order the server shares (design §2.7). */
 export function resolveFromFigure(word: string): WordResolution | null {
   return resolveFigureWord(word);
+}
+
+/**
+ * The mover parts an `operate` name reaches on a figure: the whole name ("lever (in)" as the world line shows
+ * it, "front door", "the lid"), then each word, last first; a plural stem reaches every part it starts ("gates").
+ * 1c's codemod resolved the set's names with this once (design §8.2); v1 acts and typed v1 steps still use it.
+ */
+export function moversNamed(fig: Figure, part: string): FigPart[] {
+  const all = fig.parts.filter((p) => p.mover);
+  const norm = (v: string) => v.toLowerCase().replace(/[^a-z0-9]+/g, '');
+  const match = (want: string) => {
+    const stem = want.replace(/s$/, '');
+    let f = all.filter((p) => norm(p.name) === want);
+    if (!f.length) f = all.filter((p) => norm(p.name).startsWith(stem));
+    if (!f.length) f = all.filter((p) => p.mover!.kind === stem || (stem === 'propeller' || stem === 'fan' || stem === 'rotor' || stem === 'engine' || stem === 'motor' ? p.mover!.kind === 'spin' : stem === 'lamp' || stem === 'light' ? p.mover!.kind === 'light' : false));
+    if (!f.length && (stem === 'all' || stem === 'it' || stem === 'everything')) f = all;
+    return f;
+  };
+  const clean = part.toLowerCase().replace(/\(.*?\)/g, ' ').replace(/\b(the|a|an)\b/g, ' ').trim();
+  const tries = [norm(clean), ...clean.split(/[^a-z0-9]+/).filter((w) => w.length >= 2).reverse()].filter(Boolean);
+  for (const want of tries) {
+    const found = match(want);
+    if (found.length) return found;
+  }
+  return [];
 }

@@ -1759,8 +1759,11 @@ class Operate2Task extends BaseTask {
       const v = OP_ON.includes(t) ? true : OP_OFF.includes(t) ? false : OP_UP.includes(t) ? !goesDown : OP_DOWN.includes(t) ? goesDown : !current;
       f = v ? 1 : 0;
     }
+    // a part's state, its mover's default (`on`) until something sets it: working it to what it already is writes nothing
+    const onAtRest = (part: string) => !!fig?.parts.find((p) => p.name === part)?.mover?.on;
     const setState = (part: string, v: boolean) => {
-      if (e.state[`op_${part}`] === v) return;
+      const was = e.state[`op_${part}`];
+      if ((typeof was === 'boolean' ? was : onAtRest(part)) === v) return;
       e.state[`op_${part}`] = v;
       engine.emit({ type: 'stateChange', id: e.id, key: `op_${part}`, value: v });
     };

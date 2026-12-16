@@ -35,7 +35,8 @@ export class Canvas {
   }
 
   /** Draw a sculpt into the tile at (ox, oy) of size s, seen from front-left and a little above. */
-  sculpt(sc: Sculpt, ox: number, oy: number, s: number, yawDeg = 35, pitchDeg = 18): void {
+  /** Returns where a point of the model's space lands in the tile (x, y) and its depth, for marking points on it. */
+  sculpt(sc: Sculpt, ox: number, oy: number, s: number, yawDeg = 35, pitchDeg = 18): (p: readonly number[]) => [number, number, number] {
     const P = sc.positions, N = sc.normals, Cc = sc.colors, I = sc.indices;
     const yaw = (yawDeg * Math.PI) / 180, pit = (pitchDeg * Math.PI) / 180;
     const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pit), sp = Math.sin(pit);
@@ -90,6 +91,11 @@ export class Canvas {
           }
         }
     }
+    return (p) => {
+      const x1 = p[0] * cy - p[2] * sy, z1 = p[0] * sy + p[2] * cy;
+      const y2 = p[1] * cp - z1 * sp, z2 = p[1] * sp + z1 * cp;
+      return [cx0 + x1 * k, cy0 - y2 * k, -z2];
+    };
   }
 
   png(file: string): void {

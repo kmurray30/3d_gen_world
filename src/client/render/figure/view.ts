@@ -91,6 +91,8 @@ export class FigureView {
   /** Set by the scene each frame: where the entity itself is, without the transient shakes and nudges of the
    *  rendered position. Walking is read from this, or a wobble would look like steps and turn the figure. */
   basePos: Vec3 | null = null;
+  /** The yaw to draw it at (its own, turned between the last two logic steps); its entity's when unset. */
+  drawYaw: number | undefined = undefined;
   /** Set by the scene for a thing sitting in another's socket: it turns with its owner (degrees), else null. */
   heldFacing: number | null = null;
   /** In a seat socket: it does not walk (the engine poses it sitting, figure/seated.ts). */
@@ -286,7 +288,7 @@ export class FigureView {
       this.paper2?.setOpacity(alpha);
       this.toon?.setOpacity(alpha);
     }
-    let yawDeg = e.yaw ?? 0;
+    let yawDeg = this.drawYaw ?? e.yaw ?? 0;
     if (flyDir) {
       // on paper the cutout stands along its flight path, mirrored to face the way it flies
       yawDeg = yawAlong(flyDir[0], flyDir[1]);

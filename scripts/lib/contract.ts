@@ -62,7 +62,8 @@ function variantFigures(v: ContractVariant, words: readonly string[], acts: Reco
     else if (v === 'mirrored') f = mirroredFigure(stock);
     else if (v === 'renamed') ({ fig: f, map } = renamedFigure(stock));
     renames.set(w, map);
-    const act = acts[w];
+    // the case's act, else the word's own (the set's click programs, design §8.2), renamed with the figure
+    const act = acts[w] ?? stock.act?.v2;
     if (act) f = withProgram(f, { ...(act.setup ? { setup: renameProgram(act.setup, map) } : {}), click: act.click.map((p) => renameProgram(p, map)) });
     if (f !== stock) figs.push({ ...f, key: w });
   }

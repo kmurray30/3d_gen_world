@@ -6,7 +6,8 @@ import { pieceFigure } from './pose';
 import type { Figure, Vec3 } from './types';
 import { Parts, bird, dragon, figure, person, quadruped, shadeHex } from './kit';
 import { catalog } from './catalog/registry';
-import { A, withAct, type ActDef } from './act';
+import { A, withAct, withProgram, type ActDef } from './act';
+import { SET_ACTS } from './set-acts';
 
 const SKIN = { light: '#f6d2b4', fair: '#f0c39f', tan: '#d9a173', brown: '#a8714a', deep: '#7a4b2e' };
 
@@ -375,6 +376,8 @@ export function getFigure(key: string): Figure | null {
   // the catalog builds figures under their own word; make sure the key matches what was asked for
   if (f.key !== key) f = { ...f, key };
   if (builders[key] && !f.act && BUILTIN_ACTS[key]) f = withAct(f, BUILTIN_ACTS[key]);
+  // the MVP set's words run their v2 click programs (design §8.2)
+  if (SET_ACTS[key] && f.act) f = withProgram(f, SET_ACTS[key]);
   cache.set(key, f);
   return f;
 }

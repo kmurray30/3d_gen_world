@@ -95,13 +95,15 @@ function runActNow(fig: Figure, perClick: number, frame?: (engine: Engine, label
     else if (ev.type === 'spawn' || ev.type === 'remove' || ev.type === 'morph' || ev.type === 'attach' || ev.type === 'pose' || ev.type === 'anim' || ev.type === 'effect')
       events.push(`${ev.type} ${'part' in ev ? ev.part : 'word' in ev ? ev.word : 'name' in ev ? ev.name : ev.id}`);
   });
-  const until = (id: string, max: number): number => {
+  // a word with v2 programs runs them, as the game does (engine.act and setupAct); others run their v1 lists
+  const v2 = fig.act?.v2;
+  const until = (id: string | null, max: number): number => {
     let t = 0;
     let done = false;
     const off = engine.on((ev) => {
       if (ev.type === 'scriptDone' && ev.id === id) done = true;
     });
-    while (!done && t < max) {
+    while (!(id ? done : !engine.busy) && t < max) {
       engine.update(0.05);
       t += 0.05;
     }
@@ -112,20 +114,23 @@ function runActNow(fig: Figure, perClick: number, frame?: (engine: Engine, label
   };
   const e = () => engine.world.get(LAB_ID)!;
   let setupEvents = 0;
-  if (fig.act?.setup?.length) {
+  if (v2 ? v2.setup?.length : fig.act?.setup?.length) {
     const n0 = events.length;
-    engine.run(engine.prepareAct(e(), fig.act.setup), 'lab_setup');
-    until('lab_setup', 15);
+    if (v2) engine.setupAct(LAB_ID);
+    else engine.run(engine.prepareAct(e(), fig.act!.setup!), 'lab_setup');
+    until(v2 ? null : 'lab_setup', 15);
     setupEvents = events.length - n0;
     e().state.act_setup = true;
   }
   if (frame) frame(engine, 'start');
   const clicks: ActRun['clicks'] = [];
-  (fig.act?.click ?? []).forEach((steps: Step[], i) => {
+  const lists: unknown[] = v2 ? v2.click : (fig.act?.click ?? []);
+  lists.forEach((steps, i) => {
     at = `click ${i + 1}`;
     const n0 = events.length;
-    const id = `lab_click_${i}`;
-    engine.run(engine.prepareAct(e(), steps), id);
+    const id = v2 ? null : `lab_click_${i}`;
+    if (v2) engine.act(LAB_ID);
+    else engine.run(engine.prepareAct(e(), steps as Step[]), id!);
     if (frame && perClick > 0) {
       // sample the click at even moments: first find its length on a copy of time, then replay is not possible,
       // so take frames as it runs, every `gap` seconds
@@ -137,7 +142,7 @@ function runActNow(fig: Figure, perClick: number, frame?: (engine: Engine, label
       const gap = 0.6;
       let next = gap;
       let taken = 0;
-      while (!done && t < 15) {
+      while (!(id ? done : !engine.busy) && t < 15) {
         engine.update(0.05);
         t += 0.05;
         if (t >= next && taken < perClick - 1) {

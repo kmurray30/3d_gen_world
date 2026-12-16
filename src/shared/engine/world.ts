@@ -1,6 +1,7 @@
 import type { Entity, PlayerState, TimeOfDay, Vec3, World } from '../types';
 import { MAX_ENTITIES, WORLD_RADIUS, worldRadius } from '../types';
 import { figureOfEntity, parentAnchor, worldPos } from './transform';
+import { lerpAngle } from './facing';
 import { authorSocket } from '../figure/anchors';
 import { openingRot } from '../props/units';
 import { bindPoseHost, type ClipState, type IkHold, type PoseHost } from '../figure/pose';
@@ -53,6 +54,14 @@ export class WorldModel implements PoseHost {
 
   /** How many things the world may hold. */
   readonly cap: number;
+
+  /** How far real time has got into the next 30 Hz logic step (0..1), and where each top-level thing stood before
+   *  the last one: drawing slides between the two, so motion on the fixed step is smooth at any frame rate. Only
+   *  what the steps moved slides: a thing the client moves each frame (traffic, the car you drive) is drawn where
+   *  it is. 1 (no sliding) unless the engine runs `advance`. */
+  drawAlpha = 1;
+  /** Per top-level thing: where it stood before the last logic step (p, yaw) and after it (q, qyaw). */
+  private readonly before = new Map<string, { p: Vec3; yaw: number | undefined; q: Vec3; qyaw: number | undefined }>();
 
   constructor(world: World) {
     this.slug = world.slug;
@@ -160,6 +169,7 @@ export class WorldModel implements PoseHost {
     }
     this.entities.delete(id);
     this.transient.delete(id);
+    this.before.delete(id);
     return orphans;
   }
 
@@ -171,11 +181,74 @@ export class WorldModel implements PoseHost {
     return worldPos(e, (id) => this.entities.get(id));
   }
 
-  /** Rendered position: world position plus the transient offset. */
+  /** Before a logic step: note where each top-level thing stands (and forget it for things held by another,
+   *  so one let go never slides from where it was picked up). */
+  markStep(): void {
+    for (const e of this.entities.values()) {
+      if (e.parent) {
+        this.before.delete(e.id);
+        continue;
+      }
+      let b = this.before.get(e.id);
+      if (!b) this.before.set(e.id, (b = { p: [0, 0, 0], yaw: undefined, q: [NaN, 0, 0], qyaw: undefined }));
+      b.p[0] = e.pos[0];
+      b.p[1] = e.pos[1];
+      b.p[2] = e.pos[2];
+      b.yaw = e.yaw;
+    }
+  }
+
+  /** After the logic steps of a frame: note where each top-level thing ended them. */
+  markStepped(): void {
+    for (const [id, b] of this.before) {
+      const e = this.entities.get(id);
+      if (!e) continue;
+      b.q[0] = e.pos[0];
+      b.q[1] = e.pos[1];
+      b.q[2] = e.pos[2];
+      b.qyaw = e.yaw;
+    }
+  }
+
+  /** Where a top-level thing slides from, if the steps moved it and nothing has since. */
+  private slideOf(r: Entity): { p: Vec3; yaw: number | undefined; q: Vec3; qyaw: number | undefined } | undefined {
+    const b = this.before.get(r.id);
+    return b && b.q[0] === r.pos[0] && b.q[1] === r.pos[1] && b.q[2] === r.pos[2] && b.qyaw === r.yaw ? b : undefined;
+  }
+
+  /** The top-level thing an entity hangs from (itself when it hangs from nothing). */
+  private rootOf(e: Entity): Entity {
+    let cur = e;
+    for (let d = 0; d < 6 && cur.parent; d++) {
+      const p = this.entities.get(cur.parent);
+      if (!p) break;
+      cur = p;
+    }
+    return cur;
+  }
+
+  /** Rendered position: world position plus the transient offset, slid back toward where its top-level thing
+   *  stood before the last logic step by what is left of the step (a jump of more than 3 m is drawn at once). */
   renderPos(e: Entity): Vec3 {
     const p = this.worldPos(e);
     const t = this.transient.get(e.id);
-    return t ? [p[0] + t.ofs[0], p[1] + t.ofs[1], p[2] + t.ofs[2]] : p;
+    if (t) (p[0] += t.ofs[0]), (p[1] += t.ofs[1]), (p[2] += t.ofs[2]);
+    if (this.drawAlpha < 1) {
+      const r = this.rootOf(e);
+      const b = this.slideOf(r);
+      if (b) {
+        const dx = b.p[0] - r.pos[0], dy = b.p[1] - r.pos[1], dz = b.p[2] - r.pos[2];
+        const k = 1 - this.drawAlpha;
+        if (dx * dx + dy * dy + dz * dz < 9) (p[0] += dx * k), (p[1] += dy * k), (p[2] += dz * k);
+      }
+    }
+    return p;
+  }
+
+  /** Rendered yaw of a top-level thing, turned between the last two logic steps; a held thing's own. */
+  renderYaw(e: Entity): number | undefined {
+    const b = this.drawAlpha < 1 && !e.parent ? this.slideOf(e) : undefined;
+    return b && b.yaw !== undefined && e.yaw !== undefined ? lerpAngle(b.yaw, e.yaw, this.drawAlpha) : e.yaw;
   }
 
   trans(id: string): Transient {

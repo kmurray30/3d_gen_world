@@ -19,7 +19,7 @@ import { generate } from '../structure/index';
 import { townBuilding } from '../structure/gen/house';
 import { structureEntity } from '../structure/entity';
 import { makeEntity, type SpriteResolver } from '../engine/make-entity';
-import { Engine } from '../engine/index';
+import { withSetups } from '../engine/setups';
 import { getFigure } from '../figure/items';
 import { PLACES, type PlaceId, type Zone } from './places';
 import { assignVenues, townItem, type Tag, type TownItem, type TownWord } from './items';
@@ -743,21 +743,10 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
     town: { half: size, lots, streets, plaza, sea: { z: seaZ } },
   };
   // 11. acts that set things up (bread in the toaster, milk in the fridge) run once in a headless engine
-  const engine = new Engine(world);
-  engine.fixedStep = true;
-  engine.idle.enabled = false;
-  let setups = 0;
-  for (const e of world.entities) if (!e.structure && engine.setupAct(e.id)) setups++;
-  if (setups) for (let t = 0; t < 6; t += 0.1) engine.update(0.1);
-  const out = engine.world.toWorld() as World & { town: TownMap };
+  const out = withSetups(world);
+  // everything the town stands up stays, setups or not
+  for (const e of out.entities) if (!e.structure) e.state.stay = true;
   out.town = world.town;
-  const before = new Set(world.entities.map((e) => e.id));
-  for (const e of out.entities) {
-    if (e.structure) continue;
-    e.state.stay = true;
-    // what a setup made (the bread in a toaster) is marked, so the town's own things can be told apart
-    if (!before.has(e.id)) e.state.setup = true;
-  }
   return out;
 }
 

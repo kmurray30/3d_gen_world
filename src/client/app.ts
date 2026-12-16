@@ -124,6 +124,9 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   let busy = false;
   // seeded by the world (its seed, else its slug), so every client of a world draws the same random numbers
   const engine = new Engine(world);
+  // logic runs in fixed 1/30 s steps however long frames are, as on the server and in the validation harness, so
+  // the same commands end in the same places on every machine; drawing slides between steps (design §7.6)
+  engine.fixedStep = true;
   // figures read their walk cycle and wheel turns from the engine's moves
   setTransientSource((id) => engine.world.transient.get(id));
   sounds = new GameSounds(engine);
