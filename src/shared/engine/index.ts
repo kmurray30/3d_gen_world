@@ -60,6 +60,9 @@ export type EngineEventBody =
   | { type: 'pose'; id: string; part: string }
   /** A whole-body move or gesture starting (for its sound). */
   | { type: 'anim'; id: string; name: string; times: number }
+  /** A reach with the arms (IK) starting: `to` is what it reaches for (an entity or anchor reference), none for a
+   *  point. For traces and sounds; the renderer reads the pose itself. */
+  | { type: 'reach'; id: string; hand: string; to?: string }
   /** Something could not be done as written: a coded warning (codes.ts). */
   | { type: 'warn'; code: WarnCode; msg: string };
 

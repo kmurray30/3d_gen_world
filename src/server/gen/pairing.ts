@@ -222,6 +222,7 @@ export function playTriple(t: Pick<Triple, 'actor' | 'verb' | 'target' | 'roles'
         while (engine.busy && play.seconds < limit) {
           engine.step();
           play.seconds += STEP_S;
+          farthest(engine, before);
         }
         play.completed = !engine.busy;
         if (!play.completed) play.warnings.push({ code: 'TIMEOUT', msg: `${t.verb} still running after ${limit} s` });
@@ -245,6 +246,18 @@ interface Snap {
   pos: Vec3;
   parent?: string;
   word: string;
+  /** The farthest it got from where it started while the program ran (a roll there and back ends where it began). */
+  far?: number;
+}
+
+function farthest(engine: Engine, before: Map<string, Snap>): void {
+  for (const [id, b] of before) {
+    const e = engine.world.get(id);
+    if (!e) continue;
+    const p = engine.world.worldPos(e);
+    const d = Math.hypot(p[0] - b.pos[0], p[1] - b.pos[1], p[2] - b.pos[2]);
+    if (d > (b.far ?? 0)) b.far = d;
+  }
 }
 
 function snapshot(engine: Engine): Map<string, Snap> {
@@ -291,6 +304,9 @@ function traceOf(engine: Engine, before: Map<string, Snap>, events: EngineEvent[
       case 'anim':
         add(`${name(ev.id)} plays ${ev.name}`);
         break;
+      case 'reach':
+        add(`${name(ev.id)} reaches ${ev.hand === 'both' ? 'both hands' : ev.hand === 'mouth' ? 'its mouth' : 'a hand'} to ${ev.to ? name(ev.to) : 'a point'}`);
+        break;
       case 'effect':
         add(`effect ${ev.name}${ev.id ? ` on ${name(ev.id)}` : ''}`);
         break;
@@ -314,11 +330,27 @@ function traceOf(engine: Engine, before: Map<string, Snap>, events: EngineEvent[
     const d = Math.hypot(p[0] - b.pos[0], p[1] - b.pos[1], p[2] - b.pos[2]);
     const parent = e.parent !== b.parent ? (e.parent ? ` and is now on ${name(e.parent)}${e.anchor ? ` (${e.anchor})` : ''}` : ' and was let go') : '';
     if (d > 0.05 || parent) add(`${name(id)} moved ${d.toFixed(1)} m${Math.abs(p[1] - b.pos[1]) > 0.1 ? `, ${p[1] > b.pos[1] ? 'up' : 'down'} ${Math.abs(p[1] - b.pos[1]).toFixed(1)} m` : ''}${parent}`);
+    else if ((b.far ?? 0) > 0.3) add(`${name(id)} went ${b.far!.toFixed(1)} m out and came back`);
   }
   return lines.slice(0, MAX_TRACE);
 }
 
 /* ----- judging and the report ----- */
+
+/** Verbs whose plain reading is "goes over to": the judge otherwise reads "horse, run, man" as running at him. */
+const APPROACH: Record<string, string> = { walk: 'walks over to', run: 'runs over to', approach: 'goes up to', fly: 'flies over to', swim: 'swims over to' };
+
+/** A triple as a plain sentence for the judge: who does what to whom, and when the actor plays no role (the thing
+ *  does the verb by itself), that the actor only sets it off. */
+export function pairingSentence(t: Pick<Triple, 'actor' | 'verb' | 'target' | 'roles'>): string {
+  const the = (w: string) => (w === 'you' ? 'the player' : `the ${w}`);
+  const verb = t.verb.replace(/_/g, ' ');
+  const parts = new Set(Object.values(t.roles));
+  if (!parts.has('actor')) return `${the(t.actor)} sets off ${the(t.target)}, which does "${verb}" by itself`;
+  if (t.roles.self === 'actor' && APPROACH[t.verb]) return `${the(t.actor)} ${APPROACH[t.verb]} ${the(t.target)}`;
+  if (t.roles.self === 'target') return `${the(t.target)} does "${verb}" with ${the(t.actor)}`;
+  return `${the(t.actor)} does "${verb}" to ${the(t.target)}`;
+}
 
 export interface Case extends Triple {
   play: Play;
@@ -405,7 +437,7 @@ export async function runPairing(o: PairingOptions): Promise<PairingReport> {
   let unanswered = 0;
   const ask = async (list: Case[]): Promise<Case[]> => {
     if (!o.provider.complete) throw new Error(`the provider ${o.provider.name} cannot judge (no complete())`);
-    const items: JudgeItem[] = list.map((c) => ({ id: c.i, actor: c.actor, verb: c.verb, target: c.target, trace: c.play.trace }));
+    const items: JudgeItem[] = list.map((c) => ({ id: c.i, actor: c.actor, verb: c.verb, target: c.target, what: pairingSentence(c), trace: c.play.trace }));
     calls++;
     let text = '';
     try {

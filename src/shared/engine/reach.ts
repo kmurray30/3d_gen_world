@@ -169,7 +169,11 @@ class IkReach implements Task {
       this.counted = true;
     }
     this.inner.started = true;
-    if (this.inner.start()) return true;
+    if (this.inner.start()) {
+      const a = this.inner.args;
+      if (!a.back) this.engine.emit({ type: 'reach', id: this.entity, hand: a.hand, ...(typeof a.target === 'string' ? { to: a.target } : {}) });
+      return true;
+    }
     this.end();
     return false;
   }

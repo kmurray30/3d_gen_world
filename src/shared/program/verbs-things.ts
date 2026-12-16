@@ -538,7 +538,7 @@ export const PUSH: Program = {
   v: 2,
   class: 'shared',
   verb: 'push',
-  roles: { self: { anchors: ['hand:l', 'hand:r'] }, target: {} },
+  roles: { self: { anchors: ['hand:l', 'hand:r', 'chest'] }, target: {} },
   steps: [
     {
       op: 'if',

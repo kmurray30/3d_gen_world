@@ -22,6 +22,8 @@ export interface JudgeItem {
   actor: string;
   verb: string;
   target: string;
+  /** The pairing as a plain sentence ("the horse runs over to the man"), so the judge reads the verb as meant. */
+  what?: string;
   trace: string[];
 }
 

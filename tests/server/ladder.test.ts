@@ -305,9 +305,9 @@ describe('validation (§4.4)', () => {
     expect(report.issues).toEqual([{ subject: 'man', code: 'POSTCONDITION', msg: 'rain: no rain effect played' }]);
   });
 
-  it('passes the static checks on the verb library, but for push (which reads a chest it does not need)', () => {
+  it('passes the static checks on the whole verb library', () => {
     const failing = LIBRARY.filter((p) => staticCheck(p, callables).length).map((p) => p.verb);
-    expect(failing).toEqual(['push']);
+    expect(failing).toEqual([]);
   });
 });
 

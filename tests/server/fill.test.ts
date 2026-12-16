@@ -5,7 +5,7 @@
  * to its caps; and the routes' shapes, the fill's behind the owner check.
  */
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
 import { createApp } from '../../src/server/app';
 import { Db } from '../../src/server/db';
@@ -23,6 +23,17 @@ const filler = (o: { model?: string } = {}) => {
   return { db, ladder, f: new Filler({ db, ladder }) };
 };
 const row = (rows: OfferRow[], verb: string) => rows.find((r) => r.verb === verb);
+
+// The fill needs a library program that fails on its cast: put back push's old bug (it read self@chest without
+// declaring the anchor) for this file.
+const pushSelf = PUSH.roles.self as { anchors?: string[] };
+const pushAnchors = pushSelf.anchors;
+beforeAll(() => {
+  pushSelf.anchors = ['hand:l', 'hand:r'];
+});
+afterAll(() => {
+  pushSelf.anchors = pushAnchors;
+});
 
 describe('offer coverage (§8.4 1f)', () => {
   it('lists the offers on a word with the program each plays, validated on its cast and stored once', () => {
