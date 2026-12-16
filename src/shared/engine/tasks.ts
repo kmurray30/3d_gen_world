@@ -5,6 +5,8 @@ import { figureOfEntity, isSolidFigure, topPoint } from './transform';
 import { AnchorError, anchorsStrict, parseAnchorRef, resolveAnchor, v1AnchorName, type AnchorType, type FigAnchor } from '../figure/anchors';
 import { findPart, restFacing } from '../figure/pose';
 import { GESTURE_SECONDS, isGesture } from '../gestures';
+import { clipForGesture } from '../figure/anim';
+import { endTravel, gaitSpeed, travel } from './gait';
 import { DEG, clamp, dir2, easeIn, easeInOut, easeOut, easeOutBack, lerp } from './math';
 import { bodyHeight, footprintRadius, renderHeight, massClassFor } from './sizing';
 import { DIST_M, resolveOverlap, resolvePlace, stopAtEdge, supportAt, walkSurfaceAt } from './place';
@@ -171,8 +173,10 @@ class MoveTask extends BaseTask {
     this.engine.world.detach(e.id);
     const kind = e.kind;
     const defaultSpeed = kind === 'animal' ? 2.2 : kind === 'human' || kind === 'humanoid' ? 1.4 : 2.5;
-    this.speed = this.action.speed ? SPEED_M[this.action.speed] : defaultSpeed;
     this.style = this.action.style ?? (kind === 'animal' || kind === 'human' || kind === 'humanoid' ? 'walk' : 'slide');
+    // speeds are a man's: a walker's are scaled to its legs (Froude, §7.5); flying keeps them
+    const fly = this.style === 'fly' || this.action.speed === 'fly';
+    this.speed = gaitSpeed(e, this.action.speed ? SPEED_M[this.action.speed] : defaultSpeed, fly ? 'fly' : this.style);
     if (this.style === 'fly' && !this.action.speed) this.speed = 3;
     const to = this.action.to;
     const target = to.of !== 'player' ? this.engine.world.get(to.of) : undefined;
@@ -258,6 +262,7 @@ class MoveTask extends BaseTask {
       e.pos[0] = this.dest[0];
       e.pos[2] = this.dest[2];
       e.pos[1] = this.dest[1];
+      if (dist > 1e-6) travel(this.engine, e, dist * this.ahead(e, dx / dist, dz / dist), dt, this.style);
       this.finish();
       return true;
     }
@@ -269,7 +274,11 @@ class MoveTask extends BaseTask {
     const tr = w.trans(e.id);
     this.phase += dt;
     const h = renderHeight(e);
-    if (this.style === 'walk') {
+    // wheels roll and a walker steps by the distance gone; one that animates its own travel needs no bob
+    if (travel(this.engine, e, step * this.ahead(e, dx / dist, dz / dist), dt, this.style)) {
+      tr.ofs[1] = 0;
+      tr.sq = 1;
+    } else if (this.style === 'walk') {
       tr.ofs[1] = Math.abs(Math.sin(this.phase * 9)) * Math.min(0.08, h * 0.05);
       tr.sq = 1 + Math.sin(this.phase * 18) * 0.02;
     } else if (this.style === 'hop') {
@@ -280,11 +289,20 @@ class MoveTask extends BaseTask {
     }
     return false;
   }
+  /** How much of a step along (x, z) goes the way it faces: all of it when it turns to face where it goes, the
+   *  share ahead (negative backing up) when it keeps its facing. */
+  private ahead(e: Entity, x: number, z: number): number {
+    const fig = this.keepYaw && isSolidFigure(e) ? figureOfEntity(e) : null;
+    if (!fig) return 1;
+    const f = restFacing(e, fig) * DEG;
+    return Math.sin(f) * x + Math.cos(f) * z;
+  }
   private finish(): void {
     const e = this.e;
     const tr = this.engine.world.trans(e.id);
     tr.ofs[1] = 0;
     tr.sq = 1;
+    endTravel(this.engine, e.id);
     const w = this.engine.world;
     if (this.attachOnArrive && this.chase && w.has(this.chase.id)) {
       w.attach(e.id, this.chase.id, '@top');
@@ -302,6 +320,7 @@ class MoveTask extends BaseTask {
     tr.ofs[1] = 0;
     tr.sq = 1;
     delete tr.walk;
+    endTravel(this.engine, this.e.id);
   }
 }
 
@@ -605,7 +624,11 @@ function animTask(action: AnimAction, engine: Engine): Task {
         if (w.has(action.id)) w.trans(action.id).gesture = { name, t: k * dur, dur };
       },
       () => {
-        if (!w.has(action.id)) return false;
+        const e = w.get(action.id);
+        if (!e) return false;
+        // a code-drawn figure plays the gesture's clip: one its rig lacks is a coded warning (§1.6)
+        const fig = figureOfEntity(e);
+        if (fig && !clipForGesture(fig, name)) engine.warn('NO_CLIP', `${e.word} has no clip for the gesture "${name}"`);
         engine.emit({ type: 'anim', id: action.id, name, times });
         return true;
       },
