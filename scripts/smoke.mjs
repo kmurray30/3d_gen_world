@@ -2,16 +2,21 @@
 import { chromium, devices } from 'playwright';
 import fs from 'node:fs';
 
-const url = process.argv[2] ?? 'http://localhost:8787/';
+// ?preset skips the start screen; the page sets window.__game once a world is up
+const url = new URL('?preset=village', process.argv[2] ?? 'http://localhost:8787/').href;
+const out = process.argv[3] ?? 'test-results/smoke';
+fs.mkdirSync(out, { recursive: true });
 const executablePath = process.env.PW_CHROMIUM ?? (fs.existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined);
 const browser = await chromium.launch({ executablePath, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
-const pos = (page) => page.evaluate(() => window.__game.world.player.pos.map((v) => +v.toFixed(2)));
+const pos = (page) => page.evaluate(() => window.__game.engine.world.player.pos.map((v) => +v.toFixed(2)));
+const ready = (page) => page.waitForFunction(() => !!window.__game, null, { timeout: 30000 });
 
 {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 720 } })).newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
   await page.goto(url, { waitUntil: 'networkidle' });
+  await ready(page);
   await page.waitForTimeout(500);
   const before = await pos(page);
   await page.keyboard.down('KeyW');
@@ -27,6 +32,7 @@ const pos = (page) => page.evaluate(() => window.__game.world.player.pos.map((v)
   const context = await browser.newContext({ ...devices['iPhone 14'] });
   const page = await context.newPage();
   await page.goto(url, { waitUntil: 'networkidle' });
+  await ready(page);
   await page.waitForTimeout(500);
   const before = await pos(page);
   // joystick drag on the left side: push "forward" for ~600ms
@@ -41,6 +47,6 @@ const pos = (page) => page.evaluate(() => window.__game.world.player.pos.map((v)
   await touch('touchEnd', 80, 360);
   const after = await pos(page);
   console.log('iphone joystick:', before, '->', after);
-  await page.screenshot({ path: '/tmp/claude-0/-home-user-3d-gen-world/0b6987f9-f800-54d3-8b27-066edc9910d1/scratchpad/shots/iphone2.png' });
+  await page.screenshot({ path: `${out}/iphone.png` });
 }
 await browser.close();
