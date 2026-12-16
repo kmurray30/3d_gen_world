@@ -35,6 +35,8 @@ export interface ThingProps {
   mat?: string;
   /** The part name of one unit (§2.7), e.g. `slice`; the unit's own key is `<word>#<unit>`. */
   unit?: string;
+  /** kg at the figure's own size (§2.2). */
+  mass?: number;
 }
 
 /** What a reference names in the world. */
@@ -388,6 +390,25 @@ function entityOf(engine: Engine, script: Script | null, role: string): Entity |
   return got.ids[0] ? engine.world.get(got.ids[0]) : undefined;
 }
 
+/** How much a body can pick up and carry in its arms: this share of its own mass (a 78 kg man about 31 kg, a
+ *  36 kg boy about 14 kg). */
+export const LIFT_SHARE = 0.4;
+
+/** An entity's mass in kg: its props' mass at its figure's own size, times the cube of how much bigger it is drawn
+ *  (a watermelon drawn twice the size weighs 8 times as much). Unknown props weigh 1 kg. */
+export function massOf(engine: Engine, e: Entity): number {
+  const m = engine.props(e)?.mass ?? 1;
+  const k = e.scale || 1;
+  return m * k * k * k;
+}
+
+/** Whether `by` can pick `item` up: a holdable thing (one hand, or both arms when wider than the chest, §2.1)
+ *  no heavier than LIFT_SHARE of `by`'s own mass. */
+export function canLift(engine: Engine, by: Entity, item: Entity): boolean {
+  if (by.id === item.id || !(engine.props(item)?.flags ?? []).includes('holdable')) return false;
+  return massOf(engine, item) <= LIFT_SHARE * massOf(engine, by);
+}
+
 /** Whether a condition holds on the live world. A reference to nothing is false (test fields, §3.2). */
 export function evalCond(engine: Engine, script: Script | null, c: Cond): boolean {
   if ('not' in c) return !evalCond(engine, script, c.not);
@@ -439,6 +460,11 @@ export function evalCond(engine: Engine, script: Script | null, c: Cond): boolea
   if ('mat' in c) {
     const e = entityOf(engine, script, c.mat);
     return !!e && engine.props(e)?.mat === c.is;
+  }
+  if ('liftable' in c) {
+    const item = entityOf(engine, script, c.liftable);
+    const by = entityOf(engine, script, c.by);
+    return !!item && !!by && canLift(engine, by, item);
   }
   if ('held' in c) {
     const item = entityOf(engine, script, c.held);

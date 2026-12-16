@@ -32,7 +32,7 @@ import { toWorldAxes } from '../figure/pose';
 import { principalExtents } from '../props/units';
 import { movers, stateKey } from '../structure/joints';
 import { rigOf } from '../program/bind';
-import { anchorSetOf, itemExtents } from '../program/rel';
+import { anchorSetOf, canLift, itemExtents } from '../program/rel';
 import { figureOfEntity } from './transform';
 import { slotsOf } from './occupancy';
 import { crownHeight } from './sizing';
@@ -40,7 +40,7 @@ import { DEG, rotateY } from './math';
 import { PRIMARY_KINDS } from './tasks';
 
 export type OfferClass = 'act' | 'interact' | 'evil';
-export type OfferWhy = 'no_slot' | 'too_big' | 'unreachable' | 'busy' | 'state';
+export type OfferWhy = 'no_slot' | 'too_big' | 'too_heavy' | 'unreachable' | 'busy' | 'state';
 
 export interface Offer {
   /** Stable: `${verb}:${target}:${anchor ?? ''}`. */
@@ -445,8 +445,10 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
       const holder = holderOf(engine, thing);
       if (holder && holder.id !== c.actor?.id) return { why: 'busy', ...at };
       if (c.held.length) return { why: 'busy', ...at };
+      // too big to get the arms round (a chair is not, for a boy), else too heavy for them (§2.1: 0.4 of their mass)
       const ext = itemExtents(thing);
-      if (Math.max(ext[0], ext[1], ext[2]) > 0.6 * c.height) return { why: 'too_big', ...at };
+      if (Math.max(ext[0], ext[1], ext[2]) > 0.8 * c.height) return { why: 'too_big', ...at };
+      if (c.actor && !canLift(engine, c.actor, thing)) return { why: 'too_heavy', ...at };
       return handReach() ? { why: 'unreachable', ...at } : at;
     }
     case 'eat': {

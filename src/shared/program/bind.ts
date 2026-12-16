@@ -131,6 +131,7 @@ export function condRefs(c: Cond, out: RefUse[] = []): RefUse[] {
   else if ('has' in c) out.push({ ref: c.has, cls: 'entity' });
   else if ('mat' in c) out.push({ ref: c.mat, cls: 'entity' });
   else if ('held' in c) out.push({ ref: c.held, cls: 'entity' }, { ref: c.by, cls: 'entity' });
+  else if ('liftable' in c) out.push({ ref: c.liftable, cls: 'entity' }, { ref: c.by, cls: 'entity' });
   else if ('state' in c) out.push({ ref: c.state, cls: 'entity' });
   else if ('meter' in c) out.push({ ref: c.meter, cls: 'entity' });
   else if ('cmp' in c) c.cmp.forEach((x) => typeof x === 'object' && lenRefs(x as Len, out));

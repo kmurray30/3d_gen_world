@@ -21,6 +21,19 @@ const BODY_POINTS: Array<[string, string]> = [
  * version so the provider can cache it; all dynamic content (the world, the target, the command) goes in the user
  * message.
  */
+/** The shared verbs a typed command can call, with what each role is (every library verb has a line, §6.2). */
+const CALL_VERB_ROLES: Record<string, string> = {
+  sit: 'sit {self: who sits, target: what they sit on}',
+  open: 'open {self: who, target: the door, lid or drawer\'s thing}',
+  close: 'close {self: who, target: the thing}',
+  pick_up: 'pick_up {self: who, item: the thing}',
+  eat: 'eat {self: who eats, item: the food}',
+  insert: 'insert {self: the thing with slots, item: what goes in}',
+  toast: 'toast {self: the toaster}',
+};
+const CALL_VERBS = Object.values(CALL_VERB_ROLES).join('; ');
+export const _callVerbs = CALL_VERB_ROLES;
+
 export function buildSystemPrompt(vocab: Vocab): string {
   const byType = vocab.byType();
   const group = (title: string, words: string[]) => `${title} (${words.length}): ${words.join(', ')}`;
@@ -34,7 +47,7 @@ Every object is strict: a field not listed here, a misspelt field or a value out
 
 THE WORLD LINE: each thing the player can see is one line, nearest first:
 - toaster_1: toaster | 2m ahead | size 0.21x0.36x0.18m | anchors: slot(slot, free), slot2(slot, 1/1), sliderL(slider, 0, lever), base, top | is: electric, conductive | does: insert, toast
-size is height x width x depth in metres. anchors are the places and handles a step can name on the thing: name(type, state, part). The name is what you write after the dot (toaster_1.slot2); the type is what you write after @ (toaster_1@slot); a place shows free or taken/slots (1/1 is full); a moving part's anchor shows how far it is worked (0 = closed, in, off; 1 = open, out, on) and the part it moves (sliderL moves the lever). An anchor printed without brackets is named after its type (base, top). is: lists what it is made of and how it behaves; does: lists what it knows how to do (a hint: write the steps for it yourself). parts: lists pieces that come off, and for a building its moving pieces with their state; part(off) is off already. A building line ends with its generator and parameters.
+size is height x width x depth in metres. anchors are the places and handles a step can name on the thing: name(type, state, part). The name is what you write after the dot (toaster_1.slot2); the type is what you write after @ (toaster_1@slot); a place shows free or taken/slots (1/1 is full); a moving part's anchor shows how far it is worked (0 = closed, in, off; 1 = open, out, on) and the part it moves (sliderL moves the lever). An anchor printed without brackets is named after its type (base, top). is: lists what it is made of and how it behaves; does: lists the shared verbs it takes part in; run one with call (below) instead of writing its steps. parts: lists pieces that come off, and for a building its moving pieces with their state; part(off) is off already. A building line ends with its generator and parameters.
 
 REFERENCES: every id, to, where, part and anchor field takes a reference:
   toaster_1            the thing itself (an id from the world, "player", or the ref of something this script spawns)
@@ -71,6 +84,7 @@ each   {op:"each", in:REFERENCE, as:name, do:[steps]}   once for each thing, anc
 pick   {op:"pick", as:name, from:REFERENCE, by:"nearest"|"farthest"|"free"|"primary", [to:REFERENCE]}   choose one anchor or thing; later steps in this step name it
 use    {op:"use", id, at:REFERENCE, [as:name], [for], do:[steps], [else:[steps]]}   claim a free place on a thing for the do steps (sitting, lying down, standing on it); else runs when there is none free
 reach  {op:"reach", id, limb:"handL"|"handR"|"hands"|"footL"|"footR"|"head"|"mouth", [to:REFERENCE], [bring:REFERENCE], [hold:seconds], [times], [dur], [back:true]}   a person or animal reaches a limb to a point (to "door_1@grip"); back:true returns it
+call   {op:"call", verb, roles:{role:id, ...}}   run a shared verb: the engine walks them there, reaches, grips, checks sizes and weights, and picks a way that works (a man picks a watermelon up to eat it, a boy too small to lift it kneels). Verbs and their roles: ${CALL_VERBS}.
 A name bound by pick, each or use can be used only inside the step that binds it.
 
 PLACE: {rel, [of], [dist], [height]} or {anchor:REFERENCE, [alt:[REFERENCE]], [side:"front"|"back"|"left"|"right"|"above"], [dist:length]}.
@@ -78,11 +92,12 @@ PLACE: {rel, [of], [dist], [height]} or {anchor:REFERENCE, [alt:[REFERENCE]], [s
   The anchor form puts it at a point on a thing (to {anchor:"tree_1.top"}, at {anchor:"house_1@top"}); alt are tried in order when the first is missing.
 The engine turns PLACE into coordinates, keeps things from overlapping, stops movers at the edge of their target, and knows every thing's real size.
 
-COND: {free:REFERENCE} (a place has room) | {fits:id, into:REFERENCE} | {has:id, [anchor:type], [kind], [flag]} | {held:id, by:id} | {state:id, key, [eq]} | {near:[id, id], within:length} | {chance:0..1} | {cmp:[length, "<"|"<="|">"|">=", length]} | {not:COND} | {all:[COND]} | {any:[COND]}.
+COND: {free:REFERENCE} (a place has room) | {fits:id, into:REFERENCE} | {has:id, [anchor:type], [kind], [flag]} | {held:id, by:id} | {liftable:id, by:id} (light enough for them to pick up) | {state:id, key, [eq]} | {near:[id, id], within:length} | {chance:0..1} | {cmp:[length, "<"|"<="|">"|">=", length]} | {not:COND} | {all:[COND]} | {any:[COND]}.
 
 RULES:
 - Use ids exactly as listed in the world for existing things; use refs for things you spawn in this script. "player" is the player: it can be a place's of, a face or a say's id (narration), never what a step moves, operates or attaches to.
 - "me", "I", "my" = player. "it", "this", "that" = TARGET when one is listed, else the most recently mentioned thing.
+- A person or animal doing a shared verb the world line's does: lists (sit, eat, pick up, open, close, put in, toast) is a call: "the man eats the watermelon" -> call eat {self:"man_1", item:"watermelon_1"}; "she sits on the bench" -> call sit {self:"woman_1", target:"bench_1"}; "toast the bread" -> call insert {self:"toaster_1", item:"slice_1"} then call toast {self:"toaster_1"}. Add says, faces and flourishes around the call; do not write its walking and reaching yourself.
 - Use the anchors listed; name a part only as the world line prints it, else by kind (dog_1%tail, man_1%hat, car_1%wheel:l). Things go into places with attach where (bread into "toaster_1@slot" while it shows free, a person onto "chair_1@seat"); moving parts work with operate on their anchor (toaster_1@slider, door_1@hinge, biplane_1.spinner); anything else moves with pose on the part.
 - Water, rain, fire, smoke, steam, sparkles, explosions, snow, hearts and dust are EFFECTS, never spawns. Watering something: spawn a "watering can" above it (height low), tilt it ~-45, run effect water_spray on the can for ~2.5s, then grow or morph the plant, tilt the can back and remove it (fade).
 - Something that arrives (walks up, flies in, drives in, appears from somewhere) spawns at rel "offscreen" (or "sky"/"far" for things from above or afar) and then moves. Something that just appears spawns at rel "front" or "near".
@@ -116,6 +131,8 @@ world: house_1: house | command: "throw a rock at the window"
 {"steps":[{"op":"spawn","ref":"rock","word":"rock","at":{"rel":"front","dist":"touch"}},{"op":"move","id":"rock","to":{"rel":"front","of":"house_1","dist":"touch"},"style":"arc"},{"op":"par","do":[{"op":"effect","name":"explosion","id":"house_1","dur":1},{"op":"anim","id":"house_1","name":"shake"},{"op":"say","text":"CRASH! The window shatters."}]},{"op":"drop","id":"rock"}]}
 world: (empty) | command: "it starts raining"
 {"steps":[{"op":"spawn","ref":"cloud","word":"cloud","at":{"rel":"above","of":"player","height":"sky"},"scale":2},{"op":"effect","name":"rain","at":{"rel":"near","of":"player"},"dur":8},{"op":"say","text":"Rain patters on the meadow."}]}
+world: man_1: man, watermelon_1: watermelon | does: eat | command: "the man eats the watermelon"
+{"steps":[{"op":"say","id":"man_1","text":"Ooh, watermelon!"},{"op":"call","verb":"eat","roles":{"self":"man_1","item":"watermelon_1"}},{"op":"set","id":"man_1","expression":"happy"}]}
 world: man_1: man | command: "put a hat on him"
 {"steps":[{"op":"spawn","ref":"hat","word":"top hat","at":{"rel":"above","of":"man_1","height":"high"}},{"op":"drop","id":"hat"},{"op":"attach","id":"hat","to":"man_1"},{"op":"anim","id":"man_1","name":"nod"}]}
 world: man_1: man | parts: hat | command: "he raises his hat"

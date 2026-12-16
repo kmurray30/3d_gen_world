@@ -124,6 +124,9 @@ function walkNode(orig: Step2, v: StepVisitor, ctx: Ctx): Step2 {
     else if ('held' in c) {
       c.held = role(c.held, 'held');
       c.by = role(c.by, 'by');
+    } else if ('liftable' in c) {
+      c.liftable = role(c.liftable, 'liftable');
+      c.by = role(c.by, 'by');
     } else if ('state' in c) c.state = role(c.state, 'state');
     else if ('meter' in c) c.meter = role(c.meter, 'meter');
     else if ('cmp' in c) c.cmp.forEach((x) => typeof x === 'object' && len(x as Len));

@@ -82,7 +82,7 @@ describe.each(VARIANTS)('the worked examples (%s)', (v) => {
     });
   });
 
-  it('3: a dog eats bread off the ground; a boy and a man bite a watermelon', () => {
+  it('3: a dog eats bread off the ground; a boy and a man pick up a watermelon to bite it; one too heavy they get down to', () => {
     at(['dog', 'man', 'boy', 'slice of bread', 'watermelon'], (k, p) => [
       thing('d', 'dog', p(0, 0, 0), { scale: k }),
       thing('b', 'slice of bread', p(1.5, 0, 0.5), { scale: k }),
@@ -90,31 +90,38 @@ describe.each(VARIANTS)('the worked examples (%s)', (v) => {
       thing('w', 'watermelon', p(-3, 0, 2), { scale: k }),
       thing('y', 'boy', p(3, 0, -3), { scale: k }),
       thing('w2', 'watermelon', p(3, 0, -1), { scale: k }),
+      // a prize watermelon at 1.6 times the size: about 42 kg, more than a man lifts (LIFT_SHARE of 78 kg)
+      thing('g', 'man', p(-6, 0, -4), { scale: k }),
+      thing('gw', 'watermelon', p(-6, 0, -2), { scale: 1.6 * k }),
     ], (e) => {
       const w = warnings(e);
       const evs = events(e);
       e.runProgram(EAT_QUAD, { self: 'd', item: 'b' });
       e.runProgram(EAT, { self: 'y', item: 'w2' });
       e.runProgram(EAT, { self: 'm', item: 'w' });
-      let boyLow = Infinity;
+      e.runProgram(EAT, { self: 'g', item: 'gw' });
+      let low = Infinity;
+      let heldUp = false;
       while (e.busy) {
         e.step();
-        const ik = e.world.transient.get('y')?.ik;
-        if (ik && ik.w > 0.99) boyLow = Math.min(boyLow, ik.pose.root?.[1] ?? 0);
+        const ik = e.world.transient.get('g')?.ik;
+        if (ik && ik.w > 0.99) low = Math.min(low, ik.pose.root?.[1] ?? 0);
+        if (e.world.get('w')?.anchor === '@mouth') heldUp = true;
       }
       expect(e.world.has('b')).toBe(false);
-      expect(e.world.get('w')!.state.bitten).toBe(true);
-      expect(e.world.get('w2')!.state.bitten).toBe(true);
-      expect(saidBy(evs)).toEqual(['Nom!', 'Nom!']);
+      for (const id of ['w', 'w2', 'gw']) expect(e.world.get(id)!.state.bitten, id).toBe(true);
+      expect(saidBy(evs)).toEqual(['Nom!', 'Nom!', 'Nom!']);
       // the dog walked up to the bread: it ate where the bread was
       const d = e.world.get('d')!.pos;
       expect(Math.hypot(d[0] - 1.5 * R, d[2] - 0.5 * R)).toBeLessThan(1.5 * R);
-      // the boy crouched and stooped to the top (§7.4); on the floor the man's mouth stops just above it, so his
-      // bite is UNREACHABLE and plays the canned clip (§10 example 3)
-      expect(boyLow).toBeLessThan(0);
-      expect(evs.some((ev) => ev.type === 'anim' && ev.id === 'm' && ev.name === 'nod')).toBe(true);
-      expect(w.all.map((x) => x.code)).toEqual(['UNREACHABLE']);
-      expect(w.all[0].msg).toContain('man');
+      // the boy and the man picked theirs up in both arms (wider than a chest), raised it to the face, and hold it
+      expect(heldUp).toBe(true);
+      expect(e.world.get('w')).toMatchObject({ parent: 'm', anchor: '@chest' });
+      expect(e.world.get('w2')).toMatchObject({ parent: 'y', anchor: '@chest' });
+      // the prize one stays on the ground and he got down to it (a crouch and stoop at this height, §7.4)
+      expect(e.world.get('gw')!.parent).toBeUndefined();
+      expect(low).toBeLessThan(0);
+      expect(w.all.map((x) => `${x.code}: ${x.msg}`)).toEqual([]);
     });
   });
 
@@ -271,6 +278,29 @@ describe.each(VARIANTS)('the worked examples (%s)', (v) => {
       e.runProgram(PICK_UP, { self: 'm', item: 's' });
       settle(e);
       expect(e.world.get('s')).toMatchObject({ parent: 'm', anchor: '@handR' });
+      expect(w.all).toEqual([]);
+    });
+  });
+
+  it('12: by weight, a boy carries a chair in both arms and strains at a microwave that a man carries', () => {
+    at(['man', 'boy', 'chair', 'microwave'], (k, p) => [
+      thing('y', 'boy', p(0, 0, 0), { scale: k }),
+      thing('c', 'chair', p(1.5, 0, 1.5), { scale: k }),
+      thing('o', 'microwave', p(-1.5, 0, 1.5), { scale: k }),
+      thing('m', 'man', p(-6, 0, 0), { scale: k }),
+      thing('q', 'microwave', p(-7.5, 0, 1.5), { scale: k }),
+    ], (e) => {
+      const w = warnings(e);
+      const evs = events(e);
+      e.runProgram(PICK_UP, { self: 'y', item: 'c' });
+      e.runProgram(PICK_UP, { self: 'm', item: 'q' });
+      settle(e);
+      expect(e.world.get('c')).toMatchObject({ parent: 'y', anchor: '@chest' });
+      expect(e.world.get('q')).toMatchObject({ parent: 'm', anchor: '@chest' });
+      e.runProgram(PICK_UP, { self: 'y', item: 'o' });
+      settle(e);
+      expect(e.world.get('o')!.parent).toBeUndefined();
+      expect(saidBy(evs)).toEqual(['Oof! Too heavy.']);
       expect(w.all).toEqual([]);
     });
   });

@@ -138,7 +138,9 @@ export const EAT_QUAD: Program = {
   ],
 };
 
-/** A person picks a holdable food up and brings it to the mouth; one too big to hold, they bend to bite. */
+/** A person picks up food they can lift and eats it: a slice in one hand goes to the mouth and is gone; one held in
+ *  both arms (a watermelon) is raised to the face for a bite. Food too heavy to lift, they get down to: a crouch
+ *  and stoop, or onto all fours when that is not low enough (§7.4). */
 export const EAT: Program = {
   v: 2,
   class: 'shared',
@@ -147,13 +149,39 @@ export const EAT: Program = {
   steps: [
     {
       op: 'if',
-      cond: { has: 'item', flag: 'holdable' },
+      cond: { liftable: 'item', by: 'self' },
       then: [
         { op: 'call', verb: 'pick_up', roles: { self: 'self', item: 'item' } },
-        { op: 'reach', id: 'self', limb: 'handR', to: 'self@mouth', bring: 'item', hold: 0.6 },
-        { op: 'say', id: 'self', text: 'Nom nom!', dur: 1.2 },
-        { op: 'remove', id: 'item', how: 'pop' },
-        { op: 'reach', id: 'self', limb: 'handR', back: true },
+        {
+          op: 'if',
+          cond: { held: 'item', by: 'self' },
+          then: [
+            {
+              op: 'if',
+              cond: { cmp: [{ v: 1, u: 'w', of: 'item' }, '>', { v: 1, u: 'w', of: 'self@chest' }] },
+              then: [
+                // in both arms: up to the face for a bite, and back down
+                {
+                  op: 'par',
+                  do: [
+                    { op: 'reach', id: 'self', limb: 'hands', to: 'self@mouth', off: [0, { v: -0.3, u: 'h', of: 'item' }, { v: 0.5, u: 'd', of: 'item' }], dur: 0.5 },
+                    { op: 'attach', id: 'item', to: 'self', where: 'self@mouth', delay: 0.3 },
+                  ],
+                },
+                { op: 'say', id: 'self', text: 'Nom!', dur: 1 },
+                { op: 'set', id: 'item', state: { bitten: true } },
+                { op: 'attach', id: 'item', to: 'self', where: 'self@chest' },
+                { op: 'reach', id: 'self', limb: 'hands', to: 'item' },
+              ],
+              else: [
+                { op: 'reach', id: 'self', limb: 'handR', to: 'self@mouth', bring: 'item', hold: 0.6 },
+                { op: 'say', id: 'self', text: 'Nom nom!', dur: 1.2 },
+                { op: 'remove', id: 'item', how: 'pop' },
+                { op: 'reach', id: 'self', limb: 'handR', back: true },
+              ],
+            },
+          ],
+        },
       ],
       else: [
         {
@@ -165,7 +193,7 @@ export const EAT: Program = {
             { op: 'reach', id: 'self', limb: 'mouth', to: 't', lean: true, hold: 0.5 },
             { op: 'say', id: 'self', text: 'Nom!', dur: 1 },
             { op: 'set', id: 'item', state: { bitten: true } },
-            // the bite done, they straighten up (§10 example 3 leaves them bent over it)
+            // the bite done, they get up again
             { op: 'reach', id: 'self', limb: 'mouth', back: true },
           ],
         },
@@ -223,8 +251,9 @@ function takeAt(at: string): Program['steps'][number] {
         then: [
           { op: 'reach', id: 'self', limb: 'hands', to: 'g', lean: true },
           { op: 'attach', id: 'item', to: 'self', where: 'self@chest' },
-          // carried in both arms: the hands stay on it
-          { op: 'reach', id: 'self', limb: 'hands', to: 'g' },
+          // carried in both arms: they straighten up with it, and the hands settle on it at the chest
+          { op: 'reach', id: 'self', limb: 'hands', back: true, dur: 0.3 },
+          { op: 'reach', id: 'self', limb: 'hands', to: 'g', dur: 0.3 },
         ],
         else: [
           { op: 'reach', id: 'self', limb: 'handR', to: 'g', lean: true },
@@ -236,14 +265,25 @@ function takeAt(at: string): Program['steps'][number] {
   };
 }
 
-/** Pick a holdable thing up by its grip. A thing with no handle has no grip anchor yet (the class contract's grip
- *  at the centre, §1.4, is not derived), so the hand goes to its top and the attach holds it by its centre. */
+/** Pick a holdable thing up by its grip (a thing with no handle has its centre grip, §1.4), when it is light
+ *  enough (LIFT_SHARE of the lifter's own mass); too heavy, they get hold of it, strain and let go. */
 export const PICK_UP: Program = {
   v: 2,
   class: 'shared',
   verb: 'pick_up',
   roles: { self: { anchors: ['hand:l', 'hand:r', 'chest'] }, item: { flags: ['holdable'] } },
-  steps: [{ op: 'if', cond: { has: 'item', anchor: 'grip' }, then: [takeAt('item@grip')], else: [takeAt('item@top')] }],
+  steps: [
+    {
+      op: 'if',
+      cond: { liftable: 'item', by: 'self' },
+      then: [{ op: 'if', cond: { has: 'item', anchor: 'grip' }, then: [takeAt('item@grip')], else: [takeAt('item@top')] }],
+      else: [
+        { op: 'reach', id: 'self', limb: 'hands', to: 'item', lean: true, hold: 0.8 },
+        { op: 'say', id: 'self', text: 'Oof! Too heavy.', dur: 1.2 },
+        { op: 'reach', id: 'self', limb: 'hands', back: true },
+      ],
+    },
+  ],
 };
 
 /** The whole library, in the order it is registered: a verb's rig-restricted programs win over general ones

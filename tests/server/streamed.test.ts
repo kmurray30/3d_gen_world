@@ -14,7 +14,8 @@ import { Vocab } from '../../src/server/vocab';
 import { mockScript } from '../../src/server/llm/mock-scripts';
 import { StepStreamParser } from '../../src/server/llm/stream-parser';
 import { createApp } from '../../src/server/app';
-import { buildSystemPrompt } from '../../src/server/llm/prompt';
+import { _callVerbs, buildSystemPrompt } from '../../src/server/llm/prompt';
+import { LIBRARY } from '../../src/shared/program/library';
 import { Db } from '../../src/server/db';
 import { compactWorld } from '../../src/client/net/api';
 import { demoWorld } from '../../src/shared/demo-world';
@@ -245,6 +246,39 @@ describe('streamed commands (§3.10, §6.4, §9)', () => {
     expect(bad.errors[3]).toContain('"lever" is a part, not a place');
   });
 
+  it('reads references spelt the way the world line prints them, and still checks them', async () => {
+    const e = engineOf(KITCHEN());
+    const r = await validate(e, [
+      // the anchor's name after @ (the world line prints sliderL(slider, ...))
+      { op: 'operate', id: 'toaster_1', part: 'toaster_1@sliderL', to: 1 },
+      // a bare part name on the thing the op works, and a space for the dot
+      { op: 'operate', id: 'toaster_1', part: 'lever', to: 0 },
+      { op: 'pose', id: 'dog_1', part: 'dog_1 tail', rot: [0, 30, 0] },
+      // a capitalised type, and a type word for a part
+      { op: 'attach', id: 'cat_1', to: 'chair_1', where: 'chair_1@Seat' },
+      { op: 'operate', id: 'biplane_1', part: 'spinner', to: 1 },
+      // a name the step binds itself stays a name
+      { op: 'each', in: 'biplane_1@spinner', as: 'w', do: [{ op: 'operate', id: 'biplane_1', part: 'w', to: 0 }] },
+    ]);
+    expect(r.errors).toEqual([]);
+    expect(r.steps.slice(0, 5)).toEqual([
+      { op: 'operate', id: 'toaster_1', part: 'toaster_1.sliderL', to: 1 },
+      { op: 'operate', id: 'toaster_1', part: 'toaster_1.lever', to: 0 },
+      { op: 'pose', id: 'dog_1', part: 'dog_1.tail', rot: [0, 30, 0] },
+      { op: 'attach', id: 'cat_1', to: 'chair_1', where: 'chair_1@seat' },
+      { op: 'operate', id: 'biplane_1', part: 'biplane_1@spinner', to: 1 },
+    ]);
+    expect(JSON.stringify(r.steps[5])).toContain('"part":"w"');
+    expect(r.warns.filter((w) => w.includes('read as'))).toHaveLength(5);
+    // what it reads is checked like any reference: a name the thing lacks still drops the step, and says what came
+    const bad = await validate(e, [
+      { op: 'operate', id: 'toaster_1', part: 'toaster_1@knob', to: 1 },
+      { op: 'operate', id: 'toaster_1', part: 'toaster 1 lever!', to: 1 },
+    ]);
+    expect(bad.steps).toEqual([]);
+    expect(bad.errors[1]).toContain('(got "toaster 1 lever!")');
+  });
+
   it('maps a use … as name and a spawned ref inside an if', async () => {
     const e = engineOf(KITCHEN());
     const r = await command(e, [
@@ -272,16 +306,28 @@ describe('streamed commands (§3.10, §6.4, §9)', () => {
     expect(e.world.get('kid_1')).toMatchObject({ word: 'boy', parent: 'chair_1', anchor: '@seat' });
   });
 
-  it('drops a call with an error until the ladder lands (1e), and a par loses only that step', async () => {
+  it('runs a call to a shared verb, and drops one to a verb or role the library lacks until the ladder lands (1e)', async () => {
     const e = engineOf(KITCHEN());
     const r = await validate(e, [
       { op: 'call', verb: 'insert', roles: { self: 'toaster_1', item: 'cat_1' } },
-      { op: 'par', do: [{ op: 'call', verb: 'sit', roles: { self: 'cat_1', target: 'chair_1' } }, { op: 'say', id: 'cat_1', text: 'meow' }] },
-      { op: 'if', cond: { chance: 0.5 }, then: [{ op: 'call', verb: 'sit', roles: { self: 'cat_1', target: 'chair_1' } }] },
+      { op: 'par', do: [{ op: 'call', verb: 'juggle', roles: { self: 'cat_1', item: 'chair_1' } }, { op: 'say', id: 'cat_1', text: 'meow' }] },
+      { op: 'if', cond: { chance: 0.5 }, then: [{ op: 'call', verb: 'sit', roles: { self: 'cat_1', seat: 'chair_1' } }] },
+      { op: 'call', verb: 'sit', roles: { target: 'chair_1' } },
     ]);
-    expect(r.steps).toEqual([{ op: 'say', id: 'cat_1', text: 'meow' }]);
+    expect(r.steps).toEqual([{ op: 'call', verb: 'insert', roles: { self: 'toaster_1', item: 'cat_1' } }, { op: 'say', id: 'cat_1', text: 'meow' }]);
     expect(r.errors).toHaveLength(3);
-    for (const m of r.errors) expect(m).toMatch(/call (insert|sit): shared verbs are not available/);
+    expect(r.errors[0]).toContain('no shared verb "juggle" (there are sit, open, close, pick_up, eat, insert, toast)');
+    expect(r.errors[1]).toContain('no role "seat" (its roles: self, target)');
+    expect(r.errors[2]).toContain('it needs a self role');
+  });
+
+  it('a typed call to eat runs the library: the man picks the watermelon up in both arms and bites it', async () => {
+    const e = engineOf([thing('man_1', 'man', [0, 0, 0]), thing('watermelon_1', 'watermelon', [0, 0, -2])]);
+    const r = await command(e, [{ op: 'call', verb: 'eat', roles: { self: 'man_1', item: 'watermelon_1' } }], 'the man eats the watermelon');
+    expect(r.errors).toEqual([]);
+    settle(e, 30);
+    expect(e.world.get('watermelon_1')).toMatchObject({ parent: 'man_1', anchor: '@chest' });
+    expect(e.world.get('watermelon_1')!.state.bitten).toBe(true);
   });
 
   it('binds a 35-character detached-piece id as a role', async () => {
@@ -353,7 +399,14 @@ describe('the system prompt in v2 (§6.2)', () => {
     for (const s of ['anchors: slot(slot, free)', 'does:', 'toaster_1@slot', 'dump_truck_1.bed', 'dog_1%tail', '{v:0.4,u:"h"}', 'u:"m"', 'name a part only as the world line prints it, else by kind', 'templeL', 'proboscis']) {
       expect(prompt).toContain(s);
     }
-    for (const s of ['moves:', 'holds:', 'open_<part>', '"op":"call"', 'op:"call"']) expect(prompt).not.toContain(s);
+    for (const s of ['moves:', 'holds:', 'open_<part>']) expect(prompt).not.toContain(s);
+  });
+  it('teaches call with a line for every verb of the shared library and its roles', () => {
+    expect(prompt).toContain('op:"call"');
+    for (const p of LIBRARY) {
+      expect(_callVerbs[p.verb], p.verb).toBeDefined();
+      for (const role of Object.keys(p.roles)) expect(_callVerbs[p.verb]).toContain(`${role}:`);
+    }
   });
 
   it('gives examples that are valid v2 steps, a kind pose with a relative move among them', () => {

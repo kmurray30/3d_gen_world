@@ -7,8 +7,8 @@
  * Every `Id`, `Ref`, `Role` and `RoleValue` field is walked, through `par`, `if`, `each`, `use` and conditions
  * (streamed.ts), and each role part mapped: `player` stays the player (there is no player entity to name), the ref
  * of a thing the command spawns, builds or takes off becomes its allocated id, a world entity id stays, and so does
- * a name bound by `pick`, `each` or `use … as` inside its step; anything else drops the step. A `call` is dropped
- * until the ladder lands (1e). Every anchor and part name is checked as the engine will bind it (bind.ts, rel.ts):
+ * a name bound by `pick`, `each` or `use … as` inside its step; anything else drops the step. A `call` runs a verb
+ * of the shared library; one to a verb the library lacks is dropped until the ladder lands (1e). Every anchor and part name is checked as the engine will bind it (bind.ts, rel.ts):
  * a building's joints and pieces by name (`findMovers`, `findPieceName`), a code-drawn thing's anchors and parts on
  * its figure. A reference that resolves to nothing is repaired inline, with a `warn` event, only when exactly one
  * anchor the field can take fits (for `operate`, one on a mover); a part name is never guessed. Otherwise the step
@@ -16,10 +16,11 @@
  */
 import type { CompactWorld, WordResolution } from '../../shared/schema';
 import { Step2Schema, type Step2 } from '../../shared/program/schema';
+import { LIBRARY } from '../../shared/program/library';
 import { ACTS_ON_THING, MAX_ID, eachStep, holdsOp, picked, walkStep, withRole, type RefSite, type StepResolutions } from '../../shared/program/streamed';
 import { guarded } from '../../shared/program/bind';
 import { structureNamed } from '../../shared/program/rel';
-import { anchorsOf, parseAnchorRef, resolveIn, type AnchorRef, type AnchorSet, type FigAnchor } from '../../shared/figure/anchors';
+import { ANCHOR_REF, anchorsOf, isAnchorType, parseAnchorRef, resolveIn, type AnchorRef, type AnchorSet, type FigAnchor } from '../../shared/figure/anchors';
 import { figureFor } from '../../shared/figure/items';
 import type { Figure } from '../../shared/figure/types';
 import { structureAnchors } from '../../shared/structure/anchors';
@@ -66,6 +67,89 @@ const LIST_MAX = 16;
 
 const fit = (stem: string, suffix = '') => stem.slice(0, MAX_ID - suffix.length) + suffix;
 
+/** The shared library's verbs, each with the roles any of its programs has. */
+const LIBRARY_ROLES = new Map<string, Set<string>>();
+for (const p of LIBRARY) {
+  const roles = LIBRARY_ROLES.get(p.verb) ?? new Set<string>();
+  for (const r of Object.keys(p.roles)) roles.add(r);
+  LIBRARY_ROLES.set(p.verb, roles);
+}
+
+/* ----- references written the way the world line reads, not the way the grammar wants (§6.4) ----- */
+
+/** Fields whose string values are references (or lists of them) wherever they appear in a step. */
+const REF_FIELDS = new Set(['id', 'to', 'where', 'part', 'at', 'from', 'in', 'of', 'anchor', 'bring', 'into', 'free', 'has', 'held', 'by', 'fits', 'face', 'alt']);
+/** Ops whose `part` names a piece of the thing in `id`, so a bare part name is that thing's. */
+const PART_OF_ID = new Set(['operate', 'pose', 'detach', 'reattach']);
+
+/**
+ * A copy of a raw step with references a model often writes loosely spelled as the grammar wants, each noted in
+ * `fixed`: an anchor's name after `@` (`toaster_1@sliderL`, the name the world line prints, is `toaster_1.sliderL`),
+ * a space for the dot (`toaster_1 lever`), a capitalised type (`door_1@Hinge`), and a bare part name in an op on
+ * one thing (`part: "lever"` on `toaster_1` is `toaster_1.lever`). What it makes is still checked like any other
+ * reference, so a name the thing lacks still drops the step.
+ */
+export function spellRefs(raw: unknown, fixed: string[]): unknown {
+  const fix = (v: string): string => {
+    if (ANCHOR_REF.test(v)) return v;
+    const t = v.trim();
+    let m = /^([A-Za-z0-9_]{1,64})\s*@\s*([A-Za-z0-9_]{1,40})(:[lrc])?$/.exec(t);
+    if (m) {
+      const lower = m[2].toLowerCase();
+      const out = isAnchorType(lower) ? `${m[1]}@${lower}${m[3] ?? ''}` : `${m[1]}.${m[2]}${m[3] ?? ''}`;
+      if (ANCHOR_REF.test(out)) return out;
+    }
+    m = /^([A-Za-z0-9_]{1,64})\s*[.\s]\s*([A-Za-z0-9_]{1,40})$/.exec(t);
+    if (m && ANCHOR_REF.test(`${m[1]}.${m[2]}`)) return `${m[1]}.${m[2]}`;
+    return v;
+  };
+  const note = (from: string, to: string) => {
+    if (from !== to) fixed.push(`reference "${from.slice(0, 60)}" read as "${to}"`);
+    return to;
+  };
+  // names the step binds itself (`pick`, `each`, `use ... as`) are never a part's
+  const bound = new Set<string>();
+  const binds = (x: unknown): void => {
+    if (Array.isArray(x)) return x.forEach(binds);
+    if (!x || typeof x !== 'object') return;
+    for (const [k, v] of Object.entries(x as Record<string, unknown>)) {
+      if (k === 'as' && typeof v === 'string') bound.add(v);
+      else binds(v);
+    }
+  };
+  binds(raw);
+  const walk = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(walk);
+    if (!x || typeof x !== 'object') return x;
+    const o = { ...(x as Record<string, unknown>) };
+    for (const [k, v] of Object.entries(o)) {
+      if (REF_FIELDS.has(k) && typeof v === 'string') o[k] = note(v, fix(v));
+      else if (REF_FIELDS.has(k) && Array.isArray(v)) o[k] = v.map((y) => (typeof y === 'string' ? note(y, fix(y)) : walk(y)));
+      else if (v && typeof v === 'object') o[k] = walk(v);
+    }
+    // a bare part name in an op on one thing is that thing's part (a type word is its anchor of that type)
+    if (typeof o.op === 'string' && PART_OF_ID.has(o.op) && typeof o.id === 'string' && /^[A-Za-z0-9_]{1,64}$/.test(o.id)) {
+      const bare = (p: unknown) => {
+        if (typeof p !== 'string' || !/^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(p) || p === o.id || p === 'player' || bound.has(p) || /_\d+$/.test(p)) return p;
+        return note(p, isAnchorType(p) ? `${o.id}@${p}` : `${o.id}.${p}`);
+      };
+      o.part = Array.isArray(o.part) ? o.part.map(bare) : bare(o.part);
+    }
+    return o;
+  };
+  return walk(raw);
+}
+
+/** The raw value at a schema issue's path, to show what was wrong. */
+function valueAt(raw: unknown, path: ReadonlyArray<PropertyKey>): unknown {
+  let x = raw;
+  for (const k of path) {
+    if (!x || typeof x !== 'object') return undefined;
+    x = (x as Record<PropertyKey, unknown>)[k];
+  }
+  return x;
+}
+
 export class CommandValidator {
   /** Refs of things this command spawned, built or took off, to their allocated ids. */
   private readonly refs = new Map<string, string>();
@@ -85,15 +169,18 @@ export class CommandValidator {
   }
 
   async handle(raw: unknown): Promise<Validated> {
-    const parsed = Step2Schema.safeParse(raw);
+    const fixed: string[] = [];
+    const parsed = Step2Schema.safeParse(spellRefs(raw, fixed));
     if (!parsed.success) {
       const op = (raw as { op?: unknown })?.op;
       const issue = parsed.error.issues[0];
       const path = issue?.path.length ? `${issue.path.join('.')}: ` : '';
-      return { errors: [`invalid step${typeof op === 'string' ? ` (${op})` : ''}: ${path}${issue?.message ?? 'schema'}`], warns: [] };
+      const got = issue ? valueAt(raw, issue.path) : undefined;
+      const shown = typeof got === 'string' ? ` (got "${got.slice(0, 60)}")` : '';
+      return { errors: [`invalid step${typeof op === 'string' ? ` (${op})` : ''}: ${path}${issue?.message ?? 'schema'}${shown}`], warns: fixed };
     }
     const step = parsed.data;
-    const out: Validated = { errors: [], warns: [] };
+    const out: Validated = { errors: [], warns: [...fixed] };
     const res: StepResolutions = {};
     if (step.op === 'par') {
       // a par's steps stand or fall one at a time; a pick's name is there for the ones after it
@@ -116,11 +203,24 @@ export class CommandValidator {
 
   /** One step that stands or falls as a whole: mapped and checked, or dropped with what it changed undone. */
   private async unit(step: Step2, names: readonly string[], out: Validated, res: StepResolutions): Promise<Step2 | null> {
+    // a call runs a verb of the shared library (sit, eat, pick_up...); the ladder that writes verbs the library
+    // lacks is 1e, so a call to any other verb, or with a role the verb does not have, drops the step
     if (holdsOp(step, 'call')) {
-      let verb = '?';
-      eachStep(step, (s) => s.op === 'call' && (verb = s.verb));
-      out.errors.push(`${step.op === 'call' ? 'call' : `${step.op} holding a call`} ${verb}: shared verbs are not available to typed commands yet; step dropped`);
-      return null;
+      let bad: string | null = null;
+      eachStep(step, (s) => {
+        if (s.op !== 'call' || bad) return;
+        const roles = LIBRARY_ROLES.get(s.verb);
+        if (!roles) bad = `call ${s.verb}: no shared verb "${s.verb}" (there are ${[...LIBRARY_ROLES.keys()].join(', ')}); step dropped`;
+        else if (!('self' in s.roles)) bad = `call ${s.verb}: it needs a self role; step dropped`;
+        else {
+          const extra = Object.keys(s.roles).find((r) => !roles.has(r));
+          if (extra) bad = `call ${s.verb}: no role "${extra}" (its roles: ${[...roles].join(', ')}); step dropped`;
+        }
+      });
+      if (bad) {
+        out.errors.push(bad);
+        return null;
+      }
     }
     // what spawns become is decided first (the classifier may be asked), in the order the walk meets them
     const spawns: Array<{ built: { structure: Structure; label: string } | null; res: WordResolution }> = [];

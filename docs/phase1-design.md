@@ -330,7 +330,7 @@ The toaster's props: `{mat: 'metal', flags: ['electric', 'conductive', 'holdable
 
 ### 2.2 Inference and storage
 
-1. **Rules** (free): material from part kinds and names, with colour only breaking ties, since colour names a material for just 20.9% of parts and 17.2% of figures (measured) and makes dark toaster parts rubber. Flags follow from material and kinds (`edible` from food, `holdable` from size ≤ small and not alive, `sittable` from a seat, `openable` from hinges and sliders, `rideable` from wheels plus a stand or seat, or from a quad rig big enough to carry a person; `alive` from any rig but `prop`, while the LLM batch flags prop-rig creatures such as a clam or a ladybug, and unflags rigged toys, so the doll, the dolly, the action figure and the gnome, all small, stay holdable).
+1. **Rules** (free): material from part kinds and names, with colour only breaking ties, since colour names a material for just 20.9% of parts and 17.2% of figures (measured) and makes dark toaster parts rubber. Flags follow from material and kinds (`edible` from food, `holdable` from size ≤ small and not alive, `sittable` from a seat, `openable` from hinges and sliders, `rideable` from wheels plus a stand or seat, or from a quad rig big enough to carry a person; `alive` from any rig but `prop`, while the LLM batch flags prop-rig creatures such as a clam or a ladybug, and unflags rigged toys, so the doll, the dolly, the action figure and the gnome, all small, stay holdable). `holdable` says a thing can be held; whether a given actor lifts it goes by weight (1b): its mass × scale³ at most 0.4 of the lifter's (`LIFT_SHARE`, `canLift` in program/rel.ts), so a man (78 kg) lifts up to about 31 kg, a boy (36 kg) 14 and a baby (9 kg) 3.6. The overrides give the chair (7 kg), the watermelon (10 kg, carried in both arms), the lever (15 kg) and the microwave (15 kg) a hand-set mass and `holdable`: a boy carries a chair or a watermelon, only an adult the microwave.
 2. **LLM batch** (in 1b on the MVP set, the rest at scale-out, §8.5): 50 words per request, each with its size, part kinds and anchor names, returning `PropsSchema` JSON; two passes, disagreements to step 3.
 3. **Jev second opinion** on disagreements (client in §4.7).
 4. **Human spot check**: in 1b every MVP word (about an hour); at scale-out 200 random words, every `magnetic`, `electric` and `edible` call and every rigged thing left not `alive` (about 2 hours).
@@ -405,7 +405,7 @@ export interface Offer {
   id: string;          // stable: `${verb}:${target}:${anchor ?? ''}`
   target: string; verb: string; anchor?: string; slot?: number;
   class: 'act' | 'interact' | 'evil';   // a motion aimed at something (swing, stab, throw); open, use, sit, talk; harming or stealing
-  ok: boolean; why?: 'no_slot' | 'too_big' | 'unreachable' | 'busy' | 'state';
+  ok: boolean; why?: 'no_slot' | 'too_big' | 'too_heavy' | 'unreachable' | 'busy' | 'state';
   dist: number;
   utility: number;     // static value of the verb for this actor and target
   score: number;       // utility in context: distance, the target's state, what the actor holds, recent commands
@@ -414,7 +414,7 @@ export function queryOffers(engine: Engine, actor: string,
   o: { target?: string; radius?: number; verbs?: string[]; classes?: Offer['class'][]; reflex?: boolean; limit?: number }): Offer[];
 ```
 
-Each verb's needs are precompiled against every figure's anchors and props into a static table (word → verbs), for the role an offered thing fills. When the querying actor can fill `self` (a person and `sit`, `eat`, `open`), the thing fills `target`, else the verb's first other role (`item` in `eat`, `other` in `handshake`); otherwise the thing fills `self` (the toaster's `insert` and `toast`), the actor only starts the verb, and an `item` role takes what the actor holds. A query checks only what changes (free slots, open or closed, on fire, distance, the actor's own needs). Results sort by `score` descending, then `dist`, then `id`. Measured: under 0.1 ms per target, under 0.3 ms per radius query. `queryOffers` ships in 1b with stub verbs (sit, open, pick up, eat); the 1d library fills the table. Three users:
+Each verb's needs are precompiled against every figure's anchors and props into a static table (word → verbs), for the role an offered thing fills. When the querying actor can fill `self` (a person and `sit`, `eat`, `open`), the thing fills `target`, else the verb's first other role (`item` in `eat`, `other` in `handshake`); otherwise the thing fills `self` (the toaster's `insert` and `toast`), the actor only starts the verb, and an `item` role takes what the actor holds. A query checks only what changes (free slots, open or closed, on fire, distance, the actor's own needs); `pick_up` says `too_big` for a thing longer than 0.8 of the actor's height and `too_heavy` for one past what it lifts (§2.2). Results sort by `score` descending, then `dist`, then `id`. Measured: under 0.1 ms per target, under 0.3 ms per radius query. `queryOffers` ships in 1b with stub verbs (sit, open, pick up, eat); the 1d library fills the table. Three users:
 
 - **Jev console buttons** (Phase 2, not blocked): A = the top `act` offer by score (swing, stab), X = the top `interact` offer (open, use), the two contextual buttons = the next two offers, and the evil button = the top `evil` offer.
 - **Minds** (§5): score picks among offers.
@@ -528,6 +528,7 @@ export type Cond =
   | { has: string; flag?: Flag; anchor?: string /* type selector, 'hand:r' */; kind?: PartKind }
   | { mat: string; is: Material }
   | { held: string; by: string }                      // attached at one of `by`'s hand, chest or mouth anchors
+  | { liftable: string; by: string }                  // holdable, and light enough for `by` to lift (§2.2)
   | { state: string; key: string; eq?: boolean | number | string }
   | { meter: string; key: Meter; gte?: number; lt?: number }
   | { cmp: [Len, '<' | '<=' | '>' | '>=', Len] }
@@ -543,6 +544,7 @@ export const CondSchema: z.ZodType<Cond> = z.lazy(() => z.union([
     kind: z.enum(PART_KINDS).optional() }).strict(),
   z.object({ mat: Role, is: z.enum(MATERIALS) }).strict(),
   z.object({ held: Role, by: Role }).strict(),
+  z.object({ liftable: Role, by: Role }).strict(),
   z.object({ state: Role, key: z.string().max(32), eq: z.union([z.boolean(), z.number(), z.string().max(40)]).optional() }).strict(),
   z.object({ meter: Role, key: z.enum(METERS), gte: z.number().optional(), lt: z.number().optional() }).strict(),
   z.object({ cmp: z.tuple([LenSchema, z.enum(['<', '<=', '>', '>=']), LenSchema]) }).strict(),
@@ -876,9 +878,9 @@ Each anchor prints its canonical name, with `(type)` left out when the name is i
 It stays static per vocabulary version (prompt.ts:4-7), built once like today's (routes/command.ts:25), so the provider's prompt cache keeps working. Rewritten for v2:
 
 - ACTIONS (prompt.ts:17-34) in v2: anchor references (`toaster_1@slot`, `dump_truck_1.bed`, `dog_1%tail`), with the 82 part kinds and each body plan's points as static lists (about 120 words), measures (`{v: 0.4, u: "h"}`), `pose.move` relative to the part where shape matters, metres as `{v, u: "m"}` where a fixed distance is meant, and strict objects (an unknown key drops the step, §6.4);
-- `call {op:"call", verb, roles:{...}}` and the verb list (from 1e, when the ladder lands; pinned into the vocabulary version and refreshed at most daily), with one sentence: "for anything that must fit a thing's shape or size (put in, sit on, open, eat, throw at), use call";
+- `call {op:"call", verb, roles:{...}}` and the verb list: in 1b the shared library's verbs, each with its roles (sit, open, close, pick_up, eat, insert, toast), and from 1e the ladder's too (pinned into the vocabulary version and refreshed at most daily), with one sentence: "for anything that must fit a thing's shape or size (put in, sit on, open, eat, throw at), use call";
 - "use the anchors listed; name a part only as the world line prints it, else by kind" replaces the `moves:` and `holds:` rule at prompt.ts:52, whose last sentence ("Any named part can also be moved with pose") is wrong today, since an unknown part fails silently (tasks.ts:816-817); prompt.ts:22's `open_<part>` state flags go too, since they do nothing for code-drawn things;
-- the 17 examples (prompt.ts:57-90) in v2, plus one `call` (insert) and one kind `pose` (`dog_1%tail`) with a relative move.
+- the 17 examples (prompt.ts:57-90) in v2, plus `call`s (eat, and insert then toast) and one kind `pose` (`dog_1%tail`) with a relative move.
 
 **Output size** against the 2,000-token cap (provider.ts:56), at about 3 characters a token (an estimate; the characters are measured): the 17 examples grow from 4,417 to 4,423 characters, and a long script, 40 steps (`MAX_STEPS`) that each move a part on two axes in metres, from about 960 to 1,440 tokens. At the cap the provider ends the stream: the steps already sent stand, and a step cut off mid-object gets an `error` event, where today the parser drops it silently (stream-parser.ts:1-5).
 
@@ -888,9 +890,9 @@ New in `src/server/llm/`: `program-prompt.ts` (the v2 reference, units, anchor t
 
 ### 6.4 Validation of streamed commands
 
-`CommandValidator.handle` (validate.ts:39-58) parses each step with `Step2Schema` instead of `StepSchema`; a step that fails the parse is dropped with an `error` event (validate.ts:40-44). Today's id mapping reads v1 fields (validate.ts:94-240) and descends one `par` (:47-55), so it is rewritten: the validator walks every `Id`, `Ref`, `Role` and `RoleValue` field, through `par`, `if`, `each`, `use` and conditions, and maps each role part. `player` becomes the player's id; the ref of a thing the command spawned or detached becomes its allocated id (§3.10); a world entity id stays, and so does a name bound by `pick`, `each` or `use … as` inside its step; any other role drops the step with an `error` event. It resolves `call` through the ladder (before 1e, a `call` is dropped with an `error` event) and checks every anchor and part name as the engine will bind it (§3.7; a building's joints by name through `findMovers`). On the client, `Engine.append` (engine/index.ts:643-645) binds each arriving step as a one-step program whose roles are the ids it names.
+`CommandValidator.handle` (validate.ts:39-58) parses each step with `Step2Schema` instead of `StepSchema`; a step that fails the parse is dropped with an `error` event (validate.ts:40-44). Today's id mapping reads v1 fields (validate.ts:94-240) and descends one `par` (:47-55), so it is rewritten: the validator walks every `Id`, `Ref`, `Role` and `RoleValue` field, through `par`, `if`, `each`, `use` and conditions, and maps each role part. `player` becomes the player's id; the ref of a thing the command spawned or detached becomes its allocated id (§3.10); a world entity id stays, and so does a name bound by `pick`, `each` or `use … as` inside its step; any other role drops the step with an `error` event. It resolves `call` through the ladder (before 1e, a `call` runs only a shared library verb, given a `self` and only roles the verb has; any other is dropped with an `error` event that lists the verbs there are) and checks every anchor and part name as the engine will bind it (§3.7; a building's joints by name through `findMovers`). On the client, `Engine.append` (engine/index.ts:643-645) binds each arriving step as a one-step program whose roles are the ids it names.
 
-Repairs are **free and inline only**: a reference that resolves to nothing is replaced, with a `warn` event, when exactly one anchor the field can take fits (for `operate`, one on a mover); a part name is never guessed. Otherwise the step is dropped with an `error` event listing the real anchors (errors already stream, routes/command.ts:66-68). No LLM repair turn runs inside a stream.
+Repairs are **free and inline only**. Before the parse, a reference the model spelt loosely is respelt with a `warn` event (`spellRefs`, 1b): a named part written as an anchor (`toaster_4@sliderL` → `toaster_4.sliderL`), a space for the dot (`dog_1 tail`), a capitalised type (`door_2@Hinge`), or a bare part name on `operate`, `pose`, `detach` or `reattach` (prefixed with the step's id); it is then checked like any other. A reference that resolves to nothing is replaced, with a `warn` event, when exactly one anchor the field can take fits (for `operate`, one on a mover); a part name is never guessed. Otherwise the step is dropped with an `error` event listing the real anchors (errors already stream, routes/command.ts:66-68). No LLM repair turn runs inside a stream.
 
 ## 7. Engine and runtime changes, by file
 
@@ -945,7 +947,7 @@ An `anim` gesture whose clip a rig lacks warns `NO_CLIP` (strict in tests). The 
 
 ### 7.4 Reaching
 
-Analytic two-bone IK on kit chains (shoulder → elbow → hand, hip → knee → foot; poles down and back for elbows, forward for knees) writes pose deltas, `toEuler(R_local) − rest` (pose.ts:145-158), because `solve()` builds rotations from `rest + extra` (figure/math.ts:57-58). Out of reach, the fallbacks run in order: an `alt` anchor; with `lean`, a head ≤ 25° and torso ≤ 15° lean (CCD), then a crouch and stoop or a bow; bring the object to the hand (hats); else `UNREACHABLE` and the canned clip. The **crouch and stoop**, for a target below the lean, is one path from the lean to knees bent from 180° to 45° and the torso to 80°, the hips dropping while leg IK keeps the feet planted (§7.3); bisection finds its first pose that brings the target within reach of the shoulder (for `mouth`, of the mouth). A quadruped's mouth **bows** instead: the body pitches nose-down up to 25° about the hind feet while the front legs swing forward to stay planted. Such a reach does its own approach, which a `use` around it leaves to it (§3.5): the actor walks to where the found pose puts its reaching shoulder (the shoulders' midpoint for `hands`, the mouth for `mouth` and a bow) straight above the target, then lowers. The search runs once, when the reach starts, at most two per logic step (the rest wait), and the body keeps the pose until the next reach or `back`.
+Analytic two-bone IK on kit chains (shoulder → elbow → hand, hip → knee → foot; poles down and back for elbows, forward for knees) writes pose deltas, `toEuler(R_local) − rest` (pose.ts:145-158), because `solve()` builds rotations from `rest + extra` (figure/math.ts:57-58). Out of reach, the fallbacks run in order: an `alt` anchor; with `lean`, a head ≤ 25° and torso ≤ 15° lean (CCD), then a crouch and stoop, then down on all fours, or a bow; bring the object to the hand (hats); else `UNREACHABLE` and the canned clip. The **crouch and stoop**, for a target below the lean, is one path from the lean to knees bent from 180° to 45° and the torso to 80°, the hips dropping while leg IK keeps the feet planted (§7.3); bisection finds its first pose that brings the target within reach of the shoulder (for `mouth`, of the mouth). Past the deepest crouch a person goes **down on all fours** (1b): the hips come up onto the knees, the shins flat behind and the feet laid back, sinking toward the heels at the end; the back tilts past level to 125° while the face comes round to looking straight down and no further (past that the brow, not the mouth, meets the ground); the hands turn palm down and go from the thighs to the ground under the shoulders, planted a third of the way down. Measured: the man, the woman, the boy and the baby each bring the mouth to a point 1 cm off the floor with no body part below it; a man crouches for a top 0.42 m up and kneels for one 0.3 m up or lower. A quadruped's mouth **bows** instead: the body pitches nose-down up to 25° about the hind feet while the front legs swing forward to stay planted. Such a reach does its own approach, which a `use` around it leaves to it (§3.5): the actor walks to where the found pose puts its reaching shoulder (the shoulders' midpoint for `hands`, the mouth for `mouth` and a bow) straight above the target, then lowers. The search runs once, when the reach starts, at most two per logic step (the rest wait), and the body keeps the pose until the next reach or `back`.
 
 Measured on the set's 12 bipeds, a salute reaches the brow on 5 and the right temple on all 12 (on the catalog's 549 people, 460 and 549), so the temple fallback makes it universal; the brow is out of reach for big-headed figures (for the boy it is 0.375 m from the shoulder against a 0.343 m reach, for the baby 0.241 against 0.179), which is what `lean` is for. Clap leaves a gap of −0.01, −0.01 and −0.03 hand widths at 1×, 0.25× and 3× (palms just touching, §3.5), against today's 0.717. Facepalm reaches the face on the same 5 (434 people in the catalog). No set biped that wears a hat (the fairy, the farmer, the dolly) reaches its brim with the arm alone, so tip hat brings the hat down to the hand; 1b re-measures all of these on the real anchors.
 
@@ -1085,7 +1087,7 @@ A step of its own, off Phase 1's critical path: about 20 days and 12 hours of ow
 - **Toaster tests:** the three-click fixture with the real task timings (example 1): toast at about 2.8 s, burnt toast on the second click, not the first; the toaster with 0, 1 (in either slot) and 2 slices; the toaster matrix: every MVP word goes into the stock and the re-themed toaster, checked against stored outcomes.
 - **Occupancy and sub-scripts (§3.8):** 0 to 4 people told to sit on the sofa in the same tick; a `sit` preempted by a `walk` mid-approach, or mid-hop two `if`s deep, releases its seat in the same tick, as does a `use` whose target is removed; nested `call` depth 5 fails with `BUDGET_DEPTH`; `float_up` takes its 1.2 s to rise, flapping from the same tick on the fairy and the angel, and bobs at most 0.1 h.
 - **Openings and units:** the opening fixtures (§1.3); a paper sheet, a phone and a cheese slice go into a slot turned to fit; a watermelon slice is refused, also by a slot bound with `pick`, and a person's `use` of a watermelon's top is never refused for size (§3.4).
-- **IK contact harness:** clap, salute, facepalm and tip-hat on the set's 12 bipeds; any drop from §7.4's counts fails. Standing where §7.4 puts them, the man, the boy, the baby and the man at 3× pick a tennis ball and a football up from the floor with no `UNREACHABLE`, a dog, a cat and a horse eat from it, and the boy and the baby bite a watermelon's top there; the man bites it on a 0.76 m test surface.
+- **IK contact harness:** clap, salute, facepalm and tip-hat on the set's 12 bipeds; any drop from §7.4's counts fails. Standing where §7.4 puts them, the man, the boy, the baby and the man at 3× pick a tennis ball and a football up from the floor with no `UNREACHABLE`, a dog, a cat and a horse eat from it, and the boy and the baby bite a watermelon's top there; the man bites it on a 0.76 m test surface, and on the floor goes down on all fours to it; the man, the woman, the boy and the baby kneel to bite a point 1 cm off the floor with no body part below the ground.
 - **Gait and wheels:** foot slip < 5% for every legged rig at walk and run, at scale 0.25, 1 and 3; a car driven 10 m turns its wheels 10 / r radians within 1%; the french doors' doorL and doorR (objects-04.ts:2993-2994) both open on one click of their converted act.
 - **Throw and catch:** a bottle a person catches doesn't break; one thrown at a wall does.
 - **Determinism:** a command log run twice, or with entities inserted in reverse order, gives the same digest; two simulated clients with different looks, cameras and traffic replay one log to the same digest; the fire-spread scene gives a fixed digest, with its house's plank walls pinned (a typed house picks its walls by seed, structure/index.ts:221); the rain-dance scene makes nothing hop out (undirected exposure, §2.4).
@@ -1115,7 +1117,7 @@ Programs appear exactly as the LLM or a verb author writes them; numbers are bou
  {"op":"par","do":[{"op":"anim","id":"self@slot","name":"hop"},{"op":"say","id":"self","text":"Ding!","dur":1.5}]}]}
 ```
 
-`item` needs nothing: the watermelon (0.512 × 0.264 × 0.322 m, medium) is not `holdable`, and a `holdable` need would fail the bind instead of saying "Won't fit!". `self@slot` is a place field in `attach` (the first free slot the item fits), a test field in `free` and `fits`, and an occupant field in the final `anim` (both slices hop); `self@slider`, a point field, has one match.
+`item` needs nothing: a `holdable` need would fail the bind on a thing nobody holds (a sofa) instead of saying "Won't fit!". `self@slot` is a place field in `attach` (the first free slot the item fits), a test field in `free` and `fits`, and an occupant field in the final `anim` (both slices hop); `self@slider`, a point field, has one match.
 
 The toaster's props emit heat at 250 °C into its slots while its slider is on. The real task timings set the heat window: `operate` lasts 0.5 s (tasks.ts:867-878), and `say` holds the script for at most 0.8 s whatever its `dur` (tasks.ts:880-895), so the lever goes up at 4.3 s. Contents take contact heat at 1/s, reach 120 °C after about 0.5 s, cool at 1/s once the lever is up (below 120 °C 0.8 s later), and brown only in contact heat (kernel prototype, measured):
 
@@ -1153,14 +1155,20 @@ The toaster's props emit heat at 250 °C into its slots while its slider is on. 
    "else":[{"op":"say","id":"self","text":"Munch!","dur":1},{"op":"set","id":"item","state":{"bitten":true}}]},
   {"op":"reach","id":"self","limb":"mouth","back":true}]}]}
 {"v":2,"class":"shared","verb":"eat","roles":{"self":{"anchors":["hand:l","hand:r","chest","mouth"]},"item":{"flags":["edible"]}},"steps":[
- {"op":"if","cond":{"has":"item","flag":"holdable"},
+ {"op":"if","cond":{"liftable":"item","by":"self"},
   "then":[{"op":"call","verb":"pick_up","roles":{"self":"self","item":"item"}},
-   {"op":"reach","id":"self","limb":"handR","to":"self@mouth","bring":"item","hold":0.6},
-   {"op":"say","id":"self","text":"Nom nom!","dur":1.2},{"op":"remove","id":"item","how":"pop"},
-   {"op":"reach","id":"self","limb":"handR","back":true}],
+   {"op":"if","cond":{"held":"item","by":"self"},"then":[
+    {"op":"if","cond":{"cmp":[{"v":1,"u":"w","of":"item"},">",{"v":1,"u":"w","of":"self@chest"}]},
+     "then":[{"op":"par","do":[{"op":"reach","id":"self","limb":"hands","to":"self@mouth","off":[0,{"v":-0.3,"u":"h","of":"item"},{"v":0.5,"u":"d","of":"item"}],"dur":0.5},
+       {"op":"attach","id":"item","to":"self","where":"self@mouth","delay":0.3}]},
+      {"op":"say","id":"self","text":"Nom!","dur":1},{"op":"set","id":"item","state":{"bitten":true}},
+      {"op":"attach","id":"item","to":"self","where":"self@chest"},{"op":"reach","id":"self","limb":"hands","to":"item"}],
+     "else":[{"op":"reach","id":"self","limb":"handR","to":"self@mouth","bring":"item","hold":0.6},
+      {"op":"say","id":"self","text":"Nom nom!","dur":1.2},{"op":"remove","id":"item","how":"pop"},
+      {"op":"reach","id":"self","limb":"handR","back":true}]}]}],
   "else":[{"op":"use","id":"self","at":"item@top","as":"t","do":[
    {"op":"reach","id":"self","limb":"mouth","to":"t","lean":true,"hold":0.5},{"op":"say","id":"self","text":"Nom!","dur":1},
-   {"op":"set","id":"item","state":{"bitten":true}}]}]}]}
+   {"op":"set","id":"item","state":{"bitten":true}},{"op":"reach","id":"self","limb":"mouth","back":true}]}]}]}
 {"v":2,"class":"shared","verb":"drink","roles":{"self":{"anchors":["hand:l","hand:r","chest","mouth"]},"item":{"flags":["drinkable","holdable"],"anchors":["mouth"]}},"steps":[
  {"op":"call","verb":"pick_up","roles":{"self":"self","item":"item"}},
  {"op":"reach","id":"self","limb":"handR","to":"self@mouth","bring":"item@mouth","hold":0.3},
@@ -1168,7 +1176,7 @@ The toaster's props emit heat at 250 °C into its slots while its slider is on. 
  {"op":"pose","id":"self","part":"self@hand:r","rot":[0,0,0],"dur":0.4},{"op":"reach","id":"self","limb":"handR","back":true}]}
 ```
 
-Rung 0 tries the quadruped program first (§3.6), so a dog bows to eat from the ground and a person brings food to the mouth. The person's needs list both hands and the chest because `pick_up` needs them (§4.4), and `bring` moves a thing held at the chest into the right hand (§3.5). A person bends to bite the top of a food too big to hold, such as a watermelon (§7.4): the man reaches it on a table-height (0.76 m) surface, but on the floor his bite is `UNREACHABLE` and plays the canned clip, while the boy and the baby reach it. `bring` puts the cup's rim (`mouth`, derived at (0, 0.1, 0)), not the hand, on the lips; its grip is the handle torus at (0.057, 0.05, 0) (measured), or the side of a cup without one.
+Rung 0 tries the quadruped program first (§3.6), so a dog bows to eat from the ground and a person brings food to the mouth. The person's needs list both hands and the chest because `pick_up` needs them (§4.4), and `bring` moves a thing held at the chest into the right hand (§3.5). A food light enough to lift (§2.2) is picked up: one that fits a hand goes to the mouth and is eaten; one wider than the chest, such as a watermelon, is lifted in both arms to the face for a bite and carried on at the chest, bitten. One too heavy for them, a watermelon for the baby or a 1.6× one for the man, stays where it is and they bend to bite its top (§7.4): crouching for a top at table height or 0.42 m up, down on all fours for one lower. Pick-up on its own, on a thing too heavy, gets hold of it, strains ("Oof! Too heavy.") and lets go. `bring` puts the cup's rim (`mouth`, derived at (0, 0.1, 0)), not the hand, on the lips; its grip is the handle torus at (0.057, 0.05, 0) (measured), or the side of a cup without one.
 
 **4. Open and work things.** One program covers doors, lids, drawers, gates, laptops, car doors, mailboxes and house doors:
 
@@ -1260,15 +1268,19 @@ The catcher starts in the same tick as the throw, faces the thrower (`from`) and
 
 ```json
 {"v":2,"class":"shared","verb":"pick_up","roles":{"self":{"anchors":["hand:l","hand:r","chest"]},"item":{"flags":["holdable"]}},"steps":[
- {"op":"use","id":"self","at":"item@grip","as":"g","do":[
-  {"op":"if","cond":{"cmp":[{"v":1,"u":"w","of":"item"},">",{"v":1,"u":"w","of":"self@chest"}]},
-   "then":[{"op":"reach","id":"self","limb":"hands","to":"g","lean":true},
-    {"op":"attach","id":"item","to":"self","where":"self@chest"},{"op":"reach","id":"self","limb":"hands","to":"g"}],
-   "else":[{"op":"reach","id":"self","limb":"handR","to":"g","lean":true},
-    {"op":"attach","id":"item","to":"self","where":"self@hand:r"},{"op":"reach","id":"self","limb":"handR","back":true}]}]}]}
+ {"op":"if","cond":{"liftable":"item","by":"self"},
+  "then":[{"op":"use","id":"self","at":"item@grip","as":"g","do":[
+   {"op":"if","cond":{"cmp":[{"v":1,"u":"w","of":"item"},">",{"v":1,"u":"w","of":"self@chest"}]},
+    "then":[{"op":"reach","id":"self","limb":"hands","to":"g","lean":true},
+     {"op":"attach","id":"item","to":"self","where":"self@chest"},
+     {"op":"reach","id":"self","limb":"hands","back":true,"dur":0.3},{"op":"reach","id":"self","limb":"hands","to":"g","dur":0.3}],
+    "else":[{"op":"reach","id":"self","limb":"handR","to":"g","lean":true},
+     {"op":"attach","id":"item","to":"self","where":"self@hand:r"},{"op":"reach","id":"self","limb":"handR","back":true}]}]}],
+  "else":[{"op":"reach","id":"self","limb":"hands","to":"item","lean":true,"hold":0.8},
+   {"op":"say","id":"self","text":"Oof! Too heavy.","dur":1.2},{"op":"reach","id":"self","limb":"hands","back":true}]}]}
 ```
 
-A thing wider than the carrier's chest is taken with both hands, a palm on each side (§3.5), and attached at the chest, against which it rests (§1.3); `carry` keeps the palms on it with a `follow` reach while walking. Anything else goes in the right hand. From the floor the reach crouches and stoops, after walking to where that pose reaches (§7.4). A held thing follows its hand or chest through the walk clip because anchors resolve through the engine's `poseOf`.
+A thing wider than the carrier's chest is taken with both hands, a palm on each side of the part held (its handle's, else its whole box, as it faces the carrier, §3.5), and attached at the chest, against which it rests by its own depth that way (§1.3): the carrier straightens up with it and the hands settle on it; `carry` keeps the palms on it with a `follow` reach while walking. Anything else goes in the right hand. From the floor the reach crouches and stoops, after walking to where that pose reaches (§7.4). A held thing follows its hand or chest through the walk clip because anchors resolve through the engine's `poseOf`.
 
 **13. Walk and run at any size without foot slide.**
 

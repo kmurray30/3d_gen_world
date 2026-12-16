@@ -186,8 +186,9 @@
       {"name":"footL","type":"foot","on":"pawBL","u":[0,-0.5,0],"n":[0,-1,0],"side":"l","m":{"len":0.181},"kind":"foot","src":"kit"},
       {"name":"footL2","type":"foot","on":"pawFL","u":[0,-0.5,0],"n":[0,-1,0],"side":"l","m":{"len":0.181},"kind":"foot","src":"kit"}
     ]},
-    "chair": {"hash":"5c5d51ab039af52d","sig":"base:c:-,seat:c:-,top:c:-", "anchors": [
+    "chair": {"hash":"a751ad762b4c656e","sig":"base:c:-,grip:c:-,seat:c:-,top:c:-", "anchors": [
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"top","type":"top","on":"box1","u":[0,0.5,-0.0137],"n":[0,1,0],"ext":[0.46,0.44,0],"side":"c","src":"derived"},
       {"name":"seat","type":"seat","on":"box1","u":[0,0.5104,0.025],"side":"c","src":"author","sock":"seat"}
     ]},
@@ -727,9 +728,10 @@
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
       {"name":"top","type":"top","on":"leaves2","u":[0.2415,0.5,-0.1674],"n":[0,1,0],"ext":[2.25,1.85,0],"side":"c","kind":"food","src":"derived"}
     ]},
-    "watermelon": {"hash":"05f91b4bd77c4c2d","sig":"base:c:-,top:r:body", "anchors": [
+    "watermelon": {"hash":"1871cf9ccdc2e886","sig":"base:c:-,grip:c:-,top:r:body", "anchors": [
       {"name":"top","type":"top","on":"melon","u":[0,0.5,0],"n":[0,1,0],"ext":[0.344,0.26,0],"side":"r","kind":"body","src":"derived"},
-      {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"}
+      {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"}
     ]},
     "woman": {"hash":"d1b59fa7517ebf0f","sig":"base:c:-,chest:c:torso,face:c:head,face:c:head,face:c:head,face:l:head,face:r:head,foot:l:foot,foot:r:foot,hand:l:hand,hand:r:hand,head:c:head,hip:c:pelvis,mouth:c:head,top:c:hair", "anchors": [
       {"name":"handR","type":"hand","on":"handR","u":[0,-0.2885,0.5],"n":[0,0,1],"side":"r","m":{"reach":0.466},"kind":"hand","src":"kit"},

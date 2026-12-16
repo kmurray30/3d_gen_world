@@ -148,6 +148,14 @@ describe('offers: the checks for what changes', () => {
     expect(byVerb(all, 'pick_up', 'a')).toMatchObject({ ok: false, why: 'unreachable' });
     expect(byVerb(all, 'eat', 'a')).toMatchObject({ ok: false, why: 'unreachable' });
     expect(byVerb(all, 'pick_up', 't')).toMatchObject({ ok: false, why: 'too_big' });
+    // by weight (§2.1): a chair and a watermelon a boy lifts, a microwave only a man; a baby none (too big for its
+    // arms or too heavy)
+    const kit = (who: string) =>
+      world(thing('p', who, [0, 0, 5]), thing('c', 'chair', [1, 0, 5]), thing('w', 'microwave', [-1, 0, 5]), thing('x', 'watermelon', [0, 0, 6]));
+    const lift = (who: string) => Object.fromEntries(['c', 'w', 'x'].map((id) => [id, byVerb(queryOffers(kit(who), 'p'), 'pick_up', id)?.why ?? 'ok']));
+    expect(lift('man')).toEqual({ c: 'ok', w: 'ok', x: 'ok' });
+    expect(lift('boy')).toEqual({ c: 'ok', w: 'too_heavy', x: 'ok' });
+    expect(Object.values(lift('baby')).every((why) => why === 'too_big' || why === 'too_heavy')).toBe(true);
     // a dog's mouth reaches lower than a person's hands
     const low = world(thing('g', 'dog', [0, 0, 5]), thing('m', 'man', [3, 0, 5]), thing('a', 'apple', [1, 1.5, 5]));
     expect(byVerb(queryOffers(low, 'g'), 'eat', 'a')).toMatchObject({ ok: false, why: 'unreachable' });

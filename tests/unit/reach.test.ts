@@ -12,7 +12,7 @@ import { anchorWorld, framesOf, poseOf } from '../../src/shared/figure/pose';
 import { anchorByName, anchorRest } from '../../src/shared/figure/anchors';
 import { restGeometry } from '../../src/shared/figure/kinds';
 import { limbsOf, twoBone, upperJoint, pointOf } from '../../src/shared/figure/limbs';
-import { measure, solve } from '../../src/shared/figure/math';
+import { measure, shapePoints, solve } from '../../src/shared/figure/math';
 import type { Figure } from '../../src/shared/figure/types';
 import { runReach, planReach, SEARCHES_PER_STEP, type ReachArgs, type ReachTask } from '../../src/shared/engine/ik';
 import { digest } from '../../src/shared/engine/digest';
@@ -258,7 +258,7 @@ describe('reaching on the set (§7.4, re-measured)', () => {
       const ball = thing('b', item, [0.4, 0, 1.6]);
       const { e, plan, warns, task } = reach(w, { target: 'b', hand: 'R', lean: true, grip: true }, { scale: k, others: [ball] });
       expect(warns).toEqual([]);
-      expect(plan.kind).toBe('crouch');
+      expect(plan.kind, `${w} ${item} x${k}`).toBe('crouch');
       if (!Number.isNaN(knee)) {
         expect(Math.abs(plan.knee! - knee)).toBeLessThan(6);
         expect(Math.abs(plan.torso! - torso)).toBeLessThan(6);
@@ -326,10 +326,40 @@ describe('reaching on the set (§7.4, re-measured)', () => {
         expect(Math.abs(plan.torso! - torso), `${w} torso ${plan.torso}`).toBeLessThan(6);
         expect(dist(at(e, 'a', 'mouth'), at(e, 'w', 'top')), w).toBeLessThan(0.15 * handSize(w));
       }
-      const { plan, warns } = reach('man', { target: 'w.top', hand: 'mouth', lean: true }, { others: [thing('w', 'watermelon', [0.2, 0, 1.6])] });
-      expect(plan.kind).toBe('unreachable');
-      expect(warns).toEqual(['UNREACHABLE']);
+      // on the floor the man's crouch stops short of the top: he gets down on his knees and hands to it
+      const { e, plan, warns } = reach('man', { target: 'w.top', hand: 'mouth', lean: true }, { others: [thing('w', 'watermelon', [0.2, 0, 1.6])] });
+      expect(warns).toEqual([]);
+      expect(plan.kind).toBe('kneel');
+      expect(dist(at(e, 'a', 'mouth'), at(e, 'w', 'top'))).toBeLessThan(0.15 * handSize('man'));
     });
+  });
+
+  it('gets down on all fours to bite a point on the floor: knees, shins and hands on the ground, nothing through it', () => {
+    for (const w of ['man', 'woman', 'boy', 'baby']) {
+      const { e, plan, warns } = reach(w, { target: [0, 0.01, 0.8], hand: 'mouth', lean: true });
+      expect(warns, w).toEqual([]);
+      expect(plan.kind, w).toBe('kneel');
+      expect(dist(at(e, 'a', 'mouth'), [0, 0.01, 0.8]), w).toBeLessThan(0.15 * handSize(w));
+      const a = e.world.get('a')!;
+      const fig = getFigure(w)!;
+      const frames = framesOf(a, fig);
+      // each part's lowest point, metres
+      const lowOf = new Map<string, number>();
+      for (const p of fig.parts) {
+        const f = frames.get(p.name);
+        if (!f || p.scale === 0) continue;
+        lowOf.set(p.name, Math.min(...shapePoints(p).map((q) => (f.R[3] * q[0] + f.R[4] * q[1] + f.R[5] * q[2] + f.T[1]) * (a.scale || 1))));
+      }
+      const h = fig.heightM * (a.scale || 1);
+      // the body, head and hands, not what they wear or hold (a baby's dummy sticks out past its mouth, its rattle
+      // out of its planted hand)
+      const worn = new Set<string>();
+      for (const p of fig.parts) if (p.parent && (['head', 'handL', 'handR'].includes(p.parent) || worn.has(p.parent))) worn.add(p.name);
+      const [lowPart, low] = [...lowOf].filter(([n]) => !worn.has(n)).reduce((m, x) => (x[1] < m[1] ? x : m));
+      expect(low, `${w}'s lowest point, on ${lowPart}`).toBeGreaterThan(-0.02 * h);
+      // the palms are planted on the ground under the shoulders
+      for (const hand of ['handL', 'handR']) expect(lowOf.get(hand)!, `${w} ${hand}`).toBeLessThan(0.02 * h);
+    }
   });
 
   it('bows a dog, a cat and a horse to the ground', () => {

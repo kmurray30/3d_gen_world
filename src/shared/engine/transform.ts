@@ -2,9 +2,10 @@ import type { Entity, Vec3 } from '../types';
 import { renderHeight } from './sizing';
 import { structureTopAt } from '../structure/collide';
 import { figureFor } from '../figure/items';
-import { anchorWorld } from '../figure/pose';
+import { anchorWorld, restFacing, toWorldAxes } from '../figure/pose';
 import { anchorByName, anchorsOf, sinkDepth, type FigAnchor } from '../figure/anchors';
-import type { Figure } from '../figure/types';
+import type { FigPart, Figure } from '../figure/types';
+import { boxCentre, restGeometry } from '../figure/kinds';
 import { structureAnchors } from '../structure/anchors';
 import { rotPlacement } from '../props/units';
 
@@ -72,12 +73,45 @@ function holdOffset(at: Vec3, n: Vec3 | undefined, child: Entity): Vec3 {
     const g = anchorWorld(child, fig, grip).at;
     return [at[0] - g[0], at[1] - g[1], at[2] - g[2]];
   }
-  const h = renderHeight(child);
-  const r = fig ? Math.max(fig.halfW, fig.halfD) * child.scale : h / 2;
   const dir = n ?? [0, 0, 1];
-  const out = Math.abs(dir[1]) * (h / 2) + Math.hypot(dir[0], dir[2]) * r;
-  return [at[0] + dir[0] * out, at[1] + dir[1] * out - h / 2, at[2] + dir[2] * out];
+  if (!fig) {
+    const h = renderHeight(child);
+    return [at[0] + (dir[0] * h) / 2, at[1] + (dir[1] * h) / 2 - h / 2, at[2] + (dir[2] * h) / 2];
+  }
+  // its box's middle out along the normal by as far as the box reaches that way, so it rests against the anchor
+  const all = restGeometry(fig).all;
+  const mid = toWorldAxes(child, fig, boxCentre(all));
+  const out = reachOut(fig, child, all, dir);
+  return [at[0] + dir[0] * out - mid[0], at[1] + dir[1] * out - mid[1], at[2] + dir[2] * out - mid[2]];
 }
+
+/** How far a thing's box reaches from its middle along a world direction: as the ellipsoid it holds for a round
+ *  thing (a watermelon), else as the box, turned by its own facing; a melon held crosswise rests against the
+ *  chest by its depth, not its length. */
+function reachOut(fig: Figure, child: Entity, all: { min: Vec3; max: Vec3 }, d: Vec3): number {
+  // the direction in the thing's own axes (toWorldAxes undone, unscaled)
+  const local = fromWorldAxes(child, fig, d);
+  const k = child.scale || 1;
+  const e = [0, 1, 2].map((i) => ((all.max[i] - all.min[i]) / 2) * k * local[i]);
+  return roundOf(fig) ? Math.hypot(e[0], e[1], e[2]) : Math.abs(e[0]) + Math.abs(e[1]) + Math.abs(e[2]);
+}
+
+/** A world direction in a thing's own figure axes (toWorldAxes undone, unscaled). */
+function fromWorldAxes(e: Entity, fig: Figure, d: Vec3): Vec3 {
+  const a = (restFacing(e, fig) * Math.PI) / 180;
+  return [d[0] * Math.cos(a) - d[2] * Math.sin(a), d[1], d[0] * Math.sin(a) + d[2] * Math.cos(a)];
+}
+
+/** Whether a figure's biggest part is round (a ball, a capsule, a dome), not a box. */
+function roundOf(fig: Figure): boolean {
+  let r = rounds.get(fig);
+  if (r === undefined) {
+    const big = fig.parts.reduce<FigPart | undefined>((b, p) => (!b || p.size[0] * p.size[1] * p.size[2] > b.size[0] * b.size[1] * b.size[2] ? p : b), undefined);
+    rounds.set(fig, (r = !!big && big.shape !== 'box' && big.shape !== 'wedge'));
+  }
+  return r;
+}
+const rounds = new WeakMap<Figure, boolean>();
 
 /**
  * Anchor offset of a child relative to its parent's feet point, in world axes. `@name` is an anchor of a

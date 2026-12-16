@@ -227,6 +227,23 @@ export class Scene {
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
 const flat = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 
+/** How far a world point is outside a round part (negative inside): along the ray from its middle, the part's
+ *  box taken as the ellipsoid it holds. */
+function gap(s: Scene, id: string, on: string, P: Vec3): number {
+  const C = s.point(id, on, [0, 0, 0]);
+  const d: Vec3 = [P[0] - C[0], P[1] - C[1], P[2] - C[2]];
+  const r = Math.hypot(
+    ...([0, 1, 2] as const).map((i) => {
+      const half: Vec3 = [0, 0, 0];
+      half[i] = 0.5;
+      const A = s.point(id, on, half);
+      const ax: Vec3 = [A[0] - C[0], A[1] - C[1], A[2] - C[2]];
+      return (d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2]) / (ax[0] ** 2 + ax[1] ** 2 + ax[2] ** 2);
+    }),
+  );
+  return r < 1e-9 ? -Infinity : Math.hypot(...d) * (1 - 1 / r);
+}
+
 /** The least a distance got over a run: call `see` after each step, read `min`. */
 function closest(f: () => number): { see: () => void; readonly min: number } {
   let min = Infinity;
@@ -400,7 +417,7 @@ export const CASES: ContractCase[] = [
     },
   },
   {
-    name: 'eat: the boy and the baby bite a watermelon on the floor; the man cannot reach and falls back; the man eats bread',
+    name: 'eat: a boy and a man lift a watermelon in both arms and bite it; a baby, and a man at a melon too heavy for him, get down to bite its top; a man eats bread',
     covers: ['EAT', 'PICK_UP'],
     words: ['man', 'boy', 'baby', 'watermelon', 'slice of bread'],
     scene: (p, k) => [
@@ -410,26 +427,44 @@ export const CASES: ContractCase[] = [
       thing('w2', 'watermelon', p(-3, 0, -1.5), { scale: k }),
       thing('m', 'man', p(-3, 0, 3), { scale: k }),
       thing('w3', 'watermelon', p(-3, 0, 5), { scale: k }),
+      thing('g', 'man', p(-9, 0, 0), { scale: k }),
+      thing('w4', 'watermelon', p(-9, 0, 2), { scale: 1.6 * k }),
       thing('n', 'man', p(3, 0, 3), { scale: k }),
       thing('b', 'slice of bread', p(3.6, 0, 3.6), { scale: k }),
     ],
-    allow: ['UNREACHABLE'],
     play: (s) => {
-      const top = (w: string) => s.at(w, 'top');
-      const near = (['y', 'a'] as const).map((who, i) => closest(() => dist(s.at(who, 'mouth'), top(['w1', 'w2'][i]))));
-      s.run(EXAMPLES.EAT, { self: 'y', item: 'w1' });
-      s.run(EXAMPLES.EAT, { self: 'a', item: 'w2' });
-      s.run(EXAMPLES.EAT, { self: 'm', item: 'w3' });
-      s.run(EXAMPLES.EAT, { self: 'n', item: 'b' });
-      s.settle(() => near.forEach((n) => n.see()));
-      for (const w of ['w1', 'w2', 'w3']) s.check(s.ent(w).state.bitten === true, `${w} was not bitten`);
-      ['y', 'a'].forEach((who, i) => s.check(near[i].min <= 0.15 * s.hand(who), `${who}'s mouth came no closer than ${(near[i].min / s.hand(who)).toFixed(2)} hands to the top`));
-      // the man's mouth stops just above the top on the floor: UNREACHABLE, and the canned clip (§10 example 3)
-      const un = s.warns.filter((w) => w.code === 'UNREACHABLE');
-      if (s.v !== 'reproportioned') s.check(un.length <= 1 && un.every((w) => w.msg.includes('man')), `UNREACHABLE: ${un.map((w) => w.msg).join('; ')}`);
-      if (un.some((w) => w.msg.includes('w3'))) s.check(s.played('m', 'nod'), 'the man fell back to no clip');
+      const lift: Array<[string, string]> = [['y', 'w1'], ['m', 'w3']];
+      const floor: Array<[string, string]> = [['a', 'w2'], ['g', 'w4']];
+      const body = (w: string) => s.anchor(w, 'grip').on;
+      const toMouth = lift.map(([who, w]) => closest(() => gap(s, w, body(w), s.at(who, 'mouth'))));
+      const atMouth = lift.map(() => ({ seen: false }));
+      const toTop = floor.map(([who, w]) => closest(() => dist(s.at(who, 'mouth'), s.at(w, 'top'))));
+      for (const [who, item] of [...lift, ...floor, ['n', 'b']]) s.run(EXAMPLES.EAT, { self: who, item });
+      s.settle(() => {
+        toMouth.forEach((n) => n.see());
+        toTop.forEach((n) => n.see());
+        lift.forEach(([who, w], i) => (atMouth[i].seen ||= s.ent(w).parent === who && s.ent(w).anchor === '@mouth'));
+      });
+      for (const w of ['w1', 'w2', 'w3', 'w4']) s.check(s.ent(w).state.bitten === true, `${w} was not bitten`);
+      // light enough for them (§2.1): picked up in both arms, raised to the mouth, and still held at the chest after
+      lift.forEach(([who, w], i) => {
+        const x = s.ent(w);
+        s.check(atMouth[i].seen, `${who} never raised ${w} to the mouth`);
+        s.check(toMouth[i].min <= 0.15 * s.hand(who), `${who}'s mouth came no closer than ${(toMouth[i].min / s.hand(who)).toFixed(2)} hands to ${w}`);
+        if (!s.check(x.parent === who && x.anchor === '@chest', `${who} is not holding ${w} at the chest (${x.parent}${x.anchor})`)) return;
+        for (const h of ['handL', 'handR']) {
+          const d = gap(s, w, body(w), s.at(who, h));
+          s.check(d <= 0.25 * s.hand(who), `${who}'s ${h} is ${(d / s.hand(who)).toFixed(2)} hands off ${w}`);
+        }
+      });
+      // too heavy for them: left on the floor, and they get down to its top
+      floor.forEach(([who, w], i) => {
+        s.check(s.ent(w).parent === undefined, `${who} lifted ${w}, too heavy for them`);
+        s.check(toTop[i].min <= 0.15 * s.hand(who), `${who}'s mouth came no closer than ${(toTop[i].min / s.hand(who)).toFixed(2)} hands to ${w}'s top`);
+      });
       // bread is holdable: picked up, brought to the mouth and eaten
       s.check(!s.e.world.has('b'), 'the man did not eat the bread');
+      s.check(s.said().filter((t) => t.startsWith('Nom')).length === 5, `said ${s.said().join('|')}`);
     },
   },
   {

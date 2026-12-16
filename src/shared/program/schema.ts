@@ -90,6 +90,7 @@ export type Cond =
   | { has: string; flag?: Flag; anchor?: string; kind?: PartKind }
   | { mat: string; is: Material }
   | { held: string; by: string }
+  | { liftable: string; by: string }
   | { state: string; key: string; eq?: boolean | number | string }
   | { meter: string; key: Meter; gte?: number; lt?: number }
   | { cmp: [Len, Cmp, Len] }
@@ -108,6 +109,7 @@ export const CondSchema: z.ZodType<Cond> = z.lazy(() =>
     z.object({ has: Role, flag: z.enum(FLAGS).optional(), anchor: TypeSel.optional(), kind: z.enum(KINDS).optional() }).strict(),
     z.object({ mat: Role, is: z.enum(MATERIALS) }).strict(),
     z.object({ held: Role, by: Role }).strict(),
+    z.object({ liftable: Role, by: Role }).strict(),
     z.object({ state: Role, key: z.string().max(32), eq: z.union([z.boolean(), z.number(), z.string().max(40)]).optional() }).strict(),
     z.object({ meter: Role, key: z.enum(METERS), gte: z.number().optional(), lt: z.number().optional() }).strict(),
     z.object({ cmp: z.tuple([LenSchema, z.enum(['<', '<=', '>', '>=']), LenSchema]) }).strict(),

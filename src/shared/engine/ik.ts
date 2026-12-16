@@ -87,7 +87,7 @@ export interface ReachArgs {
 
 /** What the search found. Angles in degrees; lengths in metres. */
 export interface ReachPlan {
-  kind: 'direct' | 'alt' | 'lean' | 'crouch' | 'bow' | 'bring' | 'unreachable';
+  kind: 'direct' | 'alt' | 'lean' | 'crouch' | 'kneel' | 'bow' | 'bring' | 'unreachable';
   /** Which target reached: 0 the target, 1 and on its `alt` entries (-1 none reached, -2 none found). */
   goal: number;
   /** Where the actor walks first (its feet) and the yaw it ends with. */
@@ -249,11 +249,13 @@ function resolveGoal(engine: Engine, actor: Entity, ref: string | Vec3, off: Vec
   if (plain) {
     if (plain.id === actor.id) return null;
     const tf = figureOfEntity(plain);
-    const grip = tf ? anchorsOf(tf).list.find((a) => a.type === 'grip' && (a.kind === 'handle' || a.kind === 'held_item')) : undefined;
+    // by its handle, else the grip held things get on their body (a watermelon's middle, not its footprint's)
+    const grips = tf ? anchorsOf(tf).list.filter((a) => a.type === 'grip') : [];
+    const grip = grips.find((a) => a.kind === 'handle' || a.kind === 'held_item') ?? grips[0];
     return {
       label: plain.word,
       entity: plain.id,
-      width: tf ? 2 * tf.halfW * plain.scale : renderHeight(plain) * 0.5,
+      width: tf ? acrossOf(plain, tf, grip?.on, stand) : renderHeight(plain) * 0.5,
       at: () => {
         const t = w.get(plain.id);
         if (!t) return null;
@@ -281,7 +283,7 @@ function resolveGoal(engine: Engine, actor: Entity, ref: string | Vec3, off: Vec
   return {
     label: ref,
     entity: te.id,
-    width: 2 * tf.halfW * te.scale,
+    width: acrossOf(te, tf, a?.on ?? parts?.[0], stand),
     at: () => {
       const t = w.get(te.id);
       if (!t) return null;
@@ -290,6 +292,23 @@ function resolveGoal(engine: Engine, actor: Entity, ref: string | Vec3, off: Vec
       return v3add(v3add(base, p), offW());
     },
   };
+}
+
+/** How wide a thing is across the actor's front, metres (both hands go either side of it): the part held (a
+ *  door's handle), else its whole box, turned by how it faces the actor; a round one as the ellipse its box
+ *  holds. */
+function acrossOf(t: Entity, tf: Figure, part: string | undefined, stand: Stand): number {
+  const g = restGeometry(tf);
+  const b = (part ? g.world.get(part) : undefined) ?? g.all;
+  const wx = b.max[0] - b.min[0];
+  const wz = b.max[2] - b.min[2];
+  // a part's own shape; the whole thing (a derived grip has no part) by its biggest part's
+  const big = tf.parts.reduce<Figure['parts'][number] | undefined>((m, p) => (!m || p.size[0] * p.size[1] * p.size[2] > m.size[0] * m.size[1] * m.size[2] ? p : m), undefined);
+  const shape = (part ? tf.parts.find((q) => q.name === part) : big)?.shape;
+  const a = (restFacing(t, tf) - stand.facing) * DEG;
+  const c = Math.abs(Math.cos(a)), s = Math.abs(Math.sin(a));
+  const round = shape !== undefined && shape !== 'box' && shape !== 'wedge';
+  return (round ? Math.hypot(wx * c, wz * s) : wx * c + wz * s) * (t.scale || 1);
 }
 
 /** A part group's centre at rest, in its first part's joint frame. */
@@ -542,8 +561,10 @@ interface Lowered {
   bow?: number;
 }
 
-/** A person along the one path from standing, through the lean (s to 1), to the crouch and stoop (s to 2). */
+/** A person along the one path from standing, through the lean (s to 1), to the crouch and stoop (s to 2), then
+ *  down onto the knees and hands (s to 3). */
 function personPath(body: Body, base: BodyPose, s: number): Lowered {
+  if (s > 2 && body.legs.length) return kneelPath(body, base, Math.min(1, s - 2));
   const fig = body.fig;
   const p = clonePose(base);
   const add = (name: string | undefined, dx: number) => {
@@ -584,6 +605,96 @@ function personPath(body: Body, base: BodyPose, s: number): Lowered {
     Object.assign(p.j, twoBone(fig, arm, p, T, elbowPole(arm, upperJoint(fig, arm, p), T)).j);
   }
   return { pose: p, knee: 180 - 135 * u, torso, drop: drop };
+}
+
+/**
+ * A person past the crouch, `u` from 0 (the deepest crouch) to 1 (all fours): the hips come up onto the knees, which
+ * rest on the ground under them with the shins flat behind and the feet laid back, the hips sinking back toward the
+ * heels at the end; the back goes past level (to 125°) and the head bows (to 65°); the hands come off the thighs
+ * onto the ground under the shoulders. So a mouth reaches food lying on the ground (§7.4).
+ */
+function kneelPath(body: Body, base: BodyPose, u: number): Lowered {
+  const fig = body.fig;
+  const crouch = personPath(body, base, 2);
+  if (u <= 0) return crouch;
+  const p = clonePose(base);
+  const add = (name: string | undefined, dx: number) => {
+    if (!name) return;
+    const v = p.j[name] ?? [0, 0, 0];
+    p.j[name] = [v[0] + dx, v[1], v[2]];
+  };
+  const torso = 80 + 45 * u;
+  add(body.torso, torso);
+  // the face comes round to looking straight down, no further (past that the brow, not the mouth, meets the ground)
+  add(body.head, 65 + 25 * u - torso);
+  const rest: BodyPose = { j: {} };
+  const parts = partMap(fig);
+  const leg = body.legs[0];
+  const H0 = upperJoint(fig, leg, rest);
+  const K0 = frameOf(fig, rest, leg.mid).T;
+  const A0 = frameOf(fig, rest, leg.end).T;
+  const thigh = v3len(v3sub(K0, H0));
+  const shin = v3len(v3sub(A0, K0));
+  const sz = parts.get(leg.mid)!.size;
+  const kr = Math.min(sz[0], sz[2]) / 2;
+  const d0 = crouch.drop ?? 0;
+  // up onto the knees, then sinking back a little toward the heels as the face goes down
+  const kneelH = (thigh + kr) * (1 - 0.15 * u * u);
+  const drop = d0 + (H0[1] - kneelH - d0) * u;
+  const r = p.root ?? [0, 0, 0];
+  p.root = [r[0], r[1] - drop, r[2]];
+  for (const l of body.legs) {
+    const ankle = frameOf(fig, rest, l.end).T;
+    const H = upperJoint(fig, l, p);
+    const back: Vec3 = [ankle[0], kr, H[2] - 0.97 * shin];
+    const A: Vec3 = [ankle[0] + (back[0] - ankle[0]) * u, ankle[1] + (back[1] - ankle[1]) * u, ankle[2] + (back[2] - ankle[2]) * u];
+    Object.assign(p.j, twoBone(fig, l, p, A, v3unit([0, 0.2 - 0.6 * u, 1])).j);
+  }
+  // the feet go from flat on the ground to laid back along the shins (the tops of the feet on the ground), turned
+  // whichever way keeps the toes out of it
+  for (const l of body.legs) {
+    const flat = deltaFor(fig, p, l.end, restWorld(fig, l.end));
+    const box = restGeometry(fig).local.get(l.end);
+    const c = box ? boxCentre(box) : ([0, 0, 0] as Vec3);
+    let best: Vec3 = flat;
+    let high = -Infinity;
+    for (const sign of [1, -1]) {
+      const d: Vec3 = [flat[0] * (1 - u) + sign * 90 * u, flat[1] * (1 - u), flat[2] * (1 - u)];
+      const q = { ...p, j: { ...p.j, [l.end]: d } };
+      const y = pointOf(fig, q, l.end, c)[1];
+      if (y > high) {
+        high = y;
+        best = d;
+      }
+    }
+    p.j[l.end] = best;
+  }
+  // the hands go from the thighs to the ground under the shoulders, planted a third of the way down (a body that
+  // stops partway, its face already low, is on its hands, not hovering them)
+  const w = Math.min(1, u / 0.35);
+  const hw = w * w * (3 - 2 * w);
+  for (const [side, arm] of [[1, body.arms.L], [-1, body.arms.R]] as const) {
+    const l = body.legs.find((x) => x.side === side);
+    if (!arm || !l) continue;
+    const th = parts.get(l.upper)!;
+    const f = frameOf(fig, p, l.upper);
+    const onThigh = v3add(f.T, apply(f.R, [0, -0.8 * Math.hypot(...parts.get(l.mid)!.at), Math.min(th.size[0], th.size[2]) / 2]));
+    const S = upperJoint(fig, arm, p);
+    const planted: Vec3 = [S[0], 0.01 * fig.heightM, S[2] + 0.04 * fig.heightM];
+    const T: Vec3 = [onThigh[0] + (planted[0] - onThigh[0]) * hw, onThigh[1] + (planted[1] - onThigh[1]) * hw, onThigh[2] + (planted[2] - onThigh[2]) * hw];
+    // the wrist turns, as the hand goes down, from the crouch's to palm down with the fingers ahead (the end joint
+    // keeps its turn through twoBone, which puts the palm on the point; twice, as the forearm it is turned from moves)
+    const PALM_DOWN: M3 = [-1, 0, 0, 0, 0, -1, 0, -1, 0];
+    const pole = v3unit([side * 0.6, 0, -1]);
+    const j0 = p.j[arm.end] ?? [0, 0, 0];
+    Object.assign(p.j, twoBone(fig, arm, p, T, pole).j);
+    for (let k = 0; k < 2 && hw > 0; k++) {
+      const down = deltaFor(fig, p, arm.end, PALM_DOWN);
+      p.j[arm.end] = [j0[0] + (down[0] - j0[0]) * hw, j0[1] + (down[1] - j0[1]) * hw, j0[2] + (down[2] - j0[2]) * hw];
+      Object.assign(p.j, twoBone(fig, arm, p, T, pole).j);
+    }
+  }
+  return { pose: p, knee: 45 + 45 * u, torso, drop };
 }
 
 /** A four-legged animal along its path: the neck down (s to 1), then the bow about the hind feet (s to 2). */
@@ -697,7 +808,7 @@ function lowerFor(wk: Working, gi: number): ReachPlan | null {
   // above)
   const ok = (low: Lowered) => ref(low.pose)[1] - ty <= reachOf(low.pose) * margin;
   if (ty - ref(base)[1] > reachOf(base) * margin) return null;
-  const found = firstAlong(path, ok, args.lean ? 2 : 0);
+  const found = firstAlong(path, ok, args.lean ? (quad ? 2 : 3) : 0);
   if (!found) return null;
   const P = ref(found.p.pose);
   const R = reachOf(found.p.pose);
@@ -712,7 +823,7 @@ function lowerFor(wk: Working, gi: number): ReachPlan | null {
   const ox = lx * Math.cos(a) + lz * Math.sin(a), oz = -lx * Math.sin(a) + lz * Math.cos(a);
   const x = T[0] - ox, z = T[2] - oz;
   const yaw = fig.view === 'side' ? facing + 90 : facing;
-  const kind: ReachPlan['kind'] = found.s > 1 ? (quad ? 'bow' : 'crouch') : found.s > 0 ? 'lean' : gi ? 'alt' : 'direct';
+  const kind: ReachPlan['kind'] = found.s > 2 ? 'kneel' : found.s > 1 ? (quad ? 'bow' : 'crouch') : found.s > 0 ? 'lean' : gi ? 'alt' : 'direct';
   const low = found.p;
   return {
     kind,
@@ -898,7 +1009,7 @@ export class ReachTask implements Task {
           }
           return true;
         }
-        this.dur = this.args.dur ?? (plan.kind === 'crouch' || plan.kind === 'bow' ? 0.7 : 0.4);
+        this.dur = this.args.dur ?? (plan.kind === 'kneel' ? 1 : plan.kind === 'crouch' || plan.kind === 'bow' ? 0.7 : 0.4);
         // already there: within 1% of the actor's height (2 cm on a man), and a mouth, which only the body carries
         // over its target, within its bite (a baby's, a quarter-size one's above all, would miss a watermelon's top
         // by the step it did not take)
