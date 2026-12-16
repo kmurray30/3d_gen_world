@@ -2,7 +2,7 @@ import type { Entity, Vec3 } from '../types';
 import type { AnimAction, EffectAction, MoveAction, OperateAction, PoseAction, ReattachAction, RemoveAction, ResolvedAction, ResolvedBuild, ResolvedDetach, ResolvedSet, ResolvedSpawn, SayAction } from '../schema';
 import type { Anchor, PartPose } from '../types';
 import { figureOfEntity, isSolidFigure, topPoint } from './transform';
-import { AnchorError, anchorsStrict, resolveAnchor, v1AnchorName, type AnchorType, type FigAnchor } from '../figure/anchors';
+import { AnchorError, anchorsStrict, parseAnchorRef, resolveAnchor, v1AnchorName, type AnchorType, type FigAnchor } from '../figure/anchors';
 import { findPart, restFacing } from '../figure/pose';
 import { GESTURE_SECONDS, isGesture } from '../gestures';
 import { DEG, clamp, dir2, easeIn, easeInOut, easeOut, easeOutBack, lerp } from './math';
@@ -866,6 +866,12 @@ export function poseTask(action: Pick<PoseAction, 'id' | 'part' | 'rot' | 'move'
   return tween;
 }
 
+/** How many things other than `id` are attached on an anchor of `to` (top and base take any number). */
+function usedOf(engine: Engine, id: string, to: string, a: FigAnchor): number {
+  if (a.type === 'top' || a.type === 'base') return 0;
+  return engine.world.children(to).filter((c) => c.id !== id && c.anchor === `@${a.name}`).length;
+}
+
 /** What a v1 `where` word asks for when it names no anchor: the anchor types that answer it. */
 const WHERE_TYPES: Record<string, AnchorType[]> = { inside: ['inside', 'slot'], held: ['hand', 'mouth'] };
 
@@ -882,8 +888,14 @@ function anchorFor(engine: Engine, id: string, to: string, where: string | undef
   if (!t || !fig) return where === 'held' || where === 'front' || where === 'inside' ? where : '@top';
   const named = v1AnchorName(fig, where.replace(/^@/, ''));
   if (named) return `@${named}`;
+  const ref = parseAnchorRef(where);
+  if (ref && (ref.type || ref.name !== undefined || ref.kind)) {
+    // a reference (`bunk_bed_1@top`, `sofa_1@seat`, `bunk_bed_1.topL2`): its role is the target, its anchor is where
+    const res = resolveAnchor(fig, where, 'place', { strict: false, free: (a) => usedOf(engine, id, to, a) < (a.slots ?? 1), scale: t.scale });
+    if (res.ok && res.anchors.length) return `@${res.anchors[0].name}`;
+  }
   const types = WHERE_TYPES[where] ?? [where.replace(/^@/, '')];
-  const used = (a: FigAnchor) => engine.world.children(to).filter((c) => c.id !== id && c.anchor === `@${a.name}`).length;
+  const used = (a: FigAnchor) => usedOf(engine, id, to, a);
   const child = engine.world.get(id);
   const cf = child ? figureOfEntity(child) : null;
   const item: Vec3 | undefined = child && cf ? [cf.halfW * 2 * child.scale, cf.heightM * child.scale, cf.halfD * 2 * child.scale] : undefined;

@@ -222,7 +222,9 @@ function deriveTop(c: Ctx): Draft {
   const all = g.all;
   const fs = boxSize(all);
   const footprint = Math.max(fs[0] * fs[2], 1e-6);
-  const tol = 0.02;
+  // parts whose tops are within 5% of the figure's height make one face (scale-free: a toaster's slot plates and
+  // its body, a quarter-size toaster's too)
+  const tol = 0.05 * Math.max(fs[1], 1e-6);
   // wings, fins, tails, feelers, sails and flames (and the spots painted on them) are never what things are set on
   const parts = c.fig.parts
     .filter((p) => shown(p) && !NOT_FACE.has(c.kind(p.name)!) && !ancestorOfKind(c, p.name, NOT_FACE))
@@ -273,8 +275,15 @@ function deriveTop(c: Ctx): Draft {
   }
   x /= Math.max(area, 1e-12);
   z /= Math.max(area, 1e-12);
+  // a ring (a halo, a hoop) has a hole where its box has a middle: nothing rests there
+  const ring = (q: (typeof parts)[number]) => {
+    if (q.p.shape !== 'torus' && q.p.shape !== 'arc') return false;
+    const ctr = boxCentre(q.b);
+    const sz = boxSize(q.b);
+    return Math.hypot(x - ctr[0], z - ctr[2]) < 0.25 * Math.min(sz[0], sz[2]);
+  };
   const holds = (q: (typeof parts)[number], m = 1e-3) =>
-    x >= q.b.min[0] - m && x <= q.b.max[0] + m && z >= q.b.min[2] - m && z <= q.b.max[2] + m;
+    x >= q.b.min[0] - m && x <= q.b.max[0] + m && z >= q.b.min[2] - m && z <= q.b.max[2] + m && !ring(q);
   // the face at that point: the broadest part of the face under it (a piggy's back, not the coin slot on it,
   // nor the ears that made the face); a face with a hole there (a ring of stools) stands at its highest
   const here = chosen.filter((q) => holds(q)).sort((a, b) => b.top - a.top);
@@ -283,9 +292,9 @@ function deriveTop(c: Ctx): Draft {
   let y = best ? best.top : Math.max(...chosen.map((q) => q.top));
   let host = best?.p.name;
   // something broad lying over the face there (a car's roof panel over its cabin) is the real top
-  const broad = (best?.area ?? 0) * 0.25;
+  const broad = (best?.area ?? 0) * 0.1;
   for (let k = 0; k < 8; k++) {
-    const over = parts.find((q) => holds(q) && q.area >= broad && q.b.min[1] <= y + 0.01 && q.top > y + 1e-3);
+    const over = parts.find((q) => holds(q) && q.area >= broad && q.b.min[1] <= y + 0.01 * fs[1] && q.top > y + 1e-3);
     if (!over) break;
     y = over.top;
     host = over.p.name;
@@ -859,7 +868,7 @@ function merge(c: Ctx, author: Draft[], derived: Draft[]): Draft[] {
   // derived duplicates: the same type on the same host at the same spot (a bench's seat part and its sittable top)
   const kept: Draft[] = [];
   for (const d of derived) {
-    if (!d.sock && kept.some((k) => k.type === d.type && k.host === d.host && len3(sub3(k.P, d.P)) < 0.01)) continue;
+    if (!d.sock && kept.some((k) => k.type === d.type && k.host === d.host && len3(sub3(k.P, d.P)) < 0.1 * hostSize(c, d.host))) continue;
     kept.push(d);
   }
   return [...kept, ...out];

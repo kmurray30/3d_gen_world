@@ -9,7 +9,8 @@
  *  4. the lexicon: name stems matched exactly, never by prefix. The name is split at `_` and camelCase, digits and
  *     side letters are dropped, the whole name joined is tried first (headLight is a headlight) and then each
  *     token in order, the first stem winning (hat_cap_0 is a hat); `hat_<kind>` parts are decided by their second
- *     token (hat_mohawk_3 is hair, hat_catears_1 an ear);
+ *     token (hat_mohawk_3 is hair, hat_catears_1 an ear), and `wear_<thing>` parts are clothing unless the second
+ *     token is a stem (wear_whistle is a jewel);
  *  5. fallbacks: the part's mover (swing: door, lid or flap by orientation; slide: lever or drawer; spin: wheel or
  *     rotor; light: lamp) and `piece: true` (piece).
  *
@@ -88,16 +89,16 @@ put('face', 'face');
 put('hair', 'hair bangs hairback hairlong ponytail pigtail bun braid beard moustache mustache longbeard wig fringe mohawk afro');
 put('hat', 'hat cap helmet crown tiara hood beret bonnet turban beanie bowler sombrero fedora');
 put('eyewear', 'glasses sunglasses goggles monocle lens shades eyepatch');
-put('garment', 'garment shirt skirt coat cape cloak gown dress robe apron vest jacket scarf tie bowtie collar sleeve sock tutu toga kilt shorts pants bib mask veil belt sash poncho kimono overalls labcoat');
+put('garment', 'garment shirt skirt coat cape cloak gown dress robe apron vest jacket scarf tie bowtie collar sleeve sock tutu toga kilt shorts pants bib mask veil belt sash poncho kimono overalls labcoat armor armour suit backpack satchel');
 put('shoe', 'shoe boot slipper sandal skate stilt flipflop');
-put('jewel', 'bead beads ring pendant necklace earring gem jewel medal badge brooch locket bracelet');
-put('held_item', 'held handset receiver mic microphone remote');
+put('jewel', 'bead beads ring pendant necklace earring gem jewel medal badge brooch locket bracelet whistle stethoscope');
+put('held_item', 'held handset receiver mic microphone remote rattle maraca');
 put('door', 'door');
 put('lid', 'lid cork stopper');
 put('hatch', 'hatch trapdoor portcullis');
 put('drawer', 'drawer till');
 put('gate', 'gate barrier boom');
-put('flap', 'flap cover awning page visor shutter louvre canopy');
+put('flap', 'flap cover awning page visor shutter louvre canopy rudder');
 put('curtain', 'curtain drape blind');
 put('zip', 'zip zipper');
 put('lever', 'lever throttle joystick tiller latch plunger');
@@ -113,7 +114,7 @@ put('rotor', 'rotor blades vane');
 put('fan', 'fan turbine');
 put('turntable', 'turntable platter carousel spinner reel spool drum gear cog pulley');
 put('clock_hand', 'minute hour needle pointer');
-put('pendulum', 'pendulum clapper chime');
+put('pendulum', 'pendulum clapper chime bell swing');
 put('lamp', 'lamp bulb light lantern led glow neon beacon flash flashlight spotlight headlight taillight siren strobe indicator');
 put('screen', 'screen display monitor tv readout');
 put('flame', 'flame fire wick ember embers torch spark flare');
@@ -127,7 +128,7 @@ put('sail', 'sail flag banner pennant kite parachute balloon canvas tarp cloth t
 put('base', 'base stand pedestal plinth socle floor skid runner tripod foot_stand');
 put('surface', 'top tabletop counter shelf tray plate board slab desk table roof mat griddle hob burner stove step stairs rung ramp bed');
 put('seat', 'seat saddle cushion stool perch');
-put('stand', 'deck platform footboard footrest footplate');
+put('stand', 'deck platform footboard footrest footplate stirrup');
 put('backrest', 'back backrest headrest headboard armrest rail railing banister');
 put('handle', 'handle hanger knocker grip hilt haft strap loop bail handlebar handlebars bar tbar steering stock rope chain string leash reins rein cord');
 put('food', 'slice crumb bite fruit berry cherry apple egg yolk cheese bread patty meat sausage fries muffin cookie cake candy sweet icing frosting cream sprinkles topping seed nut bean pea leaf leaves petal flower bloom rose bud sprout kernel grape olive noodle rice dumpling scoop crust');
@@ -135,8 +136,8 @@ put('liquid', 'water liquid coffee tea milk juice wine beer soup sauce paint ink
 put('cargo', 'cargo load parcel package gift present ball coin token die dice puck marble toy doll pawn passenger pilot rider driver');
 put('piece', 'half chunk shard fragment lump nugget twig stone rock pebble boulder');
 put('subject', 'statue figurine');
-put('label', 'label sign plaque card letter text logo sticker poster picture painting photo map ticket stamp book');
-put('deco', 'stripe band trim dot spots pattern rivet stud seam stitch patch emblem heart star swirl curl mark marks scale scales freckle whisker feather plume pompom tassel bow ribbon pillow pillows window pane glass porthole vent grille');
+put('label', 'label sign plaque card letter text logo sticker poster picture painting photo map ticket stamp book tag');
+put('deco', 'stripe band trim dot spots pattern rivet stud seam stitch patch emblem heart star swirl curl mark marks scale scales freckle whisker feather plume pompom tassel bow ribbon pillow pillows window pane glass porthole vent grille pat');
 
 /** `hat()` names hair, ears and ornaments `hat_<kind>` too: their second token decides (accessories.ts). */
 const HAT_SECOND: Record<string, PartKind> = { mohawk: 'hair', afro: 'hair', catears: 'ear', bunnyears: 'ear', horns: 'horn', antennae: 'antenna', halo: 'deco', flower: 'deco', bow: 'deco', headband: 'deco' };
@@ -171,6 +172,8 @@ export function lexiconKind(name: string): PartKind | undefined {
   if (toks.length === 1 && MEMBER.test(toks[0])) toks = [MEMBER.exec(toks[0])![2]];
   if (!toks.length) return undefined;
   if (toks[0] === 'hat' && toks[1] && HAT_SECOND[toks[1]]) return HAT_SECOND[toks[1]];
+  // `wear()` names what it puts on `wear_<thing>`: a stem there decides, else it is clothing
+  if (toks[0] === 'wear' && toks[1]) return stem(toks[1]) ?? 'garment';
   if (toks.length > 1) {
     const joined = stem(toks.join(''));
     if (joined) return joined;
