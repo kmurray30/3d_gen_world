@@ -493,8 +493,11 @@ export function checkModel(raw: unknown): ModelCheck {
   for (const p of kitParts.slice(1)) join(idx.get(p.name)!, idx.get(kitParts[0].name)!);
   for (const p of model.parts) {
     if (!p.parent) continue;
-    const gap = boxGap(g.world.get(p.name)!, g.world.get(p.parent)!);
-    if (gap > tol) problems.push(`connected: part "${p.name}" is ${r2(gap / h)} h from its parent "${p.parent}" (at most 0.02 h): move it so it touches`);
+    const pb = g.world.get(p.parent)!;
+    const gap = boxGap(g.world.get(p.name)!, pb);
+    // (where the parent is, in the model's units: a kit joint's place is the builder's, so the answer cannot know it)
+    const span = (k: 0 | 1 | 2) => `${'xyz'[k]} ${r2(pb.min[k] / h)} to ${r2(pb.max[k] / h)}`;
+    if (gap > tol) problems.push(`connected: part "${p.name}" is ${r2(gap / h)} h from its parent "${p.parent}" (at most 0.02 h), which spans ${span(0)}, ${span(1)}, ${span(2)} (units of h): move it so it touches`);
   }
   for (let i = 0; i < parts.length; i++)
     for (let j = i + 1; j < parts.length; j++) if (boxGap(g.world.get(parts[i].name)!, g.world.get(parts[j].name)!) <= tol) join(i, j);
