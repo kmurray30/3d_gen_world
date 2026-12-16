@@ -19,6 +19,8 @@ import { apply } from '../figure/math';
 import { crownHeight, renderHeight } from '../engine/sizing';
 import { figureOfEntity } from '../engine/transform';
 import { structureAnchors, structureAnchorLocal } from '../structure/anchors';
+import { findMovers, findPieceName } from '../structure/joints';
+import type { Structure } from '../structure/types';
 import { DEG, rotateY } from '../engine/math';
 import type { Figure } from '../figure/types';
 import { slotsOf } from '../engine/occupancy';
@@ -51,6 +53,20 @@ export function anchorSetOf(e: Entity): { fig: Figure | null; set: AnchorSet } |
   if (e.structure) return { fig: null, set: structureAnchors(e.structure) };
   const fig = figureOfEntity(e);
   return fig ? { fig, set: anchorsOf(fig) } : null;
+}
+
+/**
+ * What a name means on a structure, which has no parts to name (§1.9): for `operate`, the joints `findMovers`
+ * reaches by that name (`door`, `windows`, `flag`); for `detach` and `reattach`, the piece of that name (`roof`).
+ * Empty when it names neither, or when the op names no part.
+ */
+export function structureNamed(s: Structure, name: string, op: string | undefined): string[] {
+  if (op === 'operate') return findMovers(s, name).map((m) => m.name);
+  if (op === 'detach' || op === 'reattach') {
+    const piece = findPieceName(s, name);
+    return piece ? [piece] : [];
+  }
+  return [];
 }
 
 /** An anchor of a thing by canonical name. */

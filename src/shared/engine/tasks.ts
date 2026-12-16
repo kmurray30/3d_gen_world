@@ -10,7 +10,7 @@ import { canonicalCompare, partKinds, restGeometry } from '../figure/kinds';
 import { I3, apply, euler, transpose } from '../figure/math';
 import type { Place2, Step2, StepOf } from '../program/schema';
 import { MAX_BOUND_STEPS } from '../program/bind';
-import { anchorNamed, entitiesOf, evalCond, extentsOf, fitsAt, frameToWorld, freeFor, lenOf, partsCentre, pointOf, pointRef, resolveRef, type Target } from '../program/rel';
+import { anchorNamed, entitiesOf, evalCond, extentsOf, fitsAt, frameToWorld, freeFor, lenOf, partsCentre, pointOf, pointRef, resolveRef, structureNamed, type Target } from '../program/rel';
 import { CallTask, EachTask, IfTask, UseTask } from './subscript';
 import { startReach, type ReachArgs } from './reach';
 import type { Cause } from './codes';
@@ -22,6 +22,7 @@ import { bodyHeight, footprintRadius, renderHeight, massClassFor } from './sizin
 import { DIST_M, resolveOverlap, resolvePlace, stopAtEdge, supportAt, walkSurfaceAt } from './place';
 import { faceViewer, flipFor, lerpAngle, visibleYaw, yawAlong } from './facing';
 import { structureEntity } from '../structure/entity';
+import type { Structure } from '../structure/types';
 import type { AnyAction, Channel, Script, Task } from './scheduler';
 import type { Engine } from './index';
 
@@ -1190,6 +1191,23 @@ function bindRef(script: Script, ref: string, id: string): void {
   s.refs?.set(ref, id);
 }
 
+/** A typed command's id for a thing it spawns, builds or takes off: its ref, the id the server allocated (§3.10);
+ *  else the program's way, the ref after its `self`. */
+function madeId(engine: Engine, script: Script, ref: string, fallback: string): string {
+  return engine.uniqueId(script.root.streamed ? ref : fallback);
+}
+
+/** The joints or piece a part field names on a structure by name (§1.9): null when it is an anchor reference,
+ *  or not on this structure. */
+function structurePart(engine: Engine, script: Script, e: Entity, ref: string, op: 'operate' | 'detach' | 'reattach'): string[] | null {
+  if (!e.structure) return null;
+  const r = parseAnchorRef(ref);
+  if (r?.name === undefined || anchorNamed(e, r.name)) return null;
+  const who = entitiesOf(engine, script, r.role, true);
+  if ('error' in who || who.ids[0] !== e.id) return null;
+  return structureNamed(e.structure, r.name, op);
+}
+
 /** The entities an `Id` field names now (§3.2); warns when it names nothing, or EMPTY when nobody is there. */
 function idsOf(engine: Engine, script: Script, ref: string, op: string, first = false, player = false): string[] {
   const got = entitiesOf(engine, script, ref, first);
@@ -1691,6 +1709,16 @@ class Operate2Task extends BaseTask {
     if (!e) return false;
     const fig = e.structure ? null : figureOfEntity(e);
     for (const ref of Array.isArray(this.step.part) ? this.step.part : [this.step.part]) {
+      // a building's joint by name: its door, flag, windows (§1.9)
+      const joints = structurePart(this.engine, this.script, e, ref, 'operate');
+      if (joints?.length) {
+        for (const j of joints) if (!this.joints.includes(j)) this.joints.push(j);
+        continue;
+      }
+      if (joints) {
+        this.engine.warn('ANCHOR_MISSING', `operate ${e.id}: ${ref} names no joint or anchor of it`);
+        continue;
+      }
       const t = pointRefIn(this.engine, this.script, ref, 'part', `operate ${e.id}`);
       if (!t || t.k === 'player') continue;
       if (t.id !== e.id) {
@@ -1984,8 +2012,9 @@ class Spawn2Task extends BaseTask {
   start(): boolean {
     const engine = this.engine;
     const st = this.step;
-    let res: WordResolution | null = null;
-    for (const word of [st.word, ...(st.alt ?? [])]) if ((res = engine.resolveWord(word))) break;
+    // a typed command's words were resolved by the server, against the vocabulary's drawings (§3.10)
+    let res: WordResolution | null = engine.resolvedFor(st)?.words?.[st.word] ?? null;
+    if (!res) for (const word of [st.word, ...(st.alt ?? [])]) if ((res = engine.resolveWord(word))) break;
     if (!res) {
       engine.warn('STEP_SKIPPED', `spawn ${st.ref}: no thing is called "${st.word}"`);
       return false;
@@ -2003,7 +2032,7 @@ class Spawn2Task extends BaseTask {
     }
     if (!engine.world.has(at.of) && at.of !== 'player') at = { ...at, of: 'player' };
     const face = st.face ? idsOf(engine, this.script, st.face, 'spawn face', true, true)[0] : undefined;
-    const id = engine.uniqueId(`${selfOf(this.script)}_${st.ref}`);
+    const id = madeId(engine, this.script, st.ref, `${selfOf(this.script)}_${st.ref}`);
     const action: ResolvedSpawn = { op: 'spawn', ref: st.ref, word: res.word, at, id, res, ...(st.scale !== undefined ? { scale: st.scale } : {}), ...(face ? { face } : {}) };
     this.inner = new SpawnTask(action, engine);
     if (!this.inner.start()) return false;
@@ -2015,6 +2044,45 @@ class Spawn2Task extends BaseTask {
     }
     bindRef(this.script, st.ref, e.id);
     this.entity = e.id;
+    return true;
+  }
+  update(dt: number): boolean {
+    return this.inner ? this.inner.update(dt) : true;
+  }
+  cancel(): void {
+    this.inner?.cancel();
+  }
+}
+
+/** A streamed `build` (§3.10): the structure the server made, at a relation place or near an anchor's thing; binds
+ *  its ref. */
+class Build2Task extends BaseTask {
+  private inner: BuildTask | null = null;
+  constructor(
+    private readonly step: StepOf<'build'>,
+    private readonly built: { structure: Structure; label: string },
+    private readonly script: Script,
+    private readonly engine: Engine,
+  ) {
+    super(step.delay ?? 0);
+  }
+  start(): boolean {
+    const engine = this.engine;
+    const st = this.step;
+    let at: MoveAction['to'] | null;
+    if ('rel' in st.at) at = v1Place(engine, this.script, st.at);
+    else {
+      // structures stand on the ground: near the thing whose anchor it names
+      const t = placeTarget(engine, this.script, st.at, `build ${st.ref}`);
+      at = t ? { rel: 'near', of: t.k === 'player' ? 'player' : t.id, height: 'ground' } : null;
+    }
+    if (!at) return false;
+    const id = madeId(engine, this.script, st.ref, st.ref);
+    this.inner = new BuildTask({ op: 'build', ref: st.ref, id, word: st.word, label: this.built.label, at, structure: this.built.structure }, engine);
+    if (!this.inner.start()) return false;
+    this.entity = this.inner.entity;
+    this.channel = 'scale';
+    if (this.entity) bindRef(this.script, st.ref, this.entity);
     return true;
   }
   update(dt: number): boolean {
@@ -2136,15 +2204,19 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
     case 'set':
       return each(step.id, 'set', (id) => {
         const face = step.face ? idsOf(engine, script, step.face, 'set face', true, true)[0] : undefined;
-        let res: WordResolution | null = null;
-        if (step.word) {
+        const resolved = engine.resolvedFor(step);
+        let res: WordResolution | null = step.word ? (resolved?.words?.[step.word] ?? null) : null;
+        if (step.word && !res) {
           for (const word of [step.word, ...(step.alt ?? [])]) if ((res = engine.resolveWord(word))) break;
           if (!res) engine.warn('STEP_SKIPPED', `set ${id}: no thing is called "${step.word}"`);
         }
+        // a building's new parameters: the server built it again (§3.10)
+        const structure = step.params ? resolved?.structures?.[id]?.structure : undefined;
         const a: ResolvedSet = {
           op: 'set',
           id,
           ...(res ? { word: res.word, res } : {}),
+          ...(structure ? { structure } : {}),
           ...(step.scale !== undefined ? { scale: step.scale } : {}),
           ...(step.tilt !== undefined ? { tilt: step.tilt } : {}),
           ...(face ? { face } : {}),
@@ -2163,13 +2235,15 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
       return each(step.id, 'drop', (id) => new FallTask(id, engine, step.delay ?? 0));
     case 'detach':
       return each(step.id, 'detach', (id) => {
-        const t = pointRefIn(engine, script, step.part, 'part', `detach ${id}`);
-        const part = t ? partsOfTarget(t)[0] : undefined;
-        if (!t || !part) {
-          if (t) engine.warn('ANCHOR_MISSING', `detach ${id}: ${step.part} is no part of it`);
+        const e = engine.world.get(id);
+        const piece = e ? structurePart(engine, script, e, step.part, 'detach') : null;
+        const t = piece ? null : pointRefIn(engine, script, step.part, 'part', `detach ${id}`);
+        const part = piece ? piece[0] : t ? partsOfTarget(t)[0] : undefined;
+        if (!part) {
+          if (t || piece) engine.warn('ANCHOR_MISSING', `detach ${id}: ${step.part} is no part of it`);
           return null;
         }
-        const newId = engine.uniqueId(`${id}_${part}`);
+        const newId = step.ref ? madeId(engine, script, step.ref, `${id}_${part}`) : engine.uniqueId(`${id}_${part}`);
         if (step.ref) bindRef(script, step.ref, newId);
         return detachTasks({ op: 'detach', id, part, newId, ...(step.delay ? { delay: step.delay } : {}) }, engine);
       });
@@ -2177,8 +2251,10 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
       return each(step.id, 'reattach', (id) => {
         let part: string | undefined;
         if (step.part) {
-          const t = pointRefIn(engine, script, step.part, 'part', `reattach ${id}`);
-          part = t ? partsOfTarget(t)[0] : undefined;
+          const e = engine.world.get(id);
+          const piece = e ? structurePart(engine, script, e, step.part, 'reattach') : null;
+          const t = piece ? null : pointRefIn(engine, script, step.part, 'part', `reattach ${id}`);
+          part = piece ? piece[0] : t ? partsOfTarget(t)[0] : undefined;
           if (!part) return null;
         }
         return reattachTask({ op: 'reattach', id, ...(part ? { part } : {}), ...(step.delay ? { delay: step.delay } : {}) }, engine);
@@ -2188,6 +2264,8 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
     case 'pose':
       return each(step.id, 'pose', (id) => new Pose2Task(step, id, script, engine));
     case 'remove':
+      // `remove all` (streamed commands only): everything goes
+      if (step.id === 'all') return removeTasks({ op: 'remove', id: 'all', ...(step.how ? { how: step.how } : {}), ...(step.delay ? { delay: step.delay } : {}) }, engine);
       return each(step.id, 'remove', (id) => removeTasks({ op: 'remove', id, ...(step.how ? { how: step.how } : {}), ...(step.delay ? { delay: step.delay } : {}) }, engine));
     case 'say': {
       const base = { op: 'say' as const, text: step.text, ...(step.dur !== undefined ? { dur: step.dur } : {}), ...(step.delay ? { delay: step.delay } : {}) };
@@ -2241,9 +2319,14 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
           step.delay ?? 0,
         ),
       ];
-    case 'build':
+    case 'build': {
       // a build's structure is generated by the server before it streams (§3.10); a bound program never builds
-      engine.warn('STEP_SKIPPED', `build ${step.ref}: only a streamed command builds`);
-      return [];
+      const built = engine.resolvedFor(step)?.structures?.[step.ref];
+      if (!script.root.streamed || !built) {
+        engine.warn('STEP_SKIPPED', `build ${step.ref}: only a streamed command builds, with the structure the server made`);
+        return [];
+      }
+      return [new Build2Task(step, built, script, engine)];
+    }
   }
 }

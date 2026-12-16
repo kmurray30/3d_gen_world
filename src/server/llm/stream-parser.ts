@@ -1,7 +1,8 @@
 /**
  * Incremental extractor for the elements of the top-level "steps" array in a JSON object that arrives in chunks
  * (`{"steps":[ {...}, {...} ]}`), or of a bare top-level array. Tolerates markdown fences and preamble text before
- * the JSON, strings containing brackets and escapes, and truncated streams (only complete elements are emitted).
+ * the JSON, strings containing brackets and escapes, and truncated streams (only complete elements are emitted;
+ * `partial` says a step was cut off mid-object, so the route can say so, §6.2).
  */
 export class StepStreamParser {
   private text = '';
@@ -105,5 +106,10 @@ export class StepStreamParser {
 
   get complete(): boolean {
     return this.finished;
+  }
+
+  /** Whether a step had started and not ended when the text stopped (the output limit cut it off). */
+  get partial(): boolean {
+    return this.inSteps && this.elemStart >= 0 && !this.finished;
   }
 }

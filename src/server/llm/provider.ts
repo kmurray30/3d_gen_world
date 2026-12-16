@@ -1,5 +1,6 @@
 import OpenAI from 'openai';
-import type { CompactWorld, Step } from '../../shared/schema';
+import type { CompactWorld } from '../../shared/schema';
+import type { Step2 } from '../../shared/program/schema';
 import { mockScript } from './mock-scripts';
 
 export interface LlmRequest {
@@ -21,7 +22,7 @@ export class MockProvider implements LlmProvider {
   readonly name = 'mock';
   constructor(private readonly delayMs = 12) {}
   async *stream(req: LlmRequest): AsyncIterable<string> {
-    const steps: Step[] = mockScript(req.command, req.context);
+    const steps: Step2[] = mockScript(req.command, req.context);
     const text = JSON.stringify({ steps }, null, 1);
     for (let i = 0; i < text.length; i += 24) {
       if (req.signal.aborted) return;

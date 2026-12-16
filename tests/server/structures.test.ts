@@ -7,11 +7,19 @@ import { CommandValidator } from '../../src/server/llm/validate';
 import { StructureResolver } from '../../src/server/structures';
 import { Vocab } from '../../src/server/vocab';
 import { Db } from '../../src/server/db';
-import type { ResolvedBuild, StreamEvent } from '../../src/shared/schema';
+import type { StreamEvent } from '../../src/shared/schema';
+import type { Validated } from '../../src/server/llm/validate';
+import type { Structure } from '../../src/shared/structure/types';
 import type { World } from '../../src/shared/types';
 
 const vocab = Vocab.load(path.resolve('assets/manifest.json'));
 const context = { player: { pos: [0, 0, 0] as [number, number, number], yaw: 0 }, entities: [] };
+
+/** The structure the server built for a streamed build (or a set with params), by the id it builds. */
+const built = (r: Validated): Structure => {
+  const id = r.step?.op === 'build' ? r.step.ref : r.step?.op === 'set' ? r.step.id : '';
+  return r.res!.structures![id].structure;
+};
 
 describe('heuristic classifier', () => {
   const h = new HeuristicClassifier();
@@ -58,12 +66,15 @@ describe('jev classifier', () => {
 });
 
 describe('typed commands', () => {
-  it('a number the schema clamps is reported as CLAMPED with its path, and the step still runs', async () => {
-    const v = new CommandValidator(vocab, { ...context, entities: [{ id: 'd', word: 'dog', kind: 'animal', pos: [0, 0, 0], state: {} } as never] });
-    const r = await v.handle({ op: 'pose', id: 'd', part: 'tail', rot: [0, 5000, 0] });
-    expect(r.step?.op).toBe('pose');
-    expect(r.errors).toEqual(['CLAMPED: pose rot.1: 5000 -> 1080']);
-    expect((await v.handle({ op: 'pose', id: 'd', part: 'tail', rot: [0, 50, 0] })).errors).toEqual([]);
+  it('a number out of range drops the step with its path: v2 never clamps (§3)', async () => {
+    const v = new CommandValidator(vocab, { ...context, entities: [{ id: 'd', word: 'dog', kind: 'animal', pos: [0, 0, 0], h: 0.6, state: {} }] });
+    const r = await v.handle({ op: 'pose', id: 'd', part: 'd%tail', rot: [0, 5000, 0] });
+    expect(r.step).toBeUndefined();
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]).toMatch(/^invalid step \(pose\): rot\.1: /);
+    const ok = await v.handle({ op: 'pose', id: 'd', part: 'd%tail', rot: [0, 50, 0] });
+    expect(ok.errors).toEqual([]);
+    expect(ok.step?.op).toBe('pose');
   });
 });
 
@@ -73,14 +84,13 @@ describe('structure routing', () => {
   it('spawns of building words become builds; drawings stay cutouts; novel buildings get a sign', async () => {
     const v = new CommandValidator(vocab, context, resolver);
     const house = await v.handle({ op: 'spawn', ref: 'h', word: 'house', at: { rel: 'front' } });
-    expect(house.step?.op).toBe('build');
-    expect((house.step as ResolvedBuild).structure.gen).toBe('house');
-    expect((house.step as ResolvedBuild).id).toBe('h_1');
+    expect(house.step).toMatchObject({ op: 'build', ref: 'h_1', word: 'house' });
+    expect(built(house).gen).toBe('house');
     const dog = await v.handle({ op: 'spawn', ref: 'd', word: 'dog', at: { rel: 'front' } });
     expect(dog.step?.op).toBe('spawn');
     const station = await v.handle({ op: 'spawn', ref: 's', word: 'fire station', at: { rel: 'front' } });
     expect(station.step?.op).toBe('build');
-    const st = (station.step as ResolvedBuild).structure;
+    const st = built(station);
     expect(st.gen).toBe('house');
     expect(st.parts.some((p) => p.t === 'decal' && p.text === 'FIRE STATION')).toBe(true);
     const doll = await v.handle({ op: 'spawn', ref: 'x', word: 'doll house', at: { rel: 'front' } });
@@ -93,43 +103,45 @@ describe('structure routing', () => {
   it('street props are built from shapes, in the colour asked for; detailed things stay drawn', async () => {
     const v = new CommandValidator(vocab, context, resolver);
     const fountain = await v.handle({ op: 'spawn', ref: 'f', word: 'fountain', at: { rel: 'front' } });
-    expect((fountain.step as ResolvedBuild).structure.gen).toBe('fountain');
+    expect(built(fountain).gen).toBe('fountain');
     const lamp = await v.handle({ op: 'spawn', ref: 'l', word: 'lamp posts', at: { rel: 'front' } });
-    expect((lamp.step as ResolvedBuild).structure.gen).toBe('lamppost');
+    expect(built(lamp).gen).toBe('lamppost');
     const mail = await v.handle({ op: 'spawn', ref: 'm', word: 'red mailbox', at: { rel: 'front' } });
-    expect((mail.step as ResolvedBuild).structure).toMatchObject({ gen: 'mailbox', params: { color: '#e8493b' } });
+    expect(built(mail)).toMatchObject({ gen: 'mailbox', params: { color: '#e8493b' } });
     const well = await v.handle({ op: 'spawn', ref: 'w', word: 'old stone well', at: { rel: 'front' } });
-    expect((well.step as ResolvedBuild).structure.gen).toBe('well');
+    expect(built(well).gen).toBe('well');
     for (const word of ['chocolate fountain', 'scarecrow', 'statue', 'flower']) {
       const r = await v.handle({ op: 'spawn', ref: word.replace(' ', '_'), word, at: { rel: 'front' } });
       expect(r.step?.op, word).toBe('spawn');
     }
-    const pink = await v.handle({ op: 'build', ref: 'p', word: 'fountain', at: 'front', gen: 'fountain', params: { color: 'pink', tiers: 2 } });
-    expect((pink.step as ResolvedBuild).structure.params).toMatchObject({ color: '#f7a4c0', tiers: 2 });
+    const pink = await v.handle({ op: 'build', ref: 'p', word: 'fountain', at: { rel: 'front' }, gen: 'fountain', params: { color: 'pink', tiers: 2 } });
+    expect(built(pink).params).toMatchObject({ color: '#f7a4c0', tiers: 2 });
+    // the client gets the structure beside the step, which keeps only what it places
+    expect(pink.step).toEqual({ op: 'build', ref: 'p_1', word: 'fountain', at: { rel: 'front' } });
   });
 
   it('build runs generators with coerced params and lays out custom parts', async () => {
     const v = new CommandValidator(vocab, context, resolver);
-    const r = await v.handle({ op: 'build', ref: 'c', word: 'cottage', at: 'front', params: { color: 'blue', stories: '2', roof: 'HIP' } });
-    const s = (r.step as ResolvedBuild).structure;
+    const r = await v.handle({ op: 'build', ref: 'c', word: 'cottage', at: { rel: 'front' }, params: { color: 'blue', stories: '2', roof: 'HIP' } });
+    const s = built(r);
     expect(s.gen).toBe('house');
     expect(s.params.wallColor).toBe('#4e8fd6');
     expect(s.params.stories).toBe(2);
     expect(s.params.roof).toBe('hip');
-    const custom = await v.handle({ op: 'build', ref: 't', word: 'teapot house', at: 'front', parts: [{ shape: 'dome', r: 3, h: 3, name: 'pot' }, { shape: 'cylinder', on: 'pot', at: 'right', r: 0.4, h: 2 }] });
-    expect((custom.step as ResolvedBuild).structure.gen).toBe('custom');
-    expect((custom.step as ResolvedBuild).structure.parts.length).toBe(3);
-    const bad = await v.handle({ op: 'build', ref: 'b', word: 'thing', at: 'front', gen: 'spaceship' });
-    expect((bad.step as ResolvedBuild).structure.gen).toBe('house'); // unknown gen: a building anyway
+    const custom = await v.handle({ op: 'build', ref: 't', word: 'teapot house', at: { rel: 'front' }, parts: [{ shape: 'dome', r: 3, h: 3, name: 'pot' }, { shape: 'cylinder', on: 'pot', at: 'right', r: 0.4, h: 2 }] });
+    expect(built(custom).gen).toBe('custom');
+    expect(built(custom).parts.length).toBe(3);
+    const bad = await v.handle({ op: 'build', ref: 'b', word: 'thing', at: { rel: 'front' }, gen: 'spaceship' });
+    expect(built(bad).gen).toBe('house'); // unknown gen: a building anyway
   });
 
   it('the classifier only sees novel words', async () => {
     const asked: string[] = [];
     const spy: StructureClassifier = { name: 'spy', isStructure: async (w) => (asked.push(w), false) };
     const v = new CommandValidator(vocab, context, new StructureResolver(vocab, spy));
-    await v.handle({ op: 'spawn', ref: 'a', word: 'dog', at: 'front' });
-    await v.handle({ op: 'spawn', ref: 'b', word: 'house', at: 'front' });
-    await v.handle({ op: 'spawn', ref: 'c', word: 'quantum bakery', at: 'front' });
+    await v.handle({ op: 'spawn', ref: 'a', word: 'dog', at: { rel: 'front' } });
+    await v.handle({ op: 'spawn', ref: 'b', word: 'house', at: { rel: 'front' } });
+    await v.handle({ op: 'spawn', ref: 'c', word: 'quantum bakery', at: { rel: 'front' } });
     expect(asked).toEqual(['quantum bakery']);
   });
 });
@@ -162,9 +174,11 @@ describe('server routes', () => {
     expect(cfg.avatar?.sprite.file).toBe('boy.webp');
     const res = await app.request('/api/worlds/w1/command', { method: 'POST', body: JSON.stringify({ command: 'build a wizard tower with a crooked hat', context }), headers: { 'content-type': 'application/json' } });
     const evs = (await res.text()).split('\n').filter(Boolean).map((l) => JSON.parse(l) as StreamEvent);
-    const build = evs.find((e) => e.t === 'step' && (e.step as { op: string }).op === 'build') as { step: ResolvedBuild } | undefined;
-    expect(build?.step.structure.gen).toBe('custom');
-    expect(build?.step.structure.parts.length).toBe(4);
+    const build = evs.find((e): e is Extract<StreamEvent, { t: 'step' }> => e.t === 'step' && e.step.op === 'build');
+    expect(build?.step).toMatchObject({ op: 'build', ref: 'tower_1' });
+    const s = build?.res?.structures?.tower_1?.structure;
+    expect(s?.gen).toBe('custom');
+    expect(s?.parts.length).toBe(4);
   });
 });
 
@@ -180,17 +194,19 @@ describe('changing buildings', () => {
     };
     const v = new CommandValidator(vocab, ctx, resolver);
     const r = await v.handle({ op: 'set', id: 'house_1', params: { stories: 2 } });
-    const step = r.step as { op: string; id: string; structure?: { gen: string; params: Record<string, unknown>; heightM: number } };
-    expect(step.op).toBe('set');
-    expect(step.structure?.gen).toBe('house');
-    expect(step.structure?.params.stories).toBe(2);
-    expect(step.structure?.params.wallMat).toBe('brick'); // the rest of the house is kept
-    expect(step.structure?.params.wallColor).toBe('#c96a4b');
+    expect(r.step).toEqual({ op: 'set', id: 'house_1', params: { stories: 2 } });
+    const s = built(r);
+    expect(s.gen).toBe('house');
+    expect(s.params.stories).toBe(2);
+    expect(s.params.wallMat).toBe('brick'); // the rest of the house is kept
+    expect(s.params.wallColor).toBe('#c96a4b');
     expect(r.errors).toEqual([]);
     const again = await v.handle({ op: 'set', id: 'house_1', params: { stories: 3 } });
-    expect((again.step as typeof step).structure?.params.stories).toBe(3);
-    const dog = await v.handle({ op: 'set', id: 'dog_1', params: { stories: 2 } });
-    expect((dog.step as typeof step).structure).toBeUndefined();
-    expect(dog.errors.length).toBe(1);
+    expect(built(again).params.stories).toBe(3);
+    // not a building: the params are left out with a warning, the rest of the step stands
+    const dog = await v.handle({ op: 'set', id: 'dog_1', params: { stories: 2 }, scale: 1.5 });
+    expect(dog.step).toEqual({ op: 'set', id: 'dog_1', scale: 1.5 });
+    expect(dog.res).toBeUndefined();
+    expect(dog.warns.length).toBe(1);
   });
 });

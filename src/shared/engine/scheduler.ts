@@ -4,8 +4,8 @@ import type { Cause } from './codes';
 
 export type Channel = 'xz' | 'y' | 'facing' | 'scale' | 'tilt' | 'sprite' | 'alpha' | 'gesture' | `pose:${string}`;
 
-/** A step a script runs: a v1 step (click lists outside the set, typed commands until they stream v2), or a v2
- *  step of a bound program (§3), whose names are looked up in the script's `vars`. */
+/** A step a script runs: a v1 step (click lists until 1c converts them, the player's driving), or a v2 step of a
+ *  bound program or a typed command (§3, §3.10), whose names are looked up in the script's `vars`. */
 export type AnyStep = ResolvedStep | Step2;
 export type AnyAction = ResolvedAction | Step2;
 
@@ -54,6 +54,9 @@ export class Script {
   readonly ends: Array<() => void> = [];
   /** The step language it runs: 1 (v1 lists) or 2 (a bound program's steps, §3). */
   lang: 1 | 2 = 1;
+  /** A typed command's (or a hand-written script's) stream of v2 steps (§3.10): what it spawns, builds or takes
+   *  off gets the id the server allocated for it, its step's ref. */
+  streamed = false;
   /** The script whose sub-script task runs this one (`if`, `each`, `use`, `call`, §3.8); null for a command. */
   parent: Script | null = null;
   /** Names bound here: roles, spawned and detached refs, and pick/use/each names. Looked up through the parent

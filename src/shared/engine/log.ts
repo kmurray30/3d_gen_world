@@ -7,16 +7,19 @@
  * view, a driven vehicle's pose, and the time of day. Inputs on local things (traffic) are never logged.
  */
 import type { ResolvedStep } from '../schema';
+import type { Step2 } from '../program/schema';
+import type { StepResolutions } from '../program/streamed';
 import type { TimeOfDay, Vec3, World } from '../types';
 import type { Bump } from './collide';
 import type { Cause } from './codes';
 import { Engine } from './index';
 
 export type LogInput =
-  /** A command's script opens (a typed command carries its text; a hand-written script none). */
-  | { type: 'open'; id: string; text?: string; cause?: Cause }
-  /** One validated step of an open script, as it arrived. */
-  | { type: 'step'; id: string; step: ResolvedStep }
+  /** A command's script opens (a typed command carries its text; a hand-written script none). `lang` 1 is the
+   *  player's driving's v1 script; a typed command streams v2. */
+  | { type: 'open'; id: string; text?: string; cause?: Cause; lang?: 1 }
+  /** One validated step of an open script, as it arrived, with what the server resolved for it. */
+  | { type: 'step'; id: string; step: ResolvedStep | Step2; res?: StepResolutions }
   /** The script's stream ended. */
   | { type: 'seal'; id: string }
   /** A click or tap on a thing (on a part of it). */
@@ -70,11 +73,11 @@ export class CommandLog {
 export function applyInput(engine: Engine, input: LogInput): void {
   switch (input.type) {
     case 'open':
-      engine.open(input.id, input.text, input.cause);
+      engine.open(input.id, input.text, input.cause, input.lang ?? 2);
       return;
     case 'step': {
       const s = engine.inputScript(input.id);
-      if (s) engine.append(s, input.step);
+      if (s) engine.append(s, input.step, input.res);
       return;
     }
     case 'seal': {
