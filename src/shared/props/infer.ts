@@ -22,7 +22,7 @@ import type { Figure, FigPart, Vec3 } from '../figure/types';
 import { AUTO_NAME, boxSize, familyOf, nameTokens, partKinds, restGeometry, type PartKind } from '../figure/kinds';
 import { DENSITY, sizeClass, sortFlags, type Emit, type Flag, type Material, type Props } from './schema';
 
-/** Name stems that say what a part (or a word) is made of. Exact tokens, like the kinds lexicon. */
+/** Name stems that say what a word is made of ("steel gate", "toaster"). Exact tokens, like the kinds lexicon. */
 const MAT_LEX = new Map<string, Material>();
 const mat = (m: Material, words: string): void => {
   for (const w of words.split(/\s+/).filter(Boolean)) MAT_LEX.set(w, m);
@@ -43,6 +43,27 @@ mat('foam', 'foam sponge');
 mat('electronic', 'electronic phone smartphone laptop computer camcorder camera tv television radio keypad circuit chip battery console');
 mat('plastic', 'plastic hoverboard switch toy');
 mat('food', 'food toast bread cheese watermelon melon apple banana orange cake cookie pizza chocolate chocolates candy sandwich egg carrot pie donut muffin bagel waffle meat sausage');
+
+/** Name stems that say what a part is made of: materials and things that are only ever one material (a plank, a
+ *  pane, a cushion). Object nouns (door, gate, cap) say nothing about a part: a steel gate's leaf is no wood. */
+const PART_LEX = new Map<string, Material>();
+const part = (m: Material, words: string): void => {
+  for (const w of words.split(/\s+/).filter(Boolean)) PART_LEX.set(w, m);
+};
+part('wood', 'wood wooden plank planks log trunk branch twig timber bark oak pine');
+part('metal', 'metal metallic steel iron chrome tin brass copper gold golden silver aluminium aluminum nail screw bolt chain wire spring hinge coin');
+part('glass', 'glass pane lens bulb mirror');
+part('paper', 'paper page sheet ream envelope cardboard parchment');
+part('cloth', 'cloth fabric cushion pillow blanket sail towel rug carpet rope string yarn canvas mattress quilt');
+part('leather', 'leather saddle');
+part('rubber', 'rubber tyre tire');
+part('stone', 'stone rock boulder pebble brick marble granite concrete');
+part('ceramic', 'ceramic porcelain');
+part('plant', 'leaf leaves foliage flower petal grass moss bush shrub vine fern blossom hedge');
+part('wax', 'wax candle crayon');
+part('ice', 'ice snow icicle');
+part('foam', 'foam sponge');
+part('food', 'bread toast cheese melon chocolate truffle');
 
 /** What a part's kind says about its material, where it says anything. */
 const KIND_MAT: Partial<Record<PartKind, Material>> = {
@@ -209,7 +230,7 @@ function infer(fig: Figure): RuleFacts {
     const k = kindOf(p.name);
     let m: Material | undefined;
     // a part's own name says most (leaves are a plant, whatever the kinds lexicon calls them), then its kind
-    if (!AUTO_NAME.test(p.name) && !(creature && k && FLESH.has(familyOf(k)))) for (const t of nameTokens(p.name)) if ((m = stemOf(t, MAT_LEX))) break;
+    if (!AUTO_NAME.test(p.name) && !(creature && k && FLESH.has(familyOf(k)))) for (const t of nameTokens(p.name)) if ((m = stemOf(t, PART_LEX))) break;
     m ??= k ? KIND_MAT[k] : undefined;
     if (!m && creature && k && FLESH.has(familyOf(k))) m = 'flesh';
     if (m) own.set(p.name, m);

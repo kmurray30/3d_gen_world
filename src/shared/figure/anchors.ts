@@ -436,11 +436,11 @@ function openingDrafts(c: Ctx, socks: Draft[]): Draft[] {
 
 /**
  * A container's rim (a `mouth` anchor), when it has no inside or slot to be filled through and nothing that opens
- * to its inside from the side (a dresser's drawers, a cupboard's doors): on the broadest vessel part at the top of
+ * to its inside from the side (a dresser's drawers, a cupboard's doors, a booth's curtain): on the broadest vessel part at the top of
  * the vessel, over its middle, as wide as that part and as deep as the vessel. The vessel is the figure without its
  * handles, lids and the like, wings and flames, held things and contents (a cup's coffee).
  */
-const SIDE_OPENERS: ReadonlySet<PartKind> = new Set<PartKind>(['door', 'drawer', 'hatch', 'gate']);
+const SIDE_OPENERS: ReadonlySet<PartKind> = new Set<PartKind>(['door', 'drawer', 'hatch', 'gate', 'curtain']);
 const NOT_VESSEL: ReadonlySet<PartKind> = new Set<PartKind>([...NOT_FACE, 'handle', 'held_item', 'food', 'liquid', 'cargo', 'piece', 'subject']);
 function rimDraft(c: Ctx, socks: Draft[], openings: Draft[]): Draft | null {
   if (!c.traits.container) return null;

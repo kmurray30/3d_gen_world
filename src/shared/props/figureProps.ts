@@ -1,8 +1,8 @@
 /**
  * A thing's props (design §2.1, §2.2): the memoised merge of the rules (infer.ts) < the LLM batch
- * (props.gen.json, the MVP set) < hand edits (props.overrides.json, which win). The size class always comes from
- * the figure's shape; a batch's mass is kept, else the default mass is worked out from the merged material and
- * flags. A unit (`cheese#slice`) has its owner's props with its own size class and mass; a harness variant
+ * (props.gen.json, the MVP set) < hand edits (props.overrides.json, which win). A batch entry replaces the rules'
+ * material, flags, emits and becomes; the size class always comes from the figure's shape; a batch's or hand mass
+ * is kept, else the default mass is worked out from the merged material and flags. A unit (`cheese#slice`) has its owner's props with its own size class and mass; a harness variant
  * (`toaster~mirror`) has its word's. Structures have props from their parts' materials (thingProps,
  * structure/anchors.ts).
  *
@@ -63,7 +63,9 @@ function merge(fig: Figure, word: string): Props {
   const parts = new Set(fig.parts.map((p) => p.name));
   let out: Props = { ...facts.props };
   if (g) {
-    out = { ...out, ...g, size: facts.props.size };
+    // the batch's answer is whole: what it leaves out (emits, becomes) is none; part materials add to the rules'
+    // and a unit it does not name stays the rules' (a part named slice or sheet)
+    out = { ...out, emits: undefined, becomes: undefined, ...g, size: facts.props.size };
     if (g.parts || facts.props.parts) out.parts = { ...facts.props.parts, ...g.parts };
     // a batch's unit must name a part of this figure
     if (g.unit && !parts.has(g.unit)) out.unit = facts.props.unit;
@@ -78,7 +80,10 @@ function merge(fig: Figure, word: string): Props {
     out.flags = sortFlags(flags);
   }
   for (const k of ['parts', 'unit', 'becomes', 'emits', 'mass', 'conf'] as const) if (out[k] === undefined) delete out[k];
+  // an empty map or list (a hand edit clearing the batch's) is none
   if (out.parts && !Object.keys(out.parts).length) delete out.parts;
+  if (out.becomes && !Object.keys(out.becomes).length) delete out.becomes;
+  if (out.emits && !out.emits.length) delete out.emits;
   if (out.mass === undefined) out.mass = defaultMass(fig, out);
   return out;
 }

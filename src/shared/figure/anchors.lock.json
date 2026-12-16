@@ -114,9 +114,10 @@
       {"name":"top","type":"top","on":"cyl0","u":[0,0.5,0],"n":[0,1,0],"ext":[0.305,0.305,0],"side":"c","src":"derived"},
       {"name":"mouth","type":"mouth","on":"cyl0","u":[0,0.5,0],"n":[0,1,0],"ext":[0.3,0.3,0.27],"side":"c","src":"derived"}
     ]},
-    "bunk bed": {"hash":"47b573217c109c5e","sig":"base:c:-,top:c:-,top:l:-", "anchors": [
+    "bunk bed": {"hash":"1527a0a801f79130","sig":"base:c:-,seat:c:-,top:c:-,top:l:-", "anchors": [
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
       {"name":"top","type":"top","on":"box12","u":[-0.132,0.5,0.0206],"n":[0,1,0],"ext":[1.97,0.955,0],"side":"c","src":"author","sock":"top"},
+      {"name":"seat","type":"seat","on":"box12","u":[-0.132,0.5,0.0206],"n":[0,0,1],"ext":[1.97,0.955,0],"side":"c","slots":4,"src":"derived"},
       {"name":"topL2","type":"top","on":"box6","u":[-0.05,0.4069,0],"ext":[1.5,1.5,0],"side":"l","src":"author","sock":"topL2"}
     ]},
     "burnt toast": {"hash":"39f71c94eb4ff3da","sig":"base:c:-,top:c:-", "anchors": [
@@ -413,15 +414,17 @@
       {"name":"footL","type":"foot","on":"pawBL","u":[0,-0.5,0],"n":[0,-1,0],"side":"l","m":{"len":0.954},"kind":"foot","src":"kit"},
       {"name":"footL2","type":"foot","on":"pawFL","u":[0,-0.5,0],"n":[0,-1,0],"side":"l","m":{"len":0.954},"kind":"foot","src":"kit"}
     ]},
-    "hoverboard (real)": {"hash":"5931ef1da8311d1b","sig":"base:c:-,light:c:lamp,top:c:-,wheel:l:wheel,wheel:r:wheel", "anchors": [
+    "hoverboard (real)": {"hash":"accf7617235b1b99","sig":"base:c:-,light:c:lamp,stand:c:stand,top:c:stand,wheel:l:wheel,wheel:r:wheel", "anchors": [
       {"name":"wheelR","type":"wheel","on":"wheelR","u":[0,0,0],"n":[1,0,0],"ax":"x","side":"r","m":{"r":0.085},"kind":"wheel","src":"derived"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
-      {"name":"top","type":"top","on":"box0","u":[0,1.6897,0],"n":[0,1,0],"ext":[0.64,0.23,0],"side":"c","src":"derived"},
+      {"name":"stand","type":"stand","on":"box0","u":[0,0.5,0],"n":[0,1,0],"ext":[0.4,0.17,0],"side":"c","kind":"stand","src":"derived"},
+      {"name":"top","type":"top","on":"box0","u":[0,1.6897,0],"n":[0,1,0],"ext":[0.64,0.23,0],"side":"c","kind":"stand","src":"derived"},
       {"name":"light","type":"light","on":"leds","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"lamp","src":"derived"},
       {"name":"wheelL","type":"wheel","on":"wheelL","u":[0,0,0],"n":[1,0,0],"ax":"x","side":"l","m":{"r":0.085},"kind":"wheel","src":"derived"}
     ]},
-    "hoverboard (sci-fi)": {"hash":"3a59fbacae71d968","sig":"base:c:-,top:c:-", "anchors": [
+    "hoverboard (sci-fi)": {"hash":"95011ece5bec845e","sig":"base:c:-,stand:c:stand,top:c:-", "anchors": [
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"stand","type":"stand","on":"board","u":[0,0.5,0],"n":[0,1,0],"ext":[0.75,0.22,0],"side":"c","kind":"stand","src":"derived"},
       {"name":"top","type":"top","on":"box0","u":[0,0.5,0],"n":[0,1,0],"ext":[0.75,0.22,0],"side":"c","src":"derived"}
     ]},
     "kick scooter": {"hash":"0012ca0d410a4d72","sig":"base:c:-,stand:c:stand,top:c:-,wheel:c:wheel,wheel:c:wheel", "anchors": [
@@ -534,9 +537,9 @@
       {"name":"grip","type":"grip","on":"nail","u":[0,0.52,0],"n":[0,1,0],"side":"c","kind":"blade","src":"derived"},
       {"name":"tip","type":"tip","on":"nail","u":[0,0.52,0],"n":[0,1,0],"side":"c","kind":"blade","src":"derived"}
     ]},
-    "package": {"hash":"7ff499de9883513d","sig":"base:c:-,grip:c:flap,grip:c:flap,hinge:c:flap,hinge:c:flap,inside:c:-,top:c:flap", "anchors": [
+    "package": {"hash":"192ebd114c4c79c2","sig":"base:c:-,grip:c:flap,grip:c:flap,hinge:c:flap,hinge:c:flap,inside:c:body,top:c:flap", "anchors": [
       {"name":"hinge","type":"hinge","on":"flapB","u":[0,0,-0.5],"n":[1,0,0],"ax":"x","side":"c","m":{"range":-120},"kind":"flap","src":"derived"},
-      {"name":"inside","type":"inside","on":"box","u":[0,0.0716,0],"n":[0,1,0],"ext":[0.3,0.4,0.294],"side":"c","src":"author","sock":"inside"},
+      {"name":"inside","type":"inside","on":"box","u":[0,0.0716,0],"n":[0,1,0],"ext":[0.3,0.4,0.294],"side":"c","kind":"body","src":"author","sock":"inside"},
       {"name":"top","type":"top","on":"flapF","u":[0,0.5,-0.5],"n":[0,1,0],"ext":[0.4,0.3,0],"side":"c","kind":"flap","src":"derived"},
       {"name":"grip","type":"grip","on":"flapF","u":[0,0.7526,-0.5],"n":[0,1,0],"side":"c","kind":"flap","src":"derived"},
       {"name":"grip2","type":"grip","on":"flapB","u":[0,0.7526,0.5],"n":[0,1,0],"side":"c","kind":"flap","src":"derived"},
@@ -584,17 +587,20 @@
       {"name":"insideL","type":"inside","on":"box9","u":[0.1515,1.6781,-0.0862],"n":[0,0,1],"ext":[0.76,1.119,0.805],"side":"l","src":"author","sock":"insideL"},
       {"name":"gripL","type":"grip","on":"door","u":[0.5,0,1.25],"n":[0,0,1],"side":"l","kind":"door","src":"derived"}
     ]},
-    "rock": {"hash":"59a5efae098f4ecc","sig":"base:c:-,top:c:piece", "anchors": [
+    "rock": {"hash":"28207d8081d02607","sig":"base:c:-,seat:c:piece,top:c:piece", "anchors": [
       {"name":"top","type":"top","on":"rock","u":[-0.0131,0.5,0.0188],"n":[0,1,0],"ext":[0.9,0.75,0],"side":"c","kind":"piece","src":"derived"},
+      {"name":"seat","type":"seat","on":"rock","u":[-0.0131,0.5,0.0188],"n":[0,0,1],"ext":[0.9,0.75,0],"side":"c","slots":2,"kind":"piece","src":"derived"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"}
     ]},
-    "scooter": {"hash":"6ae5e89f187e4ec1","sig":"base:c:-,top:c:-,wheel:c:wheel,wheel:c:wheel", "anchors": [
+    "scooter": {"hash":"b6a454c565f5880a","sig":"base:c:-,stand:c:stand,top:c:-,wheel:c:wheel,wheel:c:wheel", "anchors": [
       {"name":"wheel","type":"wheel","on":"wheelB","u":[0,0,0],"n":[1,0,0],"ax":"x","side":"c","m":{"r":0.1},"kind":"wheel","src":"derived"},
+      {"name":"stand","type":"stand","on":"box0","u":[0,0.5,0],"n":[0,1,0],"ext":[0.14,0.6,0],"side":"c","kind":"stand","src":"derived"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
       {"name":"wheel2","type":"wheel","on":"wheelF","u":[0,0,0],"n":[1,0,0],"ax":"x","side":"c","m":{"r":0.1},"kind":"wheel","src":"derived"},
       {"name":"top","type":"top","on":"box1","u":[0.0539,0.5,-0.0242],"n":[0,1,0],"ext":[0.196,0.784,0],"side":"c","src":"derived"}
     ]},
-    "skateboard": {"hash":"b721178f2e56e922","sig":"base:c:-,top:c:-", "anchors": [
+    "skateboard": {"hash":"01f41552c7d7a4de","sig":"base:c:-,stand:c:stand,top:c:-", "anchors": [
+      {"name":"stand","type":"stand","on":"board","u":[0,0.5,0],"n":[0,1,0],"ext":[0.21,0.02,0],"side":"c","kind":"stand","src":"derived"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
       {"name":"top","type":"top","on":"box10","u":[0,0.5,0.3233],"n":[0,1,0],"ext":[0.25,0.075,0],"side":"c","src":"derived"}
     ]},
@@ -698,8 +704,8 @@
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
       {"name":"top","type":"top","on":"leaves2","u":[0.2415,0.5,-0.1674],"n":[0,1,0],"ext":[2.25,1.85,0],"side":"c","kind":"food","src":"derived"}
     ]},
-    "watermelon": {"hash":"aae1f434e02f45a8","sig":"base:c:-,top:r:-", "anchors": [
-      {"name":"top","type":"top","on":"melon","u":[0,0.5,0],"n":[0,1,0],"ext":[0.344,0.26,0],"side":"r","src":"derived"},
+    "watermelon": {"hash":"05f91b4bd77c4c2d","sig":"base:c:-,top:r:body", "anchors": [
+      {"name":"top","type":"top","on":"melon","u":[0,0.5,0],"n":[0,1,0],"ext":[0.344,0.26,0],"side":"r","kind":"body","src":"derived"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"}
     ]},
     "woman": {"hash":"d1b59fa7517ebf0f","sig":"base:c:-,chest:c:torso,face:c:head,face:c:head,face:c:head,face:l:head,face:r:head,foot:l:foot,foot:r:foot,hand:l:hand,hand:r:hand,head:c:head,hip:c:pelvis,mouth:c:head,top:c:hair", "anchors": [
