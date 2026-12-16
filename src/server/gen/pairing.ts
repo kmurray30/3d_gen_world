@@ -354,7 +354,12 @@ export function pairingSentence(t: Pick<Triple, 'actor' | 'verb' | 'target' | 'r
   const verb = t.verb.replace(/_/g, ' ');
   const parts = new Set(Object.values(t.roles));
   if (!parts.has('actor')) return `${the(t.actor)} sets off ${the(t.target)}, which does "${verb}" by itself`;
-  if (t.roles.self === 'actor' && APPROACH[t.verb]) return `${the(t.actor)} ${APPROACH[t.verb]} ${the(t.target)}`;
+  if (t.roles.self === 'actor' && APPROACH[t.verb]) {
+    // a flier or a swimmer gets there its own way
+    const rig = getFigure(t.actor)?.rig;
+    const how = rig === 'bird' || rig === 'bug' ? 'flies over to' : rig === 'fish' ? 'swims over to' : APPROACH[t.verb];
+    return `${the(t.actor)} ${how} ${the(t.target)}`;
+  }
   if (t.roles.self === 'target') return `${the(t.target)} does "${verb}" with ${the(t.actor)}`;
   return `${the(t.actor)} does "${verb}" to ${the(t.target)}`;
 }

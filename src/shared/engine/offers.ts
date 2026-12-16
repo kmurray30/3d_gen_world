@@ -623,6 +623,8 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
     case 'ride': {
       // on it already; else a free seat, or a free deck to stand on
       if (c.actor && c.actor.parent === thing.id) return { why: 'state' };
+      // people and four-legged animals ride; birds, bugs and fish do not
+      if (c.actor && c.ainfo.caps.rig !== 'biped' && c.ainfo.caps.rig !== 'quad') return { none: true };
       // a rider much wider than the ride does not fit on it (a dragon on a hoverboard); a man on a horse does
       if (c.actor) {
         const a = itemExtents(c.actor);
@@ -656,6 +658,23 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
       // pulled all the way already: every lever and handle it has is on
       const ms = [...info.hinges, ...info.sliders];
       if (ms.length && ms.every((x) => moverOn(thing, x.mover))) return { why: 'state', anchor: ms[0].a.name };
+      break;
+    }
+    case 'push': {
+      // a thing to shove along or lean on: not a person or an animal (that is a shove, not a push), nor anything
+      // tiny or flat (a ladybug, a sheet of paper, a puddle)
+      if (role !== 'target') break;
+      if (rigOf(thing) !== 'prop') return { none: true };
+      const e = itemExtents(thing);
+      if (Math.max(e[0], e[1], e[2]) < 0.3 || e[1] < 0.05) return { none: true };
+      break;
+    }
+    case 'hug': {
+      // someone about one's own size: not a goldfish, not a giant three times as tall
+      if (role !== 'other') break;
+      const e = itemExtents(thing);
+      const big = Math.max(e[0], e[1], e[2]);
+      if (big < 0.35 * c.height || e[1] > 2.5 * c.height) return { none: true };
       break;
     }
     case 'roll':
