@@ -306,7 +306,51 @@ const ALIASES: Record<string, string> = {
 export const FIGURE_KEYS = Object.keys(builders);
 const cache = new Map<string, Figure>();
 
+/** Where an engine gets figures: the catalog, or a harness's private variants (design §4.4). */
+export interface FigureSource {
+  get(key: string): Figure | null | undefined;
+}
+
+/** The figures a harness run sees before the catalog, with their pieces (built from them, never cached). */
+interface Overlay {
+  source: FigureSource;
+  pieces: Map<string, Figure | null>;
+}
+let overlay: Overlay | null = null;
+
+/**
+ * Run `fn` (synchronously) with `source` consulted before the catalog: a figure under test, or a validation
+ * subject's variants, is what its key draws and acts as during the run, and the shared registry never sees it.
+ * The overlay is gone when `fn` returns or throws; overlays nest.
+ */
+export function withFigures<T>(source: FigureSource | readonly Figure[], fn: () => T): T {
+  const list = Array.isArray(source) ? (source as readonly Figure[]) : null;
+  const src: FigureSource = list ? { get: (k) => list.find((f) => f.key === k) } : (source as FigureSource);
+  const prev = overlay;
+  overlay = { source: src, pieces: new Map() };
+  try {
+    return fn();
+  } finally {
+    overlay = prev;
+  }
+}
+
+/** A figure from the overlay, or one of its pieces ("toaster~mirror#lever"); undefined when the overlay has none. */
+function fromOverlay(key: string): Figure | null | undefined {
+  if (!overlay) return undefined;
+  const own = overlay.source.get(key);
+  if (own) return own;
+  const hash = key.indexOf('#');
+  if (hash <= 0) return undefined;
+  const owner = overlay.source.get(key.slice(0, hash));
+  if (!owner) return undefined;
+  if (!overlay.pieces.has(key)) overlay.pieces.set(key, pieceFigure(owner, key.slice(hash + 1))?.fig ?? null);
+  return overlay.pieces.get(key);
+}
+
 export function getFigure(key: string): Figure | null {
+  const over = fromOverlay(key);
+  if (over !== undefined) return over;
   const hit = cache.get(key);
   if (hit) return hit;
   // a piece taken off a figure: "yam#slice"
@@ -340,15 +384,23 @@ export function figureKeys(): string[] {
   return [...new Set([...Object.keys(builders), ...catalog().keys()])];
 }
 
-/** The sample figure for a vocabulary word, or null. */
+/** The sample figure for a vocabulary word, or null. The word as it is first ("the constitution" is a thing of
+ *  its own), then without a leading article ("a dog"), then their synonyms. */
 export function figureFor(word: string): Figure | null {
-  const w = word.toLowerCase().trim().replace(/^(a|an|the)\s+/, '');
-  return getFigure(w) ?? (ALIASES[w] ? getFigure(ALIASES[w]) : null);
+  const exact = word.toLowerCase().trim();
+  const bare = exact.replace(/^(a|an|the)\s+/, '');
+  for (const w of exact === bare ? [exact] : [exact, bare]) {
+    const f = getFigure(w) ?? (ALIASES[w] ? getFigure(ALIASES[w]) : null);
+    if (f) return f;
+  }
+  return null;
 }
 
 export { shadeHex };
 
-/** Make a figure known by its key (tests and preview tools that build figures outside the catalog). */
+/** Make a figure known by its key, for everyone (a tool's own figure, the first-person arms). Pieces taken off an
+ *  earlier figure of that key go with it. A harness testing a figure uses `withFigures` instead. */
 export function registerFigure(fig: Figure): void {
+  for (const k of [...cache.keys()]) if (k.startsWith(`${fig.key}#`)) cache.delete(k);
   cache.set(fig.key, fig);
 }

@@ -1,5 +1,5 @@
 import type { Entity, Vec3, World } from '../types';
-import { StepSchema, type Action, type ResolvedAction, type ResolvedBuild, type ResolvedSpawn, type ResolvedStep, type Step, type WordResolution } from '../schema';
+import { MAX_PAR, StepSchema, clampsIn, type Action, type ResolvedAction, type ResolvedBuild, type ResolvedSpawn, type ResolvedStep, type Step, type WordResolution } from '../schema';
 import { figureOfEntity, isSolidFigure } from './transform';
 import { getFigure, figureFor } from '../figure/items';
 import { findPart, pieceFigure, restFacing } from '../figure/pose';
@@ -25,8 +25,10 @@ import { isPropGen } from '../structure/index';
 import { Parts, round } from '../structure/build';
 import { findMovers, findPieceName, moverState, movers, pieceParts, wantedState, type Mover } from '../structure/joints';
 import type { Structure } from '../structure/types';
+import type { Cause, WarnCode } from './codes';
 
-export type EngineEvent =
+/** What an event says, before the engine stamps it with its cause. */
+export type EngineEventBody =
   | { type: 'spawn'; id: string }
   | { type: 'remove'; id: string; how?: string }
   | { type: 'morph'; id: string; word: string }
@@ -45,7 +47,11 @@ export type EngineEvent =
   | { type: 'pose'; id: string; part: string }
   /** A whole-body move or gesture starting (for its sound). */
   | { type: 'anim'; id: string; name: string; times: number }
-  | { type: 'warn'; msg: string };
+  /** Something could not be done as written: a coded warning (codes.ts). */
+  | { type: 'warn'; code: WarnCode; msg: string };
+
+/** Every event carries its cause: the command, entity and verb that led to it (§2.4). */
+export type EngineEvent = EngineEventBody & { cause: Cause };
 
 /**
  * Headless simulation: world model + scheduler + events. No rendering, no DOM; the client renders `world` every
@@ -89,10 +95,10 @@ export class Engine {
 
   /** Turn an entity's paper to a yaw (degrees) over a moment, optionally hopping while it turns. */
   turn(id: string, yaw: number, flip: boolean | undefined, hop: 'hop' | undefined, scriptId?: string): void {
-    const s = this.scheduler.start(scriptId);
+    const s = this.open(scriptId);
     s.running.push(new YawTask(id, yaw, 0.35, this, flip));
     this.scheduler.seal(s);
-    if (hop) this.run([{ op: 'anim', id, name: 'hop', times: 1 }], `${scriptId ?? 'turn'}_hop`);
+    if (hop) this.run([{ op: 'anim', id, name: 'hop', times: 1 }], `${scriptId ?? 'turn'}_hop`, s.cause);
   }
 
   /**
@@ -107,6 +113,12 @@ export class Engine {
     if ((this.pokeUntil.get(key) ?? -1) > this.time) return false;
     this.pokeUntil.set(key, this.time + 0.6);
     const sid = `rule_poke_${this.nextKey()}`;
+    // what the poke sets off (and its own event) is the poke's; an act run by it is a click of its own
+    return this.withCause({ cmd: sid, actor: id, verb: 'poke' }, () => this.pokeNow(e, part, sid));
+  }
+
+  private pokeNow(e: Entity, part: string | undefined, sid: string): boolean {
+    const id = e.id;
     const pick = (arr: string[]) => arr[Math.floor(this.rng() * arr.length)];
     if (typeof e.state.piece_of === 'string' && this.world.has(e.state.piece_of)) {
       this.reattachPiece(id);
@@ -330,12 +342,13 @@ export class Engine {
       const { face: _face, ...rest } = st;
       return Object.keys(rest).some((k) => !['op', 'id', 'delay', 'dur'].includes(k)) ? (rest as ResolvedStep) : null;
     };
-    const steps = this.prepareAct(e, cycle[n % cycle.length])
+    const sid = `act_${id}_${this.nextKey()}`;
+    const cause: Cause = { cmd: sid, actor: id, verb: 'click' };
+    const steps = this.withCause(cause, () => this.prepareAct(e, cycle[n % cycle.length]))
       .map(keep)
       .filter((x): x is ResolvedStep => !!x);
-    const sid = `act_${id}_${this.nextKey()}`;
     this.actScripts.set(id, sid);
-    this.run(steps, sid);
+    this.run(steps, sid, cause);
     return true;
   }
 
@@ -346,53 +359,84 @@ export class Engine {
     const setup = fig?.act?.setup;
     if (!e || !setup?.length || e.state.act_setup === true) return false;
     e.state.act_setup = true;
-    this.run(this.prepareAct(e, setup), `act_setup_${id}_${this.nextKey()}`);
+    const sid = `act_setup_${id}_${this.nextKey()}`;
+    const cause: Cause = { cmd: sid, actor: id, verb: 'setup' };
+    this.run(this.withCause(cause, () => this.prepareAct(e, setup)), sid, cause);
     return true;
   }
 
+  /** Each thing's act refs (what its spawns and detaches were called), kept across its clicks so a later click
+   *  finds what an earlier one made: the package's second click sinks the teddy its first click spawned (§3.7). */
+  private readonly actRefs = new Map<string, Map<string, string>>();
+
   /**
    * An act's steps made runnable for one thing: `self` becomes its id, `self.<socket>` whatever sits in that
-   * socket (a step on it repeats for each), refs of things it spawns or takes off get fresh ids, and spawned
-   * words are resolved. Steps naming something that is not there are dropped.
+   * socket (a step on it repeats for each), refs of things it spawns or takes off get fresh ids (and keep them for
+   * its later clicks), and spawned words are resolved. A step that names something not there is skipped with a
+   * `STEP_SKIPPED` warning, one on an empty socket with `EMPTY`; a number the parser clamps warns `CLAMPED`.
    */
   prepareAct(e: Entity, steps: Step[]): ResolvedStep[] {
-    const refs = new Map<string, string>();
-    const ids = (v: string): string[] => {
+    let refs = this.actRefs.get(e.id);
+    if (!refs) this.actRefs.set(e.id, (refs = new Map()));
+    const known = refs;
+    const of = `${e.word}'s act`;
+    /** The things a name stands for (an empty list: a socket nobody is in), or null when it names nothing there. */
+    const ids = (v: string): string[] | null => {
       if (v === 'self') return [e.id];
       if (v === 'player' || v === 'me') return ['player'];
       if (v.startsWith('self.')) return this.world.children(e.id).filter((c) => c.anchor === `@${v.slice(5)}`).map((c) => c.id);
-      const r = refs.get(v);
-      if (r) return [r];
-      return this.world.has(v) ? [v] : [];
+      const r = known.get(v);
+      if (r && (this.world.has(r) || this.reserved.has(r))) return [r];
+      return this.world.has(v) ? [v] : null;
     };
-    const place = <P extends { of?: string }>(p: P): P => {
+    /** The one thing a field names; null after a warning when there is none (the step is skipped). */
+    const first = (op: string, field: string, v: string): string | null => {
+      const got = ids(v);
+      if (got === null) this.warn('STEP_SKIPPED', `${of}: skipped a ${op}: its ${field} "${v}" is not there`);
+      else if (!got.length) this.warn('EMPTY', `${of}: a ${op} on "${v}" found nobody there`);
+      return got?.[0] ?? null;
+    };
+    const place = <P extends { of?: string }>(op: string, p: P): P | null => {
       if (!p || typeof p !== 'object' || typeof p.of !== 'string') return p;
-      const to = ids(p.of)[0];
-      return { ...p, of: to ?? 'player' };
+      const to = first(op, 'place', p.of);
+      return to === null ? null : { ...p, of: to };
     };
     const one = (a: Action): ResolvedAction[] => {
       const x = structuredClone(a) as Record<string, unknown> & { op: string };
       if (x.op === 'spawn') {
         const res = this.resolveWord(String(x.word));
-        if (!res) return [];
+        if (!res) {
+          this.warn('STEP_SKIPPED', `${of}: skipped a spawn: no thing is called "${String(x.word)}"`);
+          return [];
+        }
+        const at = place('spawn', (x.at ?? { rel: 'near', of: 'self' }) as { of?: string });
+        if (!at) return [];
         const id = this.uniqueId(`${e.id}_${String(x.ref)}`);
         this.reserved.add(id);
-        refs.set(String(x.ref), id);
-        return [{ ...(x as object), at: place((x.at ?? { rel: 'near', of: 'self' }) as { of?: string }), ref: String(x.ref), id, res } as ResolvedAction];
+        known.set(String(x.ref), id);
+        return [{ ...(x as object), at, ref: String(x.ref), id, res } as ResolvedAction];
       }
       if (x.op === 'detach') {
-        const owner = ids(String(x.id))[0];
+        const owner = first('detach', 'id', String(x.id));
         if (!owner) return [];
         const newId = this.uniqueId(`${owner}_${String(x.part)}`);
         this.reserved.add(newId);
-        if (typeof x.ref === 'string') refs.set(x.ref, newId);
+        if (typeof x.ref === 'string') known.set(x.ref, newId);
         return [{ ...(x as object), id: owner, newId } as ResolvedAction];
       }
-      if (x.at && typeof x.at === 'object') x.at = place(x.at as { of?: string });
-      if (x.to && typeof x.to === 'object') x.to = place(x.to as { of?: string });
-      if (typeof x.face === 'string' && x.face !== 'player') x.face = ids(x.face)[0] ?? 'player';
+      for (const k of ['at', 'to'] as const) {
+        if (!x[k] || typeof x[k] !== 'object') continue;
+        const p = place(x.op, x[k] as { of?: string });
+        if (!p) return [];
+        x[k] = p;
+      }
+      if (typeof x.face === 'string' && x.face !== 'player') {
+        const f = first(x.op, 'face', x.face);
+        if (!f) return [];
+        x.face = f;
+      }
       if (x.op === 'attach' && typeof x.to === 'string') {
-        const t = ids(x.to)[0];
+        const t = first('attach', 'target', x.to);
         if (!t) return [];
         x.to = t;
       }
@@ -400,27 +444,39 @@ export class Engine {
         // turning into another thing: resolve the word now, like the server does for scripts
         const res = this.resolveWord(x.word);
         if (res) x.res = res;
-        else delete x.word;
+        else {
+          this.warn('STEP_SKIPPED', `${of}: a set could not turn it into "${x.word}", which has no figure`);
+          delete x.word;
+        }
       }
       if (typeof x.id !== 'string') return [x as unknown as ResolvedAction];
-      return ids(x.id).map((id) => ({ ...(x as object), id }) as ResolvedAction);
+      const got = ids(x.id);
+      if (got === null) this.warn('STEP_SKIPPED', `${of}: skipped a ${x.op}: "${x.id}" is not there`);
+      else if (!got.length) this.warn('EMPTY', `${of}: a ${x.op} on "${x.id}" found nobody there`);
+      return (got ?? []).map((id) => ({ ...(x as object), id }) as ResolvedAction);
+    };
+    /** A par of more actions than a par may hold runs its first MAX_PAR, loudly. */
+    const cut = (all: ResolvedAction[]): ResolvedAction[] => {
+      if (all.length > MAX_PAR) this.warn('BUDGET_STEPS', `${of}: a step of ${all.length} actions at once runs only its first ${MAX_PAR}`);
+      return all.slice(0, MAX_PAR);
     };
     const out: ResolvedStep[] = [];
     for (const raw of steps) {
       // the same parsing scripts from the model get: defaults filled in, numbers clamped, nonsense dropped
       const parsed = StepSchema.safeParse(raw);
       if (!parsed.success) {
-        this.emit({ type: 'warn', msg: `skipped a step of ${e.word}'s act: ${parsed.error.issues[0]?.message ?? 'invalid'}` });
+        this.warn('STEP_SKIPPED', `${of}: skipped a step that does not parse: ${parsed.error.issues[0]?.message ?? 'invalid'}`);
         continue;
       }
+      for (const c of clampsIn(raw, parsed.data)) this.warn('CLAMPED', `${of}: ${parsed.data.op} ${c}`);
       const s = parsed.data;
       if (s.op === 'par') {
-        const all = s.do.flatMap(one).slice(0, 10);
+        const all = cut(s.do.flatMap(one));
         if (all.length) out.push({ op: 'par', do: all });
       } else {
         const all = one(s);
         if (all.length === 1) out.push(all[0]);
-        else if (all.length > 1) out.push({ op: 'par', do: all.slice(0, 10) });
+        else if (all.length > 1) out.push({ op: 'par', do: cut(all) });
       }
     }
     return out;
@@ -610,8 +666,42 @@ export class Engine {
     };
   }
 
-  emit(e: EngineEvent): void {
-    for (const l of this.listeners) l(e);
+  /** Tell the listeners; an event without a cause gets the cause of whatever is happening now. */
+  emit(e: EngineEventBody & { cause?: Cause }): void {
+    const ev = (e.cause ? e : { ...e, cause: this.cause() }) as EngineEvent;
+    for (const l of this.listeners) l(ev);
+  }
+
+  /** A coded warning (codes.ts), with the cause of whatever is happening now unless one is given. */
+  warn(code: WarnCode, msg: string, cause?: Cause): void {
+    this.emit({ type: 'warn', code, msg, ...(cause ? { cause } : {}) });
+  }
+
+  /** Causes pushed by `withCause`, innermost last. */
+  private readonly causes: Cause[] = [];
+
+  /** What led to what is happening now: the innermost `withCause`, else the script being advanced, else nothing
+   *  (a frame's own work: idle life, the player bumping into things). */
+  cause(): Cause {
+    return this.causes[this.causes.length - 1] ?? this.scheduler.current?.cause ?? {};
+  }
+
+  /** Run `fn` with `cause` as the cause of everything it emits and every script it starts. */
+  withCause<T>(cause: Cause, fn: () => T): T {
+    this.causes.push(cause);
+    try {
+      return fn();
+    } finally {
+      this.causes.pop();
+    }
+  }
+
+  /** The cause a new script gets: the one given, else the chain it was started from (a door an act's operate
+   *  swings, a dust puff a landing raises), else a command of its own. */
+  private causeFor(id: string, cause?: Cause): Cause {
+    if (cause) return { ...cause, cmd: cause.cmd ?? id };
+    const now = this.cause();
+    return now.cmd ? now : { ...now, cmd: id };
   }
 
   nextKey(): string {
@@ -631,14 +721,20 @@ export class Engine {
     }
   }
 
-  /** Run a fully known script. */
-  run(steps: ResolvedStep[], id?: string): Script {
-    return this.scheduler.run(steps, id);
+  /** Run a fully known script. Its cause is `cause`, else the chain it was started from, else its own id. */
+  run(steps: ResolvedStep[], id?: string, cause?: Cause): Script {
+    const s = this.open(id, cause);
+    for (const st of steps) this.scheduler.append(s, st);
+    this.scheduler.seal(s);
+    return s;
   }
 
-  /** Streaming entry points: open, append steps as they arrive, seal when the stream ends. */
-  open(id?: string): Script {
-    return this.scheduler.start(id);
+  /** Streaming entry points: open, append steps as they arrive, seal when the stream ends. A typed command is
+   *  the player's: its cause is the script's id, acted by the player. */
+  open(id?: string, cause?: Cause): Script {
+    const s = this.scheduler.start(id);
+    s.cause = this.causeFor(s.id, cause);
+    return s;
   }
   append(script: Script, step: ResolvedStep): void {
     this.scheduler.append(script, step);
@@ -651,6 +747,7 @@ export class Engine {
     this.scheduler.cancelAll();
     this.reserved.clear();
     this.actScripts.clear();
+    this.actRefs.clear();
     for (const t of this.world.transient.values()) {
       t.ofs = [0, 0, 0];
       t.sq = 1;
@@ -700,7 +797,7 @@ export class Engine {
       e.anchor = placement.anchor ?? 'top';
     }
     if (!this.world.add(e)) {
-      this.emit({ type: 'warn', msg: `world is full (${this.world.size})` });
+      this.warn('WORLD_FULL', `world is full (${this.world.size})`);
       return null;
     }
     if (action.face) this.faceOnce(e, action.face, true);
@@ -766,7 +863,7 @@ export class Engine {
     pos[1] = seated.base;
     const e = structureEntity(id, action.word, seated.structure, pos, yaw, this.time, action.label);
     if (!this.world.add(e)) {
-      this.emit({ type: 'warn', msg: `world is full (${this.world.size})` });
+      this.warn('WORLD_FULL', `world is full (${this.world.size})`);
       return null;
     }
     this.emit({ type: 'spawn', id: e.id });
@@ -776,12 +873,13 @@ export class Engine {
   /** Remove an entity now; anything attached to it falls. */
   removeEntity(id: string, how?: string): void {
     const orphans = this.world.remove(id);
+    this.actRefs.delete(id);
     if (!orphans.length && !this.world.has(id)) {
       // removed (or never existed)
     }
     this.emit({ type: 'remove', id, how });
     for (const o of orphans) {
-      const s = this.scheduler.start();
+      const s = this.open();
       s.running.push(new FallTask(o.id, this));
       this.scheduler.seal(s);
     }
