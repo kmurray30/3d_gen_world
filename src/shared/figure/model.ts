@@ -461,6 +461,33 @@ const CONTRACT_HINT: Record<string, string> = {
  * places are the answer's, so a gap between them is still a fault. Returns the raw answer, mended where it could be.
  */
 export function mendModel(raw: unknown): unknown {
+  return mendHeight(mendFloating(raw));
+}
+
+/**
+ * A model's places are in units of its stated height h, so a kit that comes out taller or shorter than h (a quadruped
+ * whose head and antlers stand over its body) is the right shape at the wrong size: h is set so the parts' top is the
+ * height the answer meant. Only a model whose top is within 0.5-2 h is mended (the check's range); one further off is
+ * still a fault.
+ */
+const HEIGHT_RANGE = [0.5, 2] as const;
+
+function mendHeight(raw: unknown): unknown {
+  const parsed = ModelSchema.safeParse(raw);
+  if (!parsed.success) return raw;
+  let ratio: number;
+  try {
+    ratio = buildModel(parsed.data).heightM / parsed.data.h;
+  } catch {
+    return raw;
+  }
+  if (!(ratio >= HEIGHT_RANGE[0] && ratio <= HEIGHT_RANGE[1]) || Math.abs(ratio - 1) <= 0.4) return raw;
+  const out = structuredClone(raw) as { h: number };
+  out.h = Math.round((parsed.data.h / ratio) * 1000) / 1000;
+  return ModelSchema.safeParse(out).success ? out : raw;
+}
+
+function mendFloating(raw: unknown): unknown {
   const parsed = ModelSchema.safeParse(raw);
   if (!parsed.success) return raw;
   const model = parsed.data;
@@ -523,9 +550,9 @@ export function checkModel(raw: unknown): ModelCheck {
   const g = restGeometry(fig);
   const own = new Set(model.parts.map((p) => p.name));
 
-  // height within ±40% of the stated real size
+  // the top near y 1: within 0.5-2 h (mendModel sets h to the top when it is more than 40% off, so the real size holds)
   const ratio = fig.heightM / h;
-  if (Math.abs(ratio - 1) > 0.4) problems.push(`height: the parts reach ${r2(ratio)} h (${r2(fig.heightM)} m), but h is ${h} m: the top must be within 0.6-1.4 h (the tallest part at about y 1)`);
+  if (ratio < HEIGHT_RANGE[0] || ratio > HEIGHT_RANGE[1]) problems.push(`height: the parts reach ${r2(ratio)} h (${r2(fig.heightM)} m), but h is ${h} m: the top must be within ${HEIGHT_RANGE[0]}-${HEIGHT_RANGE[1]} h (the tallest part at about y 1)`);
   if (!(fig.halfW > 0 && fig.halfD > 0)) problems.push('size: the model has no width or depth');
 
   // connected: each part touches its parent, and everything is one piece (a kit body counts as one piece)

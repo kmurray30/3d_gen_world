@@ -103,10 +103,10 @@ describe('the checks reject bad models with a report', () => {
 
   it('a model much shorter or taller than it says', () => {
     const m = segway();
-    const short = { ...m, parts: m.parts.map((p) => ({ ...p, at: p.at.map((v) => v * 0.5), size: p.size.map((v) => v * 0.5) })) };
-    expect(checkModel(short).problems.join('\n')).toMatch(/height: the parts reach 0\.49 h/);
-    const tall = { ...m, parts: m.parts.map((p) => ({ ...p, at: p.at.map((v) => v * 1.6), size: p.size.map((v) => v * 1.6) })) };
-    expect(checkModel(tall).problems.join('\n')).toMatch(/height: the parts reach 1\.5\d h/);
+    const short = { ...m, parts: m.parts.map((p) => ({ ...p, at: p.at.map((v) => v * 0.4), size: p.size.map((v) => v * 0.4) })) };
+    expect(checkModel(short).problems.join('\n')).toMatch(/height: the parts reach 0\.39 h/);
+    const tall = { ...m, parts: m.parts.map((p) => ({ ...p, at: p.at.map((v) => v * 2.05), size: p.size.map((v) => v * 2.05) })) };
+    expect(checkModel(tall).problems.join('\n')).toMatch(/height: the parts reach 2\.0\d h/);
   });
 
   it('a class contract it misses: a vehicle with nothing to stand or sit on', () => {
@@ -169,5 +169,21 @@ describe('mending what the answer cannot know', () => {
     expect(at(mended, 'tineL')[1] - at(mended, 'antlerL')[1]).toBeCloseTo(at(jack, 'tineL')[1] - at(jack, 'antlerL')[1], 6);
     // a model with nothing floating comes back as it was
     expect(mendModel(mockModel('segway'))).toEqual(mockModel('segway'));
+  });
+
+  it('a model whose parts stand well over its h is the right shape at the wrong size: h is set to its top', () => {
+    const tall = structuredClone(mockModel('jackalope')) as { h: number; parts: Array<{ name: string; size: number[]; at: number[] }> };
+    // antlers three times as long take its top well past 1.4 h
+    for (const p of tall.parts) if (p.name.startsWith('antler')) {
+      p.size = [p.size[0], p.size[1] * 3, p.size[2]];
+      p.at = [p.at[0], p.at[1] + p.size[1] / 3, p.at[2]];
+    }
+    // its top is 1.7 h: within what the check takes, but 70% over the size it was meant to be
+    const before = buildModel(ModelSchema.parse(tall)).heightM;
+    expect(before / tall.h).toBeGreaterThan(1.5);
+    const mended = mendModel(tall) as typeof tall;
+    expect(mended.h).toBeLessThan(tall.h);
+    expect(buildModel(ModelSchema.parse(mended)).heightM).toBeCloseTo(tall.h, 2);
+    expect(checkModel(mended).problems).toEqual([]);
   });
 });

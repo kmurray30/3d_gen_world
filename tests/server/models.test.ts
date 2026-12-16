@@ -187,8 +187,8 @@ describe('the model job', () => {
   });
 
   it('fails after the repair turn, keeping the report', async () => {
-    // the second answer is half as tall as it says it is
-    const tall = { ...segway, parts: segway.parts.map((p) => ({ ...p, at: (p.at as number[]).map((v) => v * 0.5), size: (p.size as number[]).map((v) => v * 0.5) })) };
+    // the second answer is a third as tall as it says it is (past what mending its size takes on)
+    const tall = { ...segway, parts: segway.parts.map((p) => ({ ...p, at: (p.at as number[]).map((v) => v * 0.33), size: (p.size as number[]).map((v) => v * 0.33) })) };
     const svc = new ModelService(new Db(':memory:'), new Scripted(['not json', tall]), vocab);
     const r = await svc.generate('segway', 'repair-world-0002');
     expect(r.delivery).toBeNull();
