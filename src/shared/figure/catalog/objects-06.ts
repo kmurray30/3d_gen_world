@@ -2659,7 +2659,6 @@ export const ENTRIES: CatalogEntry[] = [
       .ball(0.04, [-0.07, 0.27, -0.12], { color: '#fff6c8', glow: true, name: 'light', mover: { kind: 'light' } })
       .socket('insideR', [-0.07, 0.035, 0.0], 'inside', { size: 0.18, part: 'turntable' });
     return b.act({
-      setup: [A.spawn('mug', 'mug'), A.attach('mug', 'self', 'insideR')],
       click: [
         [A.par(A.operate('turntable', 'on'), A.operate('light', 'on'), A.operate('display', 'on')), A.say('Mmmmmm...', 2.5), A.wait(2.5), A.par(A.operate('turntable', 'off'), A.operate('light', 'off')), A.say('Ding!', 1), A.operate('display', 'off')],
         [A.operate('door', 'open'), A.effect('steam', { dur: 1.5 }, ), A.wait(2), A.operate('door', 'close')],

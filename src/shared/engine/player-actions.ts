@@ -1,25 +1,34 @@
 /**
  * The player's action buttons (DOM-free, so tests can read them): what each of the four does right now, given what
- * the player looks at and what they carry. The offers (§2.6) say what can be done; this picks one per button, names
- * it in plain words ("Put cheese in toaster"), and says how to do it:
+ * the player looks at and what they carry. The offers (§2.6) and the verb library say what can be done; this lists
+ * every sensible thing the player could do here, each with a plain-English label ("Put cheese in toaster", "Hit
+ * man with sword", "Call someone") and a score, and gives the best one to `use` and the next to `extra`:
  *
- *  - interact: the thing's own act, the same as clicking it (a poke);
- *  - hold: pick the thing up (the player's `hold`), or put down what they carry;
- *  - use: with something carried, the best verb the looked-at thing takes it in (`insert`: put it in; `eat` by a
- *    creature: feed it), else put it on top of the thing when that is not food and is wider; with empty hands, the thing's best verb of its own that
- *    binds ("Toaster: toast"), else the best the player does to it themselves ("Sit on chair", "Open door", "Eat
- *    toast": a command gives them a body to do it with, body.ts);
- *  - extra: eat what they carry when it is food, else throw it; with empty hands, call a creature over, or what the
- *    player does to the thing themselves when `use` is the thing's own verb.
+ *  - interact: the thing's own act, the same as clicking it (a poke); looking at nothing with a gadget in hand
+ *    (a phone), its third act ("Play music");
+ *  - hold: pick the thing up ("Take toast out of toaster" when it is in something), or put down what they carry;
+ *  - use and extra, with something carried and a thing looked at: put it in the thing (slots, the room inside, an
+ *    open top: never "on" a thing with an opening), feed it to a creature, hit someone with a weapon, pull a metal
+ *    thing to a magnet, give it to someone, put a hat on them, photograph or film them, put it on top of a surface;
+ *    then eat or throw it;
+ *  - use and extra, carrying a gadget and looking at nothing: call someone, take a photo, play music, record;
+ *  - use and extra, empty-handed: wake someone knocked out, take out what is inside a thing (first when it is done:
+ *    toasted, melted, hot), the thing's own verbs (make toast, start the microwave, pet the dog, roll the ball), what
+ *    the player does to it themselves (sit, open, turn the lamp on, ride, shake hands, eat, read), and for a
+ *    creature, call it over (always on extra).
  *
- * A verb runs as a typed command's `call` step would (logged, undoable, the same programs), with no LLM.
+ * A verb runs as a typed command's `call` step would (logged, undoable, the same programs), with no LLM. Picking up,
+ * putting down and eating what is carried go through the engine's own hold and release, with no body.
  */
 import type { Entity } from '../types';
 import type { Engine, ReleaseHow } from './index';
 import type { Step2 } from '../program/schema';
-import { queryOffers, type Offer } from './offers';
-import { topPoint } from './transform';
+import { queryOffers, moverOf, moverOn, type Offer } from './offers';
+import { figureOfEntity, topPoint } from './transform';
 import { footprintRadius } from './sizing';
+import { anchorSetOf, itemExtents } from '../program/rel';
+import { partKinds, familyOf } from '../figure/kinds';
+import { PLAYER_BODY } from './body';
 
 export type ActionSlot = 'interact' | 'hold' | 'use' | 'extra';
 
@@ -27,6 +36,8 @@ export type ActionRun =
   | { kind: 'poke'; id: string }
   | { kind: 'hold'; id: string }
   | { kind: 'release'; how: ReleaseHow; onto?: string }
+  /** Pick a thing up and eat it at once (food looked at with empty hands). */
+  | { kind: 'eat'; id: string }
   | { kind: 'steps'; text: string; steps: Step2[] };
 
 export interface PlannedAction {
@@ -39,6 +50,7 @@ export interface PlannedAction {
 export type ActionPlan = Partial<Record<ActionSlot, PlannedAction>>;
 
 const CREATURES = new Set(['human', 'humanoid', 'animal']);
+const PEOPLE = new Set(['human', 'humanoid']);
 
 /** What a thing is called on a button: its label, lower case unless it is a name ("Rex"). */
 export function nameOf(e: Entity): string {
@@ -61,12 +73,15 @@ function withItem(verb: string, item: string, thing: string): string {
     case 'pour':
     case 'fill':
       return `${cap(verb)} ${item} into ${thing}`;
+    case 'drink':
+      return `Give ${thing} a drink from ${item}`;
     default:
       return `${cap(verb.replace(/_/g, ' '))} ${thing} with ${item}`;
   }
 }
 
 const flagsOf = (engine: Engine, e: Entity): readonly string[] => engine.props(e)?.flags ?? [];
+const has = (engine: Engine, e: Entity, flag: string) => flagsOf(engine, e).includes(flag);
 
 /** Whether a program of the verb binds on these roles with nobody missing (an item it needs is there). */
 function runnable(engine: Engine, o: Offer): boolean {
@@ -74,17 +89,50 @@ function runnable(engine: Engine, o: Offer): boolean {
   return !!p && Object.keys(p.roles).every((r) => r in o.roles);
 }
 
-/** Verbs the player does that no button offers: picking up is the hold button's, and walking up to a thing is not
- *  worth one. */
-const NOT_MINE = new Set(['pick_up', 'walk', 'run']);
-/** How a button says a verb the player does to a thing, where its plain words don't ("Sit on chair"). */
-const MINE: Record<string, string> = { sit: 'sit on', lie_down: 'lie on', climb: 'climb on', stand_on: 'stand on' };
+/** Whether some program of `verb` binds on exactly these roles. */
+const binds = (engine: Engine, verb: string, roles: Record<string, string>): boolean => {
+  const p = engine.programs.choose(engine, verb, roles);
+  return !!p && Object.keys(p.roles).every((r) => r in roles);
+};
 
-/** The player doing a verb to a thing themselves: the button, and its command ("i sit on the chair"). */
-function mine(o: Offer, name: string): PlannedAction {
-  const words = MINE[o.verb] ?? o.verb.replace(/_/g, ' ');
-  return { label: `${cap(words)} ${name}`, run: { kind: 'steps', text: `i ${words} the ${name}`, steps: [{ op: 'call', verb: o.verb, roles: o.roles }] } };
-}
+/** A button that runs steps as a command of the player's ("i put the cheese in the toaster"). */
+const steps = (label: string, list: Step2[], text = label.toLowerCase()): PlannedAction => ({ label, run: { kind: 'steps', text, steps: list } });
+const call = (verb: string, roles: Record<string, string>): Step2 => ({ op: 'call', verb, roles });
+
+/** Verbs the player does to a thing that get no button: picking up is the hold button's, walking up to a thing or
+ *  pushing it is not worth one, getting on is what riding does, and the rest are for what one holds or a dog. */
+const NOT_MINE = new Set(['pick_up', 'walk', 'run', 'push', 'mount', 'dismount', 'put_down', 'drop', 'carry', 'fetch', 'throw', 'give', 'roll']);
+/** What the player may do to a creature themselves: the rest (switching the blacksmith, opening the dog) is nonsense. */
+const MINE_ON_CREATURES = new Set(['ride', 'handshake', 'hug', 'extinguish']);
+/** Working a control: one button per thing, whichever of these the offers rank first. */
+const CONTROLS = new Set(['switch', 'toggle', 'press', 'operate', 'pull', 'turn']);
+/** How a button says a verb the player does to a thing, where its plain words don't ("Sit on chair"). */
+const MINE: Record<string, string> = {
+  sit: 'sit on',
+  lie_down: 'lie on',
+  climb: 'climb on',
+  stand_on: 'stand on',
+  handshake: 'shake hands with',
+  drink: 'drink from',
+  extinguish: 'put out',
+  toggle: 'flip',
+  operate: 'work',
+};
+/** A thing's own verb, said as the player starting it. */
+const OWN: Record<string, (t: string) => string> = {
+  toast: () => 'Make toast',
+  roll: (t) => `Roll ${t}`,
+  cook: (t) => `Start ${t}`,
+  pet: (t) => `Pet ${t}`,
+};
+
+/** What the player reads out of a thing with words on it (paper things); anything else says nothing much. */
+const READS: Record<string, string> = {
+  'declaration of independence': 'We hold these truths to be self-evident, that all men are created equal...',
+  'box of chocolates': 'Life is like a box of chocolates. You never know what you\u2019re gonna get.',
+  package: 'FRAGILE. This side up. Handle with care!',
+  paper: 'Dear diary, today I was a piece of paper.',
+};
 
 const WHY: Record<string, string> = {
   too_heavy: 'Too heavy to lift',
@@ -95,60 +143,319 @@ const WHY: Record<string, string> = {
   no_slot: "Can't pick that up",
 };
 
+interface Cand extends PlannedAction {
+  score: number;
+}
+
+/** The anchor types a thing is put in by: what sits at one of these is in the thing. */
+const INSIDE_TYPES = new Set(['slot', 'inside']);
+
+/** Whether `e` is in its parent: in a slot or the room inside, or at the bottom of an open container. */
+function isInside(engine: Engine, e: Entity): Entity | null {
+  if (!e.parent || !e.anchor?.startsWith('@')) return null;
+  const p = engine.world.get(e.parent);
+  if (!p || p.id === PLAYER_BODY) return null;
+  const name = e.anchor.slice(1);
+  const a = anchorSetOf(p)?.set.list.find((x) => x.name === name);
+  if (!a) return null;
+  if (INSIDE_TYPES.has(a.type)) return p;
+  return a.type === 'base' && has(engine, p, 'container') && !has(engine, p, 'alive') ? p : null;
+}
+
+/** Whether a thing has an opening things go in by (slots, the room inside, an open top), so nothing is put "on" it. */
+function hasOpening(engine: Engine, e: Entity): boolean {
+  const list = anchorSetOf(e)?.set.list ?? [];
+  if (list.some((a) => INSIDE_TYPES.has(a.type))) return true;
+  return has(engine, e, 'container') && list.some((a) => a.type === 'mouth');
+}
+
+/** Whether a thing is a surface to put things on: not alive, nor food, nor with an opening (those take things in),
+ *  with a top, and between 25 cm and 1.8 m tall (a table, a bench, a chair, a dresser; not a ball, a hat, a door or
+ *  a house). */
+function isSurface(engine: Engine, e: Entity): boolean {
+  if (CREATURES.has(e.kind) || has(engine, e, 'alive') || has(engine, e, 'edible') || hasOpening(engine, e)) return false;
+  if (!e.structure && !topPoint(e)) return false;
+  const h = itemExtents(e)[1];
+  return h >= 0.25 && h <= 1.8;
+}
+
+/** What is in a thing (its slots, the room inside, an open top), sorted by id. */
+function contents(engine: Engine, e: Entity): Entity[] {
+  return engine.world
+    .children(e.id)
+    .filter((c) => !c.hidden && !c.local && isInside(engine, c) === e && typeof c.state.piece_of !== 'string')
+    .sort((x, y) => (x.id < y.id ? -1 : 1));
+}
+
+/** Done in there: toasted, melted, burnt or hot, so taking it out comes first. */
+const done = (e: Entity) => e.state.toasted === true || e.state.burnt === true || e.state.melted === true || (e.sim?.temp ?? 0) > 50 || (e.sim?.brown ?? 0) > 0.2 || (e.sim?.melt ?? 0) > 0.2;
+
+/** A thing one swings at someone: held in a hand, sharp or with a blade, and at least 30 cm long. */
+function isWeapon(engine: Engine, e: Entity): boolean {
+  const fig = figureOfEntity(e);
+  const blade = !!fig && [...partKinds(fig).values()].some((k) => k.kind === 'blade');
+  return has(engine, e, 'holdable') && (has(engine, e, 'sharp') || blade) && Math.max(...itemExtents(e)) >= 0.3;
+}
+
+/** The light a thing has (a lamp's bulb, a candle's flame), whether it is on, and whether it is a flame. */
+function lightOf(e: Entity): { on: boolean; flame: boolean } | null {
+  const s = anchorSetOf(e);
+  const a = s?.set.list.find((x) => x.type === 'light');
+  if (!s || !a) return null;
+  const m = moverOf(e, s.fig, a);
+  const kind = s.fig ? partKinds(s.fig).get(m.part)?.kind : undefined;
+  return { on: moverOn(e, m), flame: kind === 'flame' };
+}
+
+/** Whether a thing has a control a person works (a lever, a button, a knob), or is electric, or has a flame to
+ *  light: what makes switching, pressing or turning it sensible (not the blacksmith, the nail or a heap of ash). */
+function controllable(engine: Engine, e: Entity): boolean {
+  if (e.structure) return true;
+  if (has(engine, e, 'electric')) return true;
+  const fig = figureOfEntity(e);
+  if (!fig) return false;
+  const kinds = [...partKinds(fig).values()].map((k) => k.kind);
+  if (kinds.some((k) => familyOf(k) === 'control')) return true;
+  return kinds.includes('flame') && engine.props(e)?.mat !== 'stone';
+}
+
+/** Whether a code-drawn thing has a part of a kind family (a door or a lid: `opener`). */
+function hasKind(e: Entity, fam: string): boolean {
+  const fig = figureOfEntity(e);
+  return !!fig && [...partKinds(fig).values()].some((k) => familyOf(k.kind) === fam);
+}
+
+/** The verb a thing's control takes by its kind: a knob is turned, a lever pulled, a button pressed, a switch
+ *  flipped; none for a thing with no control part. */
+function controlVerb(e: Entity): string | undefined {
+  const fig = figureOfEntity(e);
+  if (!fig) return undefined;
+  const kinds = new Set([...partKinds(fig).values()].map((k) => k.kind));
+  return kinds.has('knob') ? 'turn' : kinds.has('lever') ? 'pull' : kinds.has('button') ? 'press' : kinds.has('switch') ? 'toggle' : undefined;
+}
+
+/** How a control verb on a thing is said: a light's on or off, else the verb. */
+function controlLabel(verb: string, e: Entity, name: string): string {
+  const l = lightOf(e);
+  if (l && (verb === 'switch' || verb === 'toggle' || verb === 'operate' || verb === 'press')) {
+    if (l.flame) return l.on ? `Blow out ${name}` : `Light ${name}`;
+    return l.on ? `Turn off ${name}` : `Turn on ${name}`;
+  }
+  return `${cap(MINE[verb] ?? verb)} ${name}`;
+}
+
+/** The nearest person (alive, awake, not the player) within `r` metres of the player, if any. */
+function nearestPerson(engine: Engine, r: number, not?: string): Entity | undefined {
+  const w = engine.world;
+  const p = w.player.pos;
+  let best: Entity | undefined;
+  let bd = r;
+  for (const e of w.entities.values()) {
+    if (e.id === not || e.id === PLAYER_BODY || e.local || e.hidden || !PEOPLE.has(e.kind) || e.state.knocked_out === true) continue;
+    if (!has(engine, e, 'alive')) continue;
+    const q = w.worldPos(e);
+    const d = Math.hypot(q[0] - p[0], q[2] - p[2]);
+    if (d < bd || (d === bd && best && e.id < best.id)) {
+      bd = d;
+      best = e;
+    }
+  }
+  return best;
+}
+
+/** A gadget's acts (a phone's call, photo and music, a camcorder's recording), best first: `gadget` is the phone
+ *  (held or on the table), `at` what the player looks at (a photo of it). */
+function gadgetActs(engine: Engine, gadget: Entity, at: Entity | undefined, base: number): Cand[] {
+  const out: Cand[] = [];
+  const g = gadget.id;
+  const records = binds(engine, 'record', { self: g });
+  const gName = nameOf(gadget);
+  const aName = at ? nameOf(at) : '';
+  if (records) {
+    const roles: Record<string, string> = at ? { self: g, target: at.id } : { self: g };
+    if (binds(engine, 'record', roles)) out.push({ ...steps(at ? `Film ${aName}` : 'Record a video', [call('record', roles)], `i record a video with the ${gName}`), score: base + 0.3 });
+  }
+  // a camera records; it does not call anyone
+  if (!records && binds(engine, 'phone', { self: g })) {
+    const who = at && PEOPLE.has(at.kind) && has(engine, at, 'alive') && at.state.knocked_out !== true ? at : nearestPerson(engine, 15);
+    if (who && binds(engine, 'phone', { self: g, target: who.id })) {
+      const wName = nameOf(who);
+      out.push({
+        ...steps(at === who ? `Call ${wName}` : 'Call someone', [
+          call('phone', { self: g, target: who.id }),
+          { op: 'say', id: 'player', text: "Hi, it's me! Fancy a chat?", dur: 2 },
+          { op: 'say', id: who.id, text: 'Oh, hello! I am coming over!', dur: 2 },
+          { op: 'move', id: who.id, to: { rel: 'near', of: 'player', dist: 'close' }, style: 'walk' },
+        ], `i call the ${wName} on the ${gName}`),
+        score: base + 0.25,
+      });
+    } else out.push({ ...steps('Call someone', [call('phone', { self: g }), { op: 'say', id: 'player', text: "Hi, it's me. Call me back!", dur: 2 }], `i call someone on the ${gName}`), score: base + 0.25 });
+  }
+  const photo: Record<string, string> = at ? { self: g, target: at.id } : { self: g };
+  if (binds(engine, 'photograph', photo)) out.push({ ...steps(at ? `Take a photo of ${aName}` : 'Take a photo', [call('photograph', photo)], `i take a photo with the ${gName}`), score: base + 0.2 });
+  if (!at && !records && binds(engine, 'play_music', { self: g })) {
+    const who = nearestPerson(engine, 6);
+    const roles: Record<string, string> = who && binds(engine, 'play_music', { self: g, target: who.id }) ? { self: g, target: who.id } : { self: g };
+    out.push({ ...steps('Play music', [call('play_music', roles)], `i play music on the ${gName}`), score: base + 0.1 });
+  }
+  return out;
+}
+
 /** The four buttons for the player looking at `target` (an entity id, or none). */
 export function planActions(engine: Engine, target?: string | null): ActionPlan {
   const w = engine.world;
   const held = w.player.held ? w.get(w.player.held) : undefined;
   let thing = target ? w.get(target) : undefined;
-  if (thing && (thing.id === held?.id || thing.hidden || thing.local)) thing = undefined;
+  if (thing && (thing.id === held?.id || thing.hidden || thing.local || thing.id === PLAYER_BODY)) thing = undefined;
   const plan: ActionPlan = {};
   const offers = thing ? queryOffers(engine, 'player', { target: thing.id }) : [];
   const tName = thing ? nameOf(thing) : '';
   const creature = !!thing && CREATURES.has(thing.kind);
+  const alive = !!thing && has(engine, thing, 'alive');
+  const cands: Cand[] = [];
 
   // interact: the thing's own act
   plan.interact = thing ? { label: `Interact: ${tName}`, run: { kind: 'poke', id: thing.id } } : { label: 'Interact', disabled: true };
 
-  // hold: pick up, or put down
+  // hold: pick up (or take out of what it is in), or put down
   if (held) plan.hold = { label: `Drop ${nameOf(held)}`, run: { kind: 'release', how: 'drop' } };
   else if (!thing) plan.hold = { label: 'Pick up', disabled: true };
   else {
     const pick = offers.find((o) => o.verb === 'pick_up');
-    if (pick?.ok && !thing.structure) plan.hold = { label: `Pick up ${tName}`, run: { kind: 'hold', id: thing.id } };
-    else plan.hold = { label: pick?.why ? WHY[pick.why] ?? "Can't pick that up" : "Can't pick that up", disabled: true };
+    const box = isInside(engine, thing);
+    if (pick?.ok && !thing.structure) plan.hold = { label: box ? `Take ${tName} out of ${nameOf(box)}` : `Pick up ${tName}`, run: { kind: 'hold', id: thing.id } };
+    else plan.hold = { label: pick?.why ? (WHY[pick.why] ?? "Can't pick that up") : "Can't pick that up", disabled: true };
   }
 
-  // use: what they carry with the thing, else the thing's own best verb
   if (held && thing) {
     const hName = nameOf(held);
-    const best = offers.find((o) => o.ok && o.roles.self === thing!.id && o.roles.item === held.id && runnable(engine, o));
-    if (best) {
-      const text = withItem(best.verb, hName, tName);
-      plan.use = { label: text, run: { kind: 'steps', text: text.toLowerCase(), steps: [{ op: 'call', verb: best.verb, roles: best.roles }] } };
-    } else if (!creature && (thing.structure || (topPoint(thing) && !flagsOf(engine, thing).includes('edible') && footprintRadius(thing) >= 1.5 * footprintRadius(held)))) {
-      plan.use = { label: `Put ${hName} on ${tName}`, run: { kind: 'release', how: 'place', onto: thing.id } };
+    const h = held.id;
+    const t = thing.id;
+    // what the thing takes it in: put it in, feed it
+    const best = offers.find((o) => o.ok && o.roles.self === t && o.roles.item === h && runnable(engine, o));
+    if (best) cands.push({ ...steps(withItem(best.verb, hName, tName), [call(best.verb, best.roles)]), score: best.verb === 'insert' ? 0.9 : 0.85 });
+    const ins = offers.find((o) => o.verb === 'insert' && o.roles.self === t);
+    if (!best && ins && !ins.ok && (ins.why === 'too_big' || ins.why === 'no_slot')) cands.push({ label: ins.why === 'no_slot' ? `${cap(tName)} is full` : `${cap(hName)} won't fit in ${tName}`, disabled: true, score: 0.2 });
+    // a weapon at a creature: hit it (cartoon: knocked out, or a head pops off)
+    if (creature && alive && thing.state.knocked_out !== true && isWeapon(engine, held) && binds(engine, 'strike', { self: 'player', target: t, tool: h })) {
+      const after: Step2[] = has(engine, held, 'sharp')
+        ? [{ op: 'if', cond: { all: [{ chance: 0.5 }, { has: t, kind: 'head' }] }, then: [{ op: 'detach', id: t, part: `${t}%head` }], else: [{ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 }] }]
+        : [{ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 }];
+      cands.push({ ...steps(`Hit ${tName} with ${hName}`, [call('strike', { self: 'player', target: t, tool: h }), ...after]), score: 0.88 });
     }
-  } else if (thing && !held) {
-    const own = offers.find((o) => o.ok && o.verb !== 'pick_up' && o.roles.self === thing!.id && runnable(engine, o));
-    const me = offers.find((o) => o.ok && !NOT_MINE.has(o.verb) && o.roles.self === 'player' && Object.values(o.roles).includes(thing!.id) && runnable(engine, o));
-    if (own) {
-      const verb = own.verb.replace(/_/g, ' ');
-      plan.use = { label: `${cap(tName)}: ${verb}`, run: { kind: 'steps', text: `the ${tName} does ${verb}`, steps: [{ op: 'call', verb: own.verb, roles: own.roles }] } };
-    } else if (me) plan.use = mine(me, tName);
-    if (own && me && !creature) plan.extra = mine(me, tName);
+    // a magnet at a metal thing: it flies to the magnet and sticks
+    if (has(engine, held, 'magnet') && thing.parent !== h && binds(engine, 'attract', { self: h, target: t })) cands.push({ ...steps(`Use ${hName} on ${tName}`, [call('attract', { self: h, target: t })]), score: 0.86 });
+    // a hat on someone's head
+    if (has(engine, held, 'wearable') && PEOPLE.has(thing.kind) && anchorSetOf(thing)?.set.list.some((a) => a.type === 'head')) {
+      cands.push({ ...steps(`Put ${hName} on ${tName}`, [{ op: 'move', id: h, to: { anchor: `${t}@top` }, style: 'arc' }, { op: 'attach', id: h, to: t, where: `${t}@top` }, { op: 'say', id: t, text: 'Ooh, thank you!', dur: 1.5 }]), score: 0.75 });
+    }
+    // a gadget at the thing: photograph it, film it, call the one looked at
+    cands.push(...gadgetActs(engine, held, thing, PEOPLE.has(thing.kind) ? 0.45 : 0.15));
+    // give it to someone (food is fed)
+    const give = offers.find((o) => o.ok && o.verb === 'give' && o.roles.item === h && runnable(engine, o));
+    if (give && !best && PEOPLE.has(thing.kind)) cands.push({ ...steps(withItem('give', hName, tName), [call('give', give.roles)]), score: 0.6 });
+    // else on top of it, when it is a surface wider than what is carried (never on a thing with an opening)
+    if (isSurface(engine, thing) && footprintRadius(thing) >= 1.5 * footprintRadius(held)) {
+      cands.push({ label: `Put ${hName} on ${tName}`, run: { kind: 'release', how: 'place', onto: t }, score: 0.5 });
+    }
+  } else if (held) {
+    cands.push(...gadgetActs(engine, held, undefined, 0.5));
+    if (isWeapon(engine, held) && binds(engine, 'whirl', { self: 'player', item: held.id })) cands.push({ ...steps(`Swing ${nameOf(held)} round`, [call('whirl', { self: 'player', item: held.id })]), score: 0.35 });
+  } else if (thing) {
+    const t = thing.id;
+    // someone knocked out (or with their head off) comes round
+    if (creature && thing.state.knocked_out === true) {
+      const off = w.list().filter((x) => x.state.piece_of === t);
+      cands.push({ ...steps(`Wake ${tName} up`, [...off.map((x): Step2 => ({ op: 'reattach', id: x.id })), { op: 'set', id: t, state: { knocked_out: false }, dur: 0.5 }, { op: 'say', id: t, text: 'Huh? What happened?', dur: 1.8 }]), score: 0.95 });
+    }
+    // what is in it: taken out first when it is done (toasted, melted, hot)
+    const inside = contents(engine, thing);
+    if (inside.length) {
+      const it = inside.find(done) ?? inside[0];
+      const pick = queryOffers(engine, 'player', { target: it.id, verbs: ['pick_up'] })[0];
+      if (pick?.ok) cands.push({ label: `Take ${nameOf(it)} out of ${tName}`, run: { kind: 'hold', id: it.id }, score: done(it) ? 0.92 : 0.62 });
+    }
+    // the thing's own verbs: what the offers give, and the library's own-verbs a thing does when started
+    const ownOffers = offers.filter((o) => o.ok && o.verb !== 'pick_up' && o.roles.self === t && runnable(engine, o));
+    for (const o of ownOffers) {
+      const say = OWN[o.verb];
+      cands.push({ ...steps(say ? say(tName) : `${cap(tName)}: ${o.verb.replace(/_/g, ' ')}`, [call(o.verb, o.roles)]), score: o.verb === 'roll' ? 0.4 : 0.7 });
+    }
+    for (const verb of ['cook', 'pet']) if (binds(engine, verb, { self: t })) cands.push({ ...steps(OWN[verb](tName), [call(verb, { self: t })]), score: verb === 'cook' ? (inside.length ? 0.75 : 0.45) : 0.65 });
+    // a magnet lying near metal things pulls the nearest to it
+    if (has(engine, thing, 'magnet')) {
+      const at = w.worldPos(thing);
+      const near = w
+        .list()
+        .filter((x) => x.id !== t && x.parent !== t && !x.hidden && !x.local && has(engine, x, 'magnetic') && binds(engine, 'attract', { self: t, target: x.id }))
+        .map((x) => ({ x, d: Math.hypot(...w.worldPos(x).map((v, i) => v - at[i])) }))
+        .filter((o) => o.d <= 1.5)
+        .sort((a, b) => a.d - b.d || (a.x.id < b.x.id ? -1 : 1))[0];
+      if (near) cands.push({ ...steps(`Pull ${nameOf(near.x)} to ${tName}`, [call('attract', { self: t, target: near.x.id })]), score: 0.6 });
+    }
+    // a weapon is swung round (picked up first)
+    if (isWeapon(engine, thing) && binds(engine, 'whirl', { self: 'player', item: t })) cands.push({ ...steps(`Swing ${tName} round`, [call('whirl', { self: 'player', item: t })]), score: 0.35 });
+    // a gadget on the table works where it lies
+    if (has(engine, thing, 'holdable')) cands.push(...gadgetActs(engine, thing, undefined, 0.3).filter((c) => c.label !== 'Play music'));
+    // what the player does to it themselves: one control (a light on or off), and the rest
+    let control = false;
+    for (const o of offers) {
+      if (!o.ok || NOT_MINE.has(o.verb) || o.roles.self !== 'player' || !Object.values(o.roles).includes(t) || !runnable(engine, o)) continue;
+      if (creature && !MINE_ON_CREATURES.has(o.verb)) continue;
+      if (CONTROLS.has(o.verb)) {
+        if (control || !controllable(engine, thing)) continue;
+        // one control: the verb its control's kind takes (a knob is turned, a lever pulled), and a light's switch
+        // only when there is nothing better to do with it (a fridge's bulb, a car's lights)
+        const want = controlVerb(thing);
+        const pick = (want && offers.find((x) => x.ok && x.verb === want && x.roles.self === 'player' && runnable(engine, x))) || o;
+        if (offers.some((x) => x.roles.self === t && x.verb !== 'pick_up' && x.verb !== 'insert') || binds(engine, 'cook', { self: t }) || (!want && (pick.verb === 'operate' || has(engine, thing, 'openable')) && !(lightOf(thing) && !has(engine, thing, 'openable')))) continue;
+        control = true;
+        cands.push({ ...steps(controlLabel(pick.verb, thing, tName), [call(pick.verb, pick.roles)]), score: 0.5 });
+        continue;
+      }
+      // a door, a lid or a drawer opens; a bucket's handle does not
+      if ((o.verb === 'open' || o.verb === 'close') && !thing.structure && !hasKind(thing, 'opener')) continue;
+      if (o.verb === 'eat') {
+        // food looked at: picked up and eaten, with no body to do it
+        const pick = offers.find((x) => x.verb === 'pick_up');
+        if (pick?.ok) {
+          cands.push({ label: `Eat ${tName}`, run: { kind: 'eat', id: t }, score: 0.6 });
+          continue;
+        }
+      }
+      const words = MINE[o.verb] ?? o.verb.replace(/_/g, ' ');
+      cands.push({ ...steps(`${cap(words)} ${tName}`, [call(o.verb, o.roles)], `i ${words} the ${tName}`), score: (o.verb === 'ride' ? 0.8 : o.verb === 'extinguish' ? 0.99 : 0.55) + o.utility * 0.1 });
+    }
+    // words to read
+    if (engine.props(thing)?.mat === 'paper' && has(engine, thing, 'holdable')) {
+      cands.push({ ...steps(`Read ${tName}`, [{ op: 'say', id: 'player', text: READS[thing.word] ?? 'Hmm... nothing much to read.', dur: 3.5 }]), score: 0.58 });
+    }
   }
 
-  // extra: eat or throw what they carry, else call a creature over
+  // eat or throw what is carried
   if (held) {
-    const edible = flagsOf(engine, held).includes('edible');
-    plan.extra = edible ? { label: `Eat ${nameOf(held)}`, run: { kind: 'release', how: 'eat' } } : { label: `Throw ${nameOf(held)}`, run: { kind: 'release', how: 'throw' } };
-  } else if (thing && creature) {
-    const text = `${tName} comes here`;
-    plan.extra = {
-      label: `Call ${tName} over`,
-      run: { kind: 'steps', text, steps: [{ op: 'move', id: thing.id, to: { rel: 'near', of: 'player', dist: 'close' }, style: 'walk' }] },
-    };
+    const edible = has(engine, held, 'edible');
+    cands.push(edible ? { label: `Eat ${nameOf(held)}`, run: { kind: 'release', how: 'eat' }, score: 0.4 } : { label: `Throw ${nameOf(held)}`, run: { kind: 'release', how: 'throw' }, score: 0.3 });
   }
+
+  // best first (stable: ties keep the order they were listed in); one label once
+  const seen = new Set<string>();
+  const list = cands
+    .map((c, i) => ({ c, i }))
+    .sort((a, b) => b.c.score - a.c.score || a.i - b.i)
+    .map((x) => x.c)
+    .filter((c) => !seen.has(c.label) && (seen.add(c.label), true));
+  const strip = ({ score: _s, ...a }: Cand): PlannedAction => a;
+  const live = list.filter((c) => !c.disabled);
+  if (live[0]) plan.use = strip(live[0]);
+  else if (list[0]) plan.use = strip(list[0]);
+  if (!held && thing && creature && alive) {
+    const text = `${tName} comes here`;
+    plan.extra = { label: `Call ${tName} over`, run: { kind: 'steps', text, steps: [{ op: 'move', id: thing.id, to: { rel: 'near', of: 'player', dist: 'close' }, style: 'walk' }] } };
+  } else if (live[1]) plan.extra = strip(live[1]);
+  // looking at nothing with a gadget in hand: its third act
+  const third = live[2];
+  if (!thing && held && third && third.run?.kind === 'steps') plan.interact = strip(third);
   return plan;
 }
 
@@ -161,7 +468,9 @@ export function runAction(engine: Engine, run: ActionRun, before?: () => void): 
   before?.();
   if (run.kind === 'hold') engine.hold(run.id);
   else if (run.kind === 'release') engine.release(run.how, run.onto);
-  else {
+  else if (run.kind === 'eat') {
+    if (engine.hold(run.id)) engine.release('eat');
+  } else {
     const s = engine.open(undefined, run.text, { actor: 'player', verb: 'command' });
     for (const st of run.steps) engine.append(s, st);
     engine.seal(s);

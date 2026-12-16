@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
 import { demoWorld, demoWords, TABLE_H } from '../../src/shared/demo-world';
 import { presetWorld, PRESET_NAMES } from '../../src/shared/engine/presets';
+import { withSetups } from '../../src/shared/engine/setups';
 import { figureFor } from '../../src/shared/figure/items';
 import { MAX_ENTITIES, WORLD_RADIUS, type Entity } from '../../src/shared/types';
 
@@ -84,6 +85,9 @@ describe('the Phase 1 demo world', () => {
     expect(PRESET_NAMES).toContain('phase1');
     const w = presetWorld('phase1', 'phase1-test', () => null, () => null, undefined, 0);
     expect(w.preset).toBe('phase1');
-    expect(w.entities.length).toBe(build().entities.length);
+    // the preset runs each thing's setup (bread in the toaster, milk in the fridge), deterministically
+    expect(w.entities.length).toBe(withSetups(build()).entities.length);
+    expect(w.entities.length).toBeGreaterThan(build().entities.length);
+    expect(JSON.stringify(presetWorld('phase1', 'phase1-test', () => null, () => null, undefined, 0))).toBe(JSON.stringify(w));
   });
 });

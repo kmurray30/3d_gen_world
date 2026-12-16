@@ -15,7 +15,7 @@ import { figureFor } from './figure/items';
 import type { Figure } from './figure/types';
 
 /** Bump when the layout changes, so devices make a fresh demo world instead of reopening the old one. */
-export const DEMO_LAYOUT = 1;
+export const DEMO_LAYOUT = 2;
 
 /** The table height small things stand on: the design's test surface (§7.4). */
 export const TABLE_H = 0.76;

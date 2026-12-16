@@ -1,4 +1,5 @@
 import { contained } from '../sim/reactions';
+import { itemExtents } from '../program/rel';
 import type { Props } from '../props/schema';
 import type { Entity } from '../types';
 import type { ResolvedStep } from '../schema';
@@ -7,6 +8,9 @@ import type { Engine, EngineEvent } from './index';
 import type { Cause } from './codes';
 
 const BUMP_COOLDOWN_S = 0.8;
+/** How near a carried magnet pulls metal things to it, and how often it looks (in logic steps). */
+const MAGNET_PULL_M = 1.1;
+const MAGNET_EVERY = 6;
 const MAX_REACTIONS_PER_FRAME = 8;
 const PERSON_LINES = ['hey!', 'oops', 'watch it', 'excuse me', 'careful!', 'oh!'];
 const ANIMAL_LINES = ['!', '?!', '!!'];
@@ -32,6 +36,34 @@ export class Rules {
   /** A reaction's script: a bump's is the bumped thing's own, one to an event carries on that event's cause. */
   private run(steps: ResolvedStep[], cause?: Cause): void {
     this.engine.run(steps, `rule_${this.engine.nextKey()}`, cause);
+  }
+
+  /**
+   * A magnet the player carries pulls the metal things near it (within MAGNET_PULL_M of it across and up or down, no bigger than ten of
+   * its sizes) to it, and they stick (the `attract` verb). Looked at every MAGNET_EVERY logic steps: the player's
+   * place and what they carry are logged inputs, so a replay pulls the same things at the same steps.
+   */
+  magnets(): void {
+    const engine = this.engine;
+    if (engine.tick % MAGNET_EVERY !== 0) return;
+    const w = engine.world;
+    const m = w.player.held ? w.get(w.player.held) : undefined;
+    if (!m || !(engine.props(m)?.flags ?? []).includes('magnet')) return;
+    const prog = engine.programs.candidates('attract')[0];
+    if (!prog) return;
+    const at = w.worldPos(m);
+    const big = 10 * Math.max(...itemExtents(m));
+    for (const e of w.list()) {
+      if (e.id === m.id || e.parent === m.id || e.hidden || e.local || e.structure) continue;
+      if (!(engine.props(e)?.flags ?? []).includes('magnetic')) continue;
+      // not out of someone's hands, nor what is moving already
+      if (e.parent && /^@(hand|chest|mouth)/.test(e.anchor ?? '')) continue;
+      if (engine.scheduler.isClaimed(e.id, 'xz') || engine.scheduler.isClaimed(e.id, 'y')) continue;
+      const p = w.worldPos(e);
+      if (Math.hypot(p[0] - at[0], p[2] - at[2]) > MAGNET_PULL_M || Math.abs(p[1] - at[1]) > MAGNET_PULL_M) continue;
+      if (Math.max(...itemExtents(e)) > big || !this.cool(`magnet:${e.id}`, 2)) continue;
+      engine.runProgram(prog, { self: m.id, target: e.id }, { id: `rule_magnet_${engine.nextKey()}`, cause: { actor: m.id, verb: 'attract' } });
+    }
   }
 
   /** Called once per frame with the player's contacts. */

@@ -65,6 +65,13 @@ const CALL_VERB_ROLES: Record<string, string> = {
   roll: 'roll {self: the ball or thing on wheels}',
   extinguish: 'extinguish {self: who puts the fire out, target: the burning thing, [tool: the bucket or other vessel, picked up if need be]}',
   whirl: 'whirl {self: who swings it, item: what they whirl round and round over their head (a lasso, a snake, a flag, a sword), picked up if need be}',
+  attract: 'attract {self: the magnet, target: the metal thing it pulls to it (it sticks)}',
+  phone: 'phone {self: the phone, [target: the person who answers]}',
+  photograph: 'photograph {self: the phone or camera, [target: what the photo is of]}',
+  play_music: 'play_music {self: the phone, [target: who dances to it]}',
+  record: 'record {self: the camcorder, [target: who is filmed]}',
+  cook: 'cook {self: the microwave} (heats what is inside)',
+  pet: 'pet {self: the dog, cat or horse that is petted}',
   strike: 'strike {self: who swings, target: who or what is hit, [tool: the sword, axe, stick or other thing swung, picked up if need be]} (hit, chop, stab, slash, whack, punch: the blow only; say what it does after it)',
 };
 const CALL_VERBS = Object.values(CALL_VERB_ROLES).join('; ');
