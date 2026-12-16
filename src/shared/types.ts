@@ -62,6 +62,10 @@ export interface Entity {
   state: Record<string, boolean | number | string>;
   /** Persistent named effects (e.g. "fire"), restarted on load. */
   effects: string[];
+  /** The kernel's meters (design §2.3), sparse and quantised to 1/4096: temperature in °C (absent: the thing's
+   *  resting temperature), and 0..1 for wetness, browning, melting, charring, frost and damage. Saved with the
+   *  world; discrete outcomes mirror into `state` (on_fire, wet, toasted, burnt, melted, frozen, broken). */
+  sim?: SimMeters;
   kind: Kind;
   solid: boolean;
   massClass: MassClass;
@@ -82,6 +86,18 @@ export interface Entity {
   /** One client's own thing (traffic and its riders, you at the wheel): never shared, so it stays out of the world
    *  digest, placement, idle life and the world's cap, and inputs on it are not logged. */
   local?: boolean;
+}
+
+export const METERS = ['temp', 'wet', 'brown', 'melt', 'char', 'frost', 'dmg'] as const;
+export type Meter = (typeof METERS)[number];
+export type SimMeters = Partial<Record<Meter, number>>;
+
+/** Per-world rules, like Minecraft's game rules: both default on. */
+export interface WorldRules {
+  /** Fire spreads from burning things to their neighbours (direct ignition works either way). */
+  fireSpread?: boolean;
+  /** The kernel and its looks run at all (the phone kill switch, §2.5). */
+  kernel?: boolean;
 }
 
 export interface PlayerState {
@@ -110,6 +126,8 @@ export interface World {
   terrain?: TerrainSpec;
   /** Time of day; undefined = day. */
   sky?: TimeOfDay;
+  /** Game rules; undefined = all on. */
+  rules?: WorldRules;
 }
 
 export interface HealthResponse {

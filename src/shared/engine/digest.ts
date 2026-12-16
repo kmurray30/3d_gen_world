@@ -65,6 +65,13 @@ function entity(f: Fnv, e: Entity): void {
     f.str(k);
     f.str(typeof v === 'number' ? `n${v + 0}` : typeof v === 'boolean' ? (v ? 'T' : 'F') : `s${v}`);
   }
+  if (e.sim) {
+    f.str('sim');
+    for (const k of Object.keys(e.sim).sort()) {
+      f.str(k);
+      f.num(e.sim[k as keyof typeof e.sim], 4096);
+    }
+  }
   f.str('fx');
   for (const name of e.effects) f.str(name);
   f.str(e.structure ? `${e.structure.gen}:${e.structure.parts.length}` : '~');

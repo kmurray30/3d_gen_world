@@ -306,6 +306,14 @@ function hingeTurn(s: Scene, id: string, a: FigAnchor): number {
   return Math.max(...r.map(Math.abs));
 }
 
+/* ----- 1d verbs: body (stand_up, walk, run, float_up, wave, clap, salute, facepalm, tip_hat, handshake, hug, bow, dance) ----- */
+const BODY_VERB_CASES: ContractCase[] = [];
+/* ----- end 1d verbs: body ----- */
+
+/* ----- 1d verbs: things (ride, mount, dismount, melt, operate, press, toggle, switch, pull, turn, put_down, drop, carry, give, throw, catch, fetch, drink, push, roll, extinguish) ----- */
+const THING_VERB_CASES: ContractCase[] = [];
+/* ----- end 1d verbs: things ----- */
+
 export const CASES: ContractCase[] = [
   {
     name: 'insert: two slices into the toaster, a third finds it full',
@@ -765,6 +773,8 @@ export const CASES: ContractCase[] = [
       s.check(hingeTurn(s, 'd', hinge) < 1e-6, 'it did not swing shut');
     },
   },
+  ...BODY_VERB_CASES,
+  ...THING_VERB_CASES,
 ];
 
 /* ----- running ----- */

@@ -1,4 +1,4 @@
-import type { Entity, PlayerState, TimeOfDay, Vec3, World } from '../types';
+import type { Entity, PlayerState, TimeOfDay, Vec3, World, WorldRules } from '../types';
 import { MAX_ENTITIES, WORLD_RADIUS, worldRadius } from '../types';
 import { figureOfEntity, parentAnchor, worldPos } from './transform';
 import { lerpAngle } from './facing';
@@ -44,6 +44,8 @@ export class WorldModel implements PoseHost {
   preset?: string;
   seed?: number;
   sky: TimeOfDay;
+  /** Game rules (fire spread, the kernel); absent keys are on. */
+  rules: WorldRules = {};
   /** The recipe and its baked heights; null = the flat meadow at y 0. */
   terrainSpec?: TerrainSpec;
   /** How many times every entity was replaced at once (an undo): whoever keeps hold of entities looks them up again. */
@@ -74,6 +76,7 @@ export class WorldModel implements PoseHost {
     this.preset = world.preset;
     this.seed = world.seed;
     this.sky = world.sky ?? 'day';
+    this.rules = { ...(world.rules ?? {}) };
     this.setTerrain(world.terrain);
     this.ensureYaw();
   }
@@ -328,6 +331,7 @@ export class WorldModel implements PoseHost {
       ...(this.seed !== undefined ? { seed: this.seed } : {}),
       ...(this.terrainSpec ? { terrain: this.terrainSpec } : {}),
       ...(this.sky !== 'day' ? { sky: this.sky } : {}),
+      ...(Object.keys(this.rules).length ? { rules: { ...this.rules } } : {}),
     };
   }
 
@@ -344,6 +348,7 @@ export class WorldModel implements PoseHost {
     this.preset = world.preset;
     this.seed = world.seed;
     this.sky = world.sky ?? 'day';
+    this.rules = { ...(world.rules ?? {}) };
     if (JSON.stringify(world.terrain ?? null) !== JSON.stringify(this.terrainSpec ?? null)) this.setTerrain(world.terrain);
     this.ensureYaw();
   }
@@ -357,5 +362,5 @@ function byId(list: Entity[]): Entity[] {
 
 export function cloneEntity(e: Entity): Entity {
   // part poses change in place as they tween, so a snapshot (undo, save) gets its own copy
-  return { ...e, pos: [...e.pos], sprite: { ...e.sprite }, state: { ...e.state }, effects: [...e.effects], ...(e.pose ? { pose: structuredClone(e.pose) } : {}), ...(e.rot ? { rot: [...e.rot] as Vec3 } : {}) };
+  return { ...e, pos: [...e.pos], sprite: { ...e.sprite }, state: { ...e.state }, effects: [...e.effects], ...(e.pose ? { pose: structuredClone(e.pose) } : {}), ...(e.rot ? { rot: [...e.rot] as Vec3 } : {}), ...(e.sim ? { sim: { ...e.sim } } : {}) };
 }
