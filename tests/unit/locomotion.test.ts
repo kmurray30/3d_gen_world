@@ -1,8 +1,11 @@
 /**
- * Locomotion (design §7.5): strides sampled from the clips, walks whose planted feet stay put, Froude speeds,
+ * Locomotion (design §7.5): strides sampled from the clips, walks whose planted feet stay put (in the clips, and in
+ * the engine on every legged set rig at three scales, §9), Froude speeds,
  * gaits by body plan, wheels that turn by the distance travelled, wing clips for every winged figure, and the
  * NO_CLIP warning.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
 import type { Figure, Vec3 } from '../../src/shared/figure/types';
@@ -16,7 +19,10 @@ import { gaitSpeed } from '../../src/shared/engine/gait';
 import { addWheelTurns, wheelsOf } from '../../src/shared/engine/wheels';
 import { restGeometry } from '../../src/shared/figure/kinds';
 import type { Entity } from '../../src/shared/types';
+import { toWorldAxes } from '../../src/shared/figure/pose';
+import type { Program } from '../../src/shared/program/schema';
 import { emptyWorld, makeEngine, spawn, tick } from '../helpers';
+import { thing, world } from './program-helpers';
 
 const fig = (w: string): Figure => {
   const f = figureFor(w);
@@ -167,6 +173,89 @@ describe('walking without foot slide', () => {
       prev = now;
     }
     expect(still).toBeGreaterThan(20);
+  });
+});
+
+describe('foot slip in the engine on every legged set rig (§9)', () => {
+  /** The set's figures with two or more legs. */
+  const LEGGED = (JSON.parse(fs.readFileSync(path.resolve('scripts/mvp-set.json'), 'utf8')) as Array<{ word: string; structure?: unknown }>)
+    .filter((en) => !en.structure && figureFor(en.word))
+    .map((en) => en.word)
+    .filter((w) => (gaitOf(fig(w))?.legs.length ?? 0) >= 2);
+
+  /** The worst drift of a planted foot (on the ground, within 1% of a leg) through one stance while the engine plays a
+   *  stride clip, as a share of that clip's stride at the thing's scale, and how many stances it saw. Between logic
+   *  steps the clip's phase and the body advance linearly, so the feet are sampled there too, often enough to see a
+   *  skittering spider's 13 strides a second. */
+  function engineSlip(w: string, speed: 'walk' | 'run', k: number): { slip: number; stances: number; clips: Set<string> } {
+    const f = fig(w);
+    const feet = feetOf(f);
+    const e = world(thing('a', w, [0, 0, 0], { scale: k }));
+    const go = { v: 2, class: 'shared', verb: 'go', roles: { self: {} }, steps: [{ op: 'move', id: 'self', by: [0, 0, { v: 40, u: 'h', of: 'self' }], style: 'walk', speed }] } as Program;
+    e.runProgram(go, { self: 'a' });
+    const clips = new Set<string>();
+    const runs = feet.map(() => [] as Vec3[]);
+    let worst = 0, stances = 0;
+    const flush = (j: number, clip: string) => {
+      const r = runs[j];
+      if (r.length > 2) {
+        stances++;
+        const stride = strideOf(f, clip) * k;
+        for (const c of [0, 2]) worst = Math.max(worst, (Math.max(...r.map((p) => p[c])) - Math.min(...r.map((p) => p[c]))) / stride);
+      }
+      runs[j] = [];
+    };
+    const tol = 0.01 * legLength(f) * k;
+    let prev: { pos: Vec3; phase: number; clip: string } | null = null;
+    for (let i = 0; i < 55; i++) {
+      e.step();
+      const ent = e.world.get('a')!;
+      const c = e.world.trans('a').clip;
+      const clip = c?.name ?? '';
+      clips.add(clip);
+      const now = { pos: [...ent.pos] as Vec3, phase: c?.phase ?? 0, clip };
+      const stride = clip === 'walk' || clip === 'run';
+      if (!prev || prev.clip !== clip || !stride || i < 10) {
+        feet.forEach((_, j) => flush(j, prev?.clip ?? clip));
+        prev = now;
+        continue;
+      }
+      const dur = clipsOf(f).get(clip)!.dur;
+      const n = Math.max(1, Math.ceil((now.phase - prev.phase) * 24));
+      for (let s = 1; s <= n; s++) {
+        const u = s / n;
+        const phase = prev.phase + (now.phase - prev.phase) * u;
+        const pos: Vec3 = [0, 1, 2].map((x) => prev!.pos[x] + (now.pos[x] - prev!.pos[x]) * u) as Vec3;
+        const fr = solve(f, samplePose(f, clip, (phase % 1) * dur));
+        feet.forEach((a, j) => {
+          const p = toWorldAxes(ent, f, anchorPosed(f, a, fr).at);
+          const at: Vec3 = [pos[0] + p[0], pos[1] + p[1], pos[2] + p[2]];
+          if (at[1] <= tol) runs[j].push(at);
+          else flush(j, clip);
+        });
+      }
+      prev = now;
+    }
+    feet.forEach((_, j) => flush(j, prev?.clip ?? ''));
+    return { slip: worst, stances, clips };
+  }
+
+  it('keeps every planted foot within 5% of the stride at walk and run speeds, at 0.25x, 1x and 3x', () => {
+    expect(LEGGED.length).toBeGreaterThanOrEqual(19);
+    let measured = 0;
+    for (const w of LEGGED) {
+      for (const speed of ['walk', 'run'] as const) {
+        for (const k of [0.25, 1, 3]) {
+          const r = engineSlip(w, speed, k);
+          // a small walker past four steps a second hops or flutters instead (§7.5): no stance to measure
+          for (const c of r.clips) expect(['', 'walk', 'run', 'hopping', 'fluttering', 'hover', 'fly'], `${w} ${speed} ${k}x plays ${c}`).toContain(c);
+          if (r.stances) measured++;
+          expect(r.slip, `${w} ${speed} at ${k}x`).toBeLessThan(0.05);
+        }
+      }
+    }
+    // the stride clips play on most of them: the bipeds and quadrupeds at 1x and 3x at least
+    expect(measured).toBeGreaterThanOrEqual(60);
   });
 });
 

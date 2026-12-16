@@ -1953,8 +1953,8 @@ function attach2Task(step: StepOf<'attach'>, id: string, script: Script, engine:
           return !!host && freeFor(engine, id, t.id, t.a) && (bound || fitsAt(engine, child, host, t.a));
         });
         if (!place) {
+          // an outcome, not an error (§1.6): no STEP_SKIPPED on top of it
           engine.warn('NO_SLOT', `attach ${id}: no free ${step.where} that it fits`);
-          engine.warn('STEP_SKIPPED', `attach ${id} skipped: no slot`);
           return false;
         }
         const target = place.id;

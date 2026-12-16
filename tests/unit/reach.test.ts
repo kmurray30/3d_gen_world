@@ -1,17 +1,19 @@
 /**
  * The engine's pose (design §7.3) and reaching (§7.4): the seated pose for every rig with hips and legs, the clip
  * term, memoised frames, and the reach's numbers re-measured on the set's real anchors: salute, clap, facepalm and
- * tip hat on the 12 set bipeds, picking a ball off the floor by crouch and stoop, and animals bowing to the ground.
+ * tip hat on the 12 set bipeds, picking a ball off the floor by crouch and stoop, biting a watermelon's top on the
+ * floor and on a table-height test surface, and animals bowing to the ground.
  */
 import { describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
 import { Engine, type EngineEvent } from '../../src/shared/engine/index';
-import { getFigure } from '../../src/shared/figure/items';
+import { getFigure, withFigures } from '../../src/shared/figure/items';
 import { anchorWorld, framesOf, poseOf } from '../../src/shared/figure/pose';
 import { anchorByName, anchorRest } from '../../src/shared/figure/anchors';
 import { restGeometry } from '../../src/shared/figure/kinds';
 import { limbsOf, twoBone, upperJoint, pointOf } from '../../src/shared/figure/limbs';
-import { solve } from '../../src/shared/figure/math';
+import { measure, solve } from '../../src/shared/figure/math';
+import type { Figure } from '../../src/shared/figure/types';
 import { runReach, planReach, SEARCHES_PER_STEP, type ReachArgs, type ReachTask } from '../../src/shared/engine/ik';
 import { digest } from '../../src/shared/engine/digest';
 import type { Entity, Kind, Vec3, World } from '../../src/shared/types';
@@ -250,6 +252,7 @@ describe('reaching on the set (§7.4, re-measured)', () => {
       ['baby', 'tennis ball', 1, 65, 71],
       ['baby', 'football', 1, NaN, NaN],
       ['man', 'tennis ball', 3, 49, 78],
+      ['man', 'football', 3, NaN, NaN],
     ];
     for (const [w, item, k, knee, torso] of cases) {
       const ball = thing('b', item, [0.4, 0, 1.6]);
@@ -289,6 +292,44 @@ describe('reaching on the set (§7.4, re-measured)', () => {
     expect(dist(at(e, 'a', 'handR'), centre)).toBeLessThan(0.15 * handSize('man'));
     // the feet stay on the ground
     for (const f of ['footL', 'footR']) expect(Math.abs(at(e, 'a', f)[1])).toBeLessThan(0.02);
+  });
+
+  it("bites a watermelon's top: the boy and the baby on the floor, the man on a 0.76 m test surface, not on the floor", () => {
+    // design §7.4: man on the tabletop 128° and 40°; on the floor his mouth stops 5 mm above the 0.262 m top, which
+    // the boy (57°, 74°) and the baby reach (the design's 106° and 51° re-measure as 98° and 55°)
+    const table: Figure = measure({
+      key: 'test table',
+      view: 'front',
+      rig: 'prop',
+      group: 'things',
+      heightM: 0,
+      halfW: 0,
+      halfD: 0,
+      parts: [
+        { name: 'top', at: [0, 0.74, 0], shape: 'box', size: [1.2, 0.04, 0.8], color: '#a86' },
+        ...[[-0.55, -0.35], [0.55, -0.35], [-0.55, 0.35], [0.55, 0.35]].map(([x, z], i) => ({ name: `leg${i}`, at: [x, 0.36, z] as Vec3, shape: 'box' as const, size: [0.05, 0.72, 0.05] as Vec3, color: '#a86' })),
+      ],
+    });
+    withFigures([table], () => {
+      const cases: Array<[string, boolean, number, number]> = [
+        ['boy', false, 57, 74],
+        ['baby', false, 98, 55],
+        ['man', true, 128, 40],
+      ];
+      for (const [w, onTable, knee, torso] of cases) {
+        const melon: Entity = onTable ? { ...thing('w', 'watermelon', [0, 0, 0]), parent: 't', anchor: '@top' as Entity['anchor'] } : thing('w', 'watermelon', [0.2, 0, 1.6]);
+        const others = onTable ? [thing('t', 'test table', [0.2, 0, 1.6]), melon] : [melon];
+        const { e, plan, warns } = reach(w, { target: 'w.top', hand: 'mouth', lean: true }, { others });
+        expect(warns, w).toEqual([]);
+        expect(plan.kind, w).toBe('crouch');
+        expect(Math.abs(plan.knee! - knee), `${w} knee ${plan.knee}`).toBeLessThan(6);
+        expect(Math.abs(plan.torso! - torso), `${w} torso ${plan.torso}`).toBeLessThan(6);
+        expect(dist(at(e, 'a', 'mouth'), at(e, 'w', 'top')), w).toBeLessThan(0.15 * handSize(w));
+      }
+      const { plan, warns } = reach('man', { target: 'w.top', hand: 'mouth', lean: true }, { others: [thing('w', 'watermelon', [0.2, 0, 1.6])] });
+      expect(plan.kind).toBe('unreachable');
+      expect(warns).toEqual(['UNREACHABLE']);
+    });
   });
 
   it('bows a dog, a cat and a horse to the ground', () => {

@@ -4,8 +4,8 @@
  */
 import '../../src/shared/figure/catalog/index';
 import { getFigure, withFigures } from '../../src/shared/figure/items';
-import { measure } from '../../src/shared/figure/math';
-import type { Figure, FigPart, Socket } from '../../src/shared/figure/types';
+import type { Figure } from '../../src/shared/figure/types';
+import { mirroredFigure, scaledFigure } from '../../src/shared/figure/variants';
 import { Engine, STEP_S, type EngineEvent } from '../../src/shared/engine/index';
 import type { WarnCode } from '../../src/shared/engine/codes';
 import type { Entity, Kind, Vec3, World } from '../../src/shared/types';
@@ -19,8 +19,6 @@ export function thing(id: string, word: string, pos: Vec3 = [0, 0, 0], o: Partia
   const kind: Kind = f.rig === 'biped' ? 'human' : f.rig === 'prop' ? 'object' : 'animal';
   return { id, word, label: word, sprite: { file: null, w: 1, h: 1 }, pos, flip: false, scale: 1, heightM: f.heightM, tilt: 0, state: {}, effects: [], kind, solid: false, massClass: 'light', huge: false, createdAt: 0, yaw: 0, ...o };
 }
-
-
 
 /** An engine on the fixed step with idle life off, real props, and the §10 shared verbs in its library. */
 export function world(...entities: Entity[]): Engine {
@@ -57,40 +55,9 @@ export function warnings(e: Engine): { all: Array<{ code: WarnCode; msg: string 
   return { all, codes: () => all.map((w) => w.code), of: (c) => all.filter((w) => w.code === c).map((w) => w.msg) };
 }
 
-/** The same figure k times the size (every length, the slide movers' travel and the sockets with it). */
-export function scaled(f: Figure, k: number): Figure {
-  const sc = (v: Vec3): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
-  const parts: FigPart[] = f.parts.map((p) => ({
-    ...p,
-    at: sc(p.at),
-    size: sc(p.size),
-    ...(p.off ? { off: sc(p.off) } : {}),
-    ...(p.mover?.kind === 'slide' ? { mover: { ...p.mover, amount: (p.mover.amount ?? 0.3) * k } } : {}),
-  }));
-  const sockets: Socket[] | undefined = f.sockets?.map((s) => ({ ...s, at: sc(s.at), ...(s.size !== undefined ? { size: s.size * k } : {}) }));
-  return measure({ ...f, parts, ...(sockets ? { sockets } : {}) });
-}
-
-/** The figure's mirror image across its centre plane (its left is now its right). */
-export function mirrored(f: Figure): Figure {
-  const mx = (v: Vec3): Vec3 => [-v[0], v[1], v[2]];
-  const mr = (v?: Vec3): Vec3 | undefined => (v ? [v[0], -v[1], -v[2]] : undefined);
-  const parts: FigPart[] = f.parts.map((p) => {
-    const m = p.mover;
-    const ax = m?.axis ?? (m?.kind === 'slide' || m?.kind === 'spin' ? 'z' : 'x');
-    const flip = m && ((m.kind !== 'slide' && ax !== 'x') || (m.kind === 'slide' && ax === 'x'));
-    return {
-      ...p,
-      at: mx(p.at),
-      ...(p.off ? { off: mx(p.off) } : {}),
-      ...(p.rot ? { rot: mr(p.rot) } : {}),
-      ...(p.srot ? { srot: mr(p.srot) } : {}),
-      ...(m && flip && m.amount !== undefined ? { mover: { ...m, amount: -m.amount } } : {}),
-    };
-  });
-  const sockets = f.sockets?.map((s) => ({ ...s, at: mx(s.at) }));
-  return measure({ ...f, parts, ...(sockets ? { sockets } : {}) });
-}
+/** The same figure k times the size, and its mirror image (src/shared/figure/variants.ts, shared with the contract
+ *  test, scripts/lib/contract.ts). */
+export { scaledFigure as scaled, mirroredFigure as mirrored } from '../../src/shared/figure/variants';
 
 /** A variant of the words' figures for one run: 'base' (as drawn), 'scale 0.25' and 'scale 3' (the entity's scale,
  *  the figure as drawn), 'figure x3' (the figure itself drawn three times bigger), or 'mirror'. */
@@ -102,6 +69,6 @@ export function inVariant<T>(v: Variant, words: string[], fn: (k: number) => T):
   if (v === 'base') return fn(1);
   if (v === 'scale 0.25') return fn(0.25);
   if (v === 'scale 3') return fn(3);
-  const figs = words.map((w) => ({ ...(v === 'mirror' ? mirrored(fig(w)) : scaled(fig(w), 3)), key: w }));
+  const figs = words.map((w) => ({ ...(v === 'mirror' ? mirroredFigure(fig(w)) : scaledFigure(fig(w), 3)), key: w }));
   return withFigures(figs, () => fn(1));
 }

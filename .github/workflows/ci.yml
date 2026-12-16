@@ -1,5 +1,6 @@
-# Every push: typecheck, the unit and server tests, and the catalog smoke test (every chunk built, sculpted and its
-# acts run headless, failing on any coded warning outside scripts/check-catalog.baseline.json). Design §9.
+# Every push: typecheck, the unit and server tests, the catalog smoke test (every chunk built, sculpted and its
+# acts run headless, the MVP set's under ANCHORS_STRICT, failing on any coded warning outside
+# scripts/check-catalog.baseline.json), the anchor lock and the contract test. Design §9.
 name: CI
 
 on:
@@ -24,11 +25,10 @@ jobs:
         run: npm run check-catalog
       - name: Anchor lock (the MVP set's anchors, class contracts and socket names)
         run: npm run check-anchors
-      # CONTRACT TEST (1b, later): scripts/check-contract.ts diffs the MVP set's anchors against
-      # src/shared/figure/anchors.lock.json, checks class contracts and clip coverage, and binds and simulates every
-      # program on the stock figure and its five variants (design §9). Add it here when it lands:
-      #   - name: Contract test
-      #     run: npx tsx scripts/check-contract.ts
+      # the MVP set's anchors against the lock and their class contracts, clip coverage per rig, and every program
+      # bound and simulated with its postconditions on the stock figures and five variants (design §9)
+      - name: Contract test
+        run: npm run check-contract -- --quiet
       # COMMAND FUZZ (later): a 200-command run of scripts/fuzz.ts on every push; the full 1,000 nightly (design §9):
       #   - name: Command fuzz
       #     run: npx tsx scripts/fuzz.ts --commands 200
