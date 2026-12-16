@@ -19,6 +19,8 @@ import { CelFigure, sculptFor, unwantSculpt } from './cel';
 import { celShadowTexture } from '../textures';
 import { applyOverrides, partOverrides, restFacing } from '../../../shared/figure/pose';
 import { crownHeight } from '../../../shared/engine/sizing';
+import type { Transient } from '../../../shared/engine/world';
+import { addWheelTurns } from '../../../shared/engine/wheels';
 
 export type FigureStyle = 'paper' | 'origami' | 'toon' | 'cel';
 const DEG = Math.PI / 180;
@@ -32,6 +34,13 @@ const STILL: Pose = { j: {}, root: [0, 0, 0], rootRot: [0, 0, 0] };
 let pxPerMetre = 450;
 export function setLodScale(px: number): void {
   if (px > 0 && Number.isFinite(px)) pxPerMetre = px;
+}
+
+/** Where views read the engine's state for an entity's move (its locomotion clip and wheel turns); the app points
+ *  it at its engine. */
+let transientOf: (id: string) => Transient | undefined = () => undefined;
+export function setTransientSource(fn: (id: string) => Transient | undefined): void {
+  transientOf = fn;
 }
 
 /** How high above the ground a figure is drawn airborne (hovering, flying): a quarter of its height h. */
@@ -252,7 +261,10 @@ export class FigureView {
     // only a walk the engine is doing animates the legs and turns the model: a shove, a teleport or a ride in
     // something else does not
     const walking = !!this.walk || !!orbit;
-    this.animator.setSpeed(this.seated || !walking ? 0 : this.speed);
+    // a move the engine makes drives the walk cycle by the distance it went (no feet sliding); anything else
+    // (the player's own walking, a display orbit) picks one from its speed
+    const tr = transientOf(this.id);
+    if (!this.animator.follow(this.seated || !walking ? undefined : tr?.clip)) this.animator.setSpeed(this.seated || !walking ? 0 : this.speed, this.scaleOf(e));
     this.animator.update(dt);
     this.clock += dt;
     // the entity's own part poses (a door left open, a spinning propeller, a piece taken off) on top of the clip
@@ -260,6 +272,7 @@ export class FigureView {
     const clip = this.still ? STILL : this.animator.pose();
     const pose = { ...clip, j: { ...clip.j }, t: clip.t ? { ...clip.t } : undefined, sc: clip.sc ? { ...clip.sc } : undefined };
     applyOverrides(pose, partOverrides(e, this.clock, this.fig));
+    addWheelTurns(this.fig, tr?.wheels, pose.j);
     if (this.seated && this.fig.rig === 'biped') this.sit(pose);
     // switchable lights, in every look
     for (const look of [this.toon, this.paper, this.paper2]) if (look) for (const name of look.lightParts) {

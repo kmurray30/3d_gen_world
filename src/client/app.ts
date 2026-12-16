@@ -14,6 +14,7 @@ import { defaultSprite } from '../shared/engine/sizing';
 import { SceneView } from './render/scene';
 import * as THREE from 'three';
 import { setSculptDetail, sculptStats } from './render/figure/cel';
+import { setTransientSource } from './render/figure/view';
 import { NameTags } from './render/labels';
 import { DesktopInput } from './input/desktop';
 import { TouchInput } from './input/touch';
@@ -120,6 +121,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   let busy = false;
   // seeded by the world (its seed, else its slug), so every client of a world draws the same random numbers
   const engine = new Engine(world);
+  // figures read their walk cycle and wheel turns from the engine's moves
+  setTransientSource((id) => engine.world.transient.get(id));
   sounds = new GameSounds(engine);
   const store = new WorldStore(engine, world, {
     onSaved: () => (atlas ? undefined : recordVisit(slug, engine.world.size)),
