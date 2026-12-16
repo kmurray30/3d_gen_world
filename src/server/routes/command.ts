@@ -8,11 +8,15 @@ import { StepStreamParser } from '../llm/stream-parser';
 import { CommandValidator } from '../llm/validate';
 import type { StructureResolver } from '../structures';
 import type { Vocab } from '../vocab';
+import type { ModelService } from '../gen/models';
+import type { Validated } from '../llm/validate';
 
 export interface CommandDeps {
   vocab: Vocab;
   provider: LlmProvider;
   structures?: StructureResolver;
+  /** Generated models (§4.6): model jobs for unknown words, and the models a world sees. */
+  models?: ModelService;
   timeoutMs?: number;
   onCommand?: (info: { slug: string; command: string; steps: number; ms: number; model: string; errors: string[]; raw: string }) => void;
 }
@@ -23,6 +27,15 @@ const PING_MS = 15000;
 export function commandRoutes(deps: CommandDeps): Hono {
   const app = new Hono();
   const systemPrompt = buildSystemPrompt(deps.vocab);
+
+  /** Send a step's generated models before it, each once per command (§4.8). */
+  const sendModels = async (v: Validated, sent: Set<string>, write: (ev: StreamEvent) => Promise<unknown>) => {
+    for (const m of v.models ?? []) {
+      if (sent.has(m.hash)) continue;
+      sent.add(m.hash);
+      await write({ t: 'model', ...m });
+    }
+  };
 
   const ndjsonHeaders = (c: { header: (k: string, v: string) => void }) => {
     c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
@@ -43,7 +56,8 @@ export function commandRoutes(deps: CommandDeps): Hono {
       s.onAbort(() => controller.abort());
       const write = (ev: StreamEvent) => s.write(JSON.stringify(ev) + '\n');
       const ping = setInterval(() => void write({ t: 'ping' }), PING_MS);
-      const validator = new CommandValidator(deps.vocab, context, deps.structures, command);
+      const validator = new CommandValidator(deps.vocab, context, deps.structures, command, deps.models?.hook(slug, command));
+      const sentModels = new Set<string>();
       const parser = new StepStreamParser();
       let steps = 0;
       const errors: string[] = [];
@@ -68,6 +82,7 @@ export function commandRoutes(deps: CommandDeps): Hono {
             for (const e of v.errors) await write({ t: 'error', msg: e });
             for (const w of v.warns) await write({ t: 'warn', msg: w });
             if (v.step) {
+              await sendModels(v, sentModels, write);
               await write({ t: 'step', step: v.step, ...(v.res ? { res: v.res } : {}) });
               if (++steps >= MAX_STEPS) {
                 reason = 'max steps';
@@ -104,7 +119,8 @@ export function commandRoutes(deps: CommandDeps): Hono {
     ndjsonHeaders(c);
     return stream(c, async (s) => {
       const write = (ev: StreamEvent) => s.write(JSON.stringify(ev) + '\n');
-      const validator = new CommandValidator(deps.vocab, body.data.context, deps.structures);
+      const validator = new CommandValidator(deps.vocab, body.data.context, deps.structures, undefined, deps.models?.hook(c.req.param('slug')));
+      const sentModels = new Set<string>();
       let steps = 0;
       await write({ t: 'meta', commandId: 'script', model: 'script' });
       for (const raw of body.data.steps) {
@@ -112,6 +128,7 @@ export function commandRoutes(deps: CommandDeps): Hono {
         for (const e of v.errors) await write({ t: 'error', msg: e });
         for (const w of v.warns) await write({ t: 'warn', msg: w });
         if (v.step) {
+          await sendModels(v, sentModels, write);
           await write({ t: 'step', step: v.step, ...(v.res ? { res: v.res } : {}) });
           steps++;
         }

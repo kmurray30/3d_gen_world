@@ -4,6 +4,7 @@ import type { Kind, SpriteRef } from './types';
 import type { Structure } from './structure/types';
 import type { Step2 } from './program/schema';
 import type { StepResolutions } from './program/streamed';
+import type { ModelDelivery } from './figure/model';
 import { CUSTOM_AT, CUSTOM_SHAPES, MAX_CUSTOM_PARTS } from './structure/gen/custom';
 
 /* ----- primitives the model emits ----- */
@@ -259,6 +260,8 @@ export type ResolvedStep = ResolvedAction | { op: 'par'; do: ResolvedAction[] };
 export type StreamEvent =
   | { t: 'meta'; commandId: string; model: string }
   | { t: 'step'; step: Step2; res?: StepResolutions }
+  /** A generated model (design §4.6, §4.8), sent once before the first step that uses its word. */
+  | ({ t: 'model' } & ModelDelivery)
   | { t: 'error'; msg: string }
   | { t: 'warn'; msg: string }
   | { t: 'ping' }

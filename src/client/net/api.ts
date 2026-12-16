@@ -7,6 +7,7 @@ import { entityLine } from '../../shared/engine/world-line';
 import { renderHeight } from '../../shared/engine/sizing';
 import { describeParts } from '../../shared/structure/joints';
 import type { Entity } from '../../shared/types';
+import { receiveModel, type ModelDelivery } from '../../shared/figure/model';
 
 export interface ClientConfig {
   spriteVersion: string;
@@ -21,6 +22,23 @@ export async function fetchConfig(): Promise<ClientConfig> {
   const r = await fetch('/api/config');
   if (!r.ok) throw new Error(`config ${r.status}`);
   return (await r.json()) as ClientConfig;
+}
+
+/**
+ * Build and register generated models (design §4.8) before anything spawns or binds them: a world's load brings
+ * the ones its things need, a command's stream sends each before the step that uses it. Returns the words taken.
+ */
+export function receiveModels(list: readonly ModelDelivery[] | undefined): string[] {
+  const out: string[] = [];
+  for (const d of list ?? []) if (receiveModel(d)) out.push(d.word);
+  return out;
+}
+
+/** One word's generated model as this world sees it (`GET /api/models/:word`), registered; false when there is none. */
+export async function fetchModel(word: string, slug: string): Promise<boolean> {
+  const r = await fetch(`/api/models/${encodeURIComponent(word)}?world=${encodeURIComponent(slug)}`);
+  if (!r.ok) return false;
+  return !!receiveModel((await r.json()) as ModelDelivery);
 }
 
 /** POST a JSON body and consume an NDJSON response line by line. */

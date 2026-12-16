@@ -5,7 +5,7 @@ import type { TimeOfDay, World } from '../shared/types';
 import { TIMES_OF_DAY } from '../shared/types';
 import { Engine } from '../shared/engine/index';
 import { DevConsole } from './ui/dev-console';
-import { compactWorld, fetchConfig, streamNdjson, type ClientConfig } from './net/api';
+import { compactWorld, fetchConfig, receiveModels, streamNdjson, type ClientConfig } from './net/api';
 import { WorldStore, openWorld } from './app/state';
 import type { Step2 } from '../shared/program/schema';
 import { starterWorld } from '../shared/engine/presets';
@@ -300,7 +300,10 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     let count = 0;
     try {
       await streamNdjson(url, body, (ev) => {
-        if (ev.t === 'step') {
+        if (ev.t === 'model') {
+          // a generated model, before the first step that uses its word (§4.8)
+          receiveModels([ev]);
+        } else if (ev.t === 'step') {
           engine.append(script, ev.step, ev.res);
           count++;
           hud.setStatus(`${label} (${count})`);

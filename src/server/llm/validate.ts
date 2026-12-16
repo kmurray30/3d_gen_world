@@ -28,6 +28,8 @@ import { movers, pieceNames } from '../../shared/structure/joints';
 import type { Structure } from '../../shared/structure/types';
 import type { Kind } from '../../shared/types';
 import type { StructureResolver } from '../structures';
+import type { ModelHook } from '../gen/models';
+import type { ModelDelivery } from '../../shared/figure/model';
 import type { Vocab } from '../vocab';
 
 export interface Validated {
@@ -39,6 +41,8 @@ export interface Validated {
   errors: string[];
   /** What was repaired or left out (`warn` events). */
   warns: string[];
+  /** Generated models the step's words use (§4.6), to send before it. */
+  models?: ModelDelivery[];
 }
 
 /** A thing a step may name: a world entity, or one this command makes. */
@@ -156,12 +160,16 @@ export class CommandValidator {
   private readonly known = new Map<string, Known>();
   /** World buildings regenerated from their params (null: they could not be). */
   private readonly rebuilt = new Map<string, Structure | null>();
+  /** The current step's words that resolve to a generated model (or its placeholder). */
+  private generated = new Map<string, WordResolution>();
 
   constructor(
     private readonly vocab: Vocab,
     context: CompactWorld,
     private readonly structures?: StructureResolver,
     private readonly command?: string,
+    /** Generated models: what a spawned or morphed word's model is here, and the model job for an unknown one. */
+    private readonly models?: ModelHook,
   ) {
     for (const e of context.entities) {
       this.known.set(e.id, { word: e.word, kind: e.kind, ...(e.structure ? { gen: e.structure } : {}), ...(e.parts ? { parts: e.parts } : {}) });
@@ -198,6 +206,7 @@ export class CommandValidator {
       if (r) out.step = r;
     }
     if (out.step && (res.words || res.structures)) out.res = res;
+    if (!out.step) delete out.models;
     return out;
   }
 
@@ -225,12 +234,23 @@ export class CommandValidator {
     // what spawns become is decided first (the classifier may be asked), in the order the walk meets them
     const spawns: Array<{ built: { structure: Structure; label: string } | null; res: WordResolution }> = [];
     const pending: Step2[] = [];
-    eachStep(step, (s) => s.op === 'spawn' && pending.push(s));
+    eachStep(step, (s) => (s.op === 'spawn' || (s.op === 'set' && !!s.word)) && pending.push(s));
+    // a word's generated model (or a model job for an unknown word, §4.6) decides what it resolves to
+    const generated = new Map<string, WordResolution>();
+    const model = async (word: string, alt?: readonly string[]) => {
+      const m = this.models && !generated.has(word) ? await this.models.forWord(word, alt) : null;
+      if (!m) return;
+      generated.set(word, m.res);
+      if (m.model && !out.models?.some((d) => d.hash === m.model!.hash)) (out.models ??= []).push(m.model);
+    };
     for (const s of pending) {
+      if (s.op === 'set' && s.word) await model(s.word, s.alt);
       if (s.op !== 'spawn') continue;
       const built = this.structures ? await this.structures.forSpawn(s.word, s.alt, this.command).catch(() => null) : null;
-      spawns.push({ built, res: this.vocab.resolve(s.word, s.alt) });
+      if (!built) await model(s.word, s.alt);
+      spawns.push({ built, res: generated.get(s.word) ?? this.vocab.resolve(s.word, s.alt) });
     }
+    this.generated = generated;
     const refs = new Map(this.refs);
     const known = new Map(this.known);
     const warns: string[] = [];
@@ -399,6 +419,8 @@ export class CommandValidator {
       if (!s) return 'unknown';
     }
     if (s) return { fig: null, set: structureAnchors(s), structure: s };
+    // a generated model this world does not see is its placeholder card here
+    if (this.models?.hidden(e.word)) return null;
     const fig = figureFor(e.word);
     return fig ? { fig, set: anchorsOf(fig) } : null;
   }
@@ -457,7 +479,7 @@ export class CommandValidator {
     const id = target && target.name === undefined && target.type === undefined && target.kind === undefined && this.known.has(target.role) ? target.role : undefined;
     const e = id ? this.known.get(id) : undefined;
     if (s.word) {
-      const res = this.vocab.resolve(s.word, s.alt, e?.kind);
+      const res = this.generated.get(s.word) ?? this.vocab.resolve(s.word, s.alt, e?.kind);
       words[s.word] = res;
       if (id && e) this.known.set(id, { ...e, word: res.word, kind: res.kind });
     }

@@ -8,6 +8,8 @@ import { RateLimiter, clientIp } from './ratelimit';
 import { commandRoutes } from './routes/command';
 import { worldsRoutes } from './routes/worlds';
 import { animRatingsRoutes } from './routes/anim-ratings';
+import { modelsRoutes } from './routes/models';
+import { ModelService } from './gen/models';
 import { townWorld } from '../shared/city/town';
 import { extraWords, type TownWord, type Tag } from '../shared/city/items';
 import TOWN_TAGS from '../shared/city/tags.json';
@@ -41,6 +43,8 @@ export function createApp(deps: AppDeps): Hono {
   const perSlug = new RateLimiter(deps.limits?.perSlugPerMin ?? 30);
   const classifier = deps.classifier ?? new HeuristicClassifier();
   const structures = new StructureResolver(deps.vocab, classifier);
+  // generated models (§4.6): the stored ones are registered now, so steps naming them validate
+  const models = new ModelService(deps.db, deps.provider, deps.vocab, process.env.VITEST ? undefined : (m) => console.log(m));
   const avatarHit = deps.vocab.resolveWord(deps.avatarWord ?? 'boy', 'human');
   const avatarRes = avatarHit ? deps.vocab.entry(avatarHit) : null;
   const avatar = avatarRes ? { word: avatarRes.word, sprite: avatarRes.sprite, heightM: avatarRes.heightM } : undefined;
@@ -69,6 +73,7 @@ export function createApp(deps: AppDeps): Hono {
 
   app.use('/api/worlds/*', requireAuth(deps.auth));
   app.use('/api/worlds', requireAuth(deps.auth));
+  app.use('/api/models/*', requireAuth(deps.auth));
   // the animation viewer's ratings (see README, "Animation viewer")
   app.use('/api/anim-ratings', requireAuth(deps.auth));
   app.use('/api/anim-ratings/*', requireAuth(deps.auth));
@@ -123,13 +128,15 @@ export function createApp(deps: AppDeps): Hono {
     await next();
   });
 
-  app.route('/api/worlds', worldsRoutes(deps.db, deps.vocab));
+  app.route('/api/worlds', worldsRoutes(deps.db, deps.vocab, models));
+  app.route('/api/models', modelsRoutes(models));
   app.route(
     '/api/worlds',
     commandRoutes({
       vocab: deps.vocab,
       provider: deps.provider,
       structures,
+      models,
       onCommand: (info) => {
         deps.db.logCommand({ slug: info.slug, text: info.command, steps: info.steps, ms: info.ms, model: info.model, errors: info.errors });
         console.log(`[cmd] ${info.slug} "${info.command}" -> ${info.steps} steps in ${info.ms}ms${info.errors.length ? ` (${info.errors.length} skipped: ${info.errors.join('; ').slice(0, 200)})` : ''}`);

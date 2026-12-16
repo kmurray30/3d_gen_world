@@ -5,6 +5,7 @@ import { PRESET_NAMES, presetWorld } from '../../shared/engine/presets';
 import type { DecalResolver } from '../../shared/structure/types';
 import type { Db } from '../db';
 import type { Vocab } from '../vocab';
+import type { ModelService } from '../gen/models';
 
 const ADJ = ['sunny', 'misty', 'quiet', 'windy', 'golden', 'sleepy', 'cozy', 'wild', 'tiny', 'brave', 'lucky', 'merry', 'dusty', 'bright', 'secret', 'rusty'];
 const NOUN = ['meadow', 'valley', 'hollow', 'garden', 'orchard', 'pasture', 'glade', 'field', 'grove', 'marsh', 'ridge', 'hill', 'pond', 'yard', 'lane', 'patch'];
@@ -30,8 +31,10 @@ const WorldBody = z.object({
   }),
 });
 
-export function worldsRoutes(db: Db, vocab: Vocab): Hono {
+export function worldsRoutes(db: Db, vocab: Vocab, models?: ModelService): Hono {
   const app = new Hono();
+  /** A world's load brings the generated models its things need (§4.8), so clients build them before drawing. */
+  const modelsOf = (world: World) => models?.deliveriesFor(world.entities.map((e) => e.word), world.slug) ?? [];
   const resolver = (word: string, kind: 'object' | 'human' | 'humanoid' | 'animal' | 'other') => {
     const hit = vocab.resolveWord(word, kind);
     return hit ? vocab.entry(hit).sprite : null;
@@ -61,7 +64,7 @@ export function worldsRoutes(db: Db, vocab: Vocab): Hono {
     if (!SLUG.test(slug)) return c.json({ error: 'bad slug' }, 400);
     const world = db.getWorld(slug);
     if (!world) return c.json({ error: 'no such world' }, 404);
-    return c.json({ world });
+    return c.json({ world, models: modelsOf(world) });
   });
 
   app.put('/:slug', async (c) => {
@@ -71,7 +74,7 @@ export function worldsRoutes(db: Db, vocab: Vocab): Hono {
     if (!body.success) return c.json({ error: 'bad world', detail: body.error.issues[0]?.message }, 400);
     const world = { ...(body.data.world as unknown as World), slug };
     const conflict = db.saveWorld(world);
-    if (conflict) return c.json({ error: 'stale revision', world: conflict }, 409);
+    if (conflict) return c.json({ error: 'stale revision', world: conflict, models: modelsOf(conflict) }, 409);
     return c.json({ ok: true, rev: world.rev });
   });
 

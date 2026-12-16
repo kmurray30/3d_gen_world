@@ -88,6 +88,7 @@ export class Db {
         look_hash TEXT NOT NULL DEFAULT ''
       );
     `);
+    this.initGenModels();
     // databases made before ratings remembered which version of the act they judged
     const cols = this.db.prepare('PRAGMA table_info(anim_ratings)').all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === 'act_hash')) this.db.exec("ALTER TABLE anim_ratings ADD COLUMN act_hash TEXT NOT NULL DEFAULT ''");
@@ -197,9 +198,89 @@ export class Db {
     return { word: r.word, score, comment, updated_at: now, look_hash: r.look_hash };
   }
 
+  /* ===== 1e generated models (design §4.3, §4.6): gen_models, and gen_jobs rows for model jobs ===== */
+
+  private initGenModels(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS gen_models (hash TEXT PRIMARY KEY, word TEXT NOT NULL, contract INTEGER NOT NULL,
+        body TEXT NOT NULL, anchors TEXT NOT NULL, status TEXT NOT NULL /* trial|live|retired */, requester TEXT, created_at INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS gen_models_word ON gen_models (word);
+      CREATE TABLE IF NOT EXISTS gen_jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, error TEXT, tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+    `);
+  }
+
+  /** Store a model (a hash already stored keeps its row). */
+  putGenModel(r: GenModelRow): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO gen_models (hash, word, contract, body, anchors, status, requester, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(r.hash, r.word, r.contract, r.body, r.anchors, r.status, r.requester, r.created_at);
+  }
+
+  /** Every model not retired, oldest first (so the newest of a word is registered last). */
+  genModels(contract?: number): GenModelRow[] {
+    const rows = (contract === undefined
+      ? this.db.prepare("SELECT * FROM gen_models WHERE status != 'retired' ORDER BY created_at, hash").all()
+      : this.db.prepare("SELECT * FROM gen_models WHERE status != 'retired' AND contract = ? ORDER BY created_at, hash").all(contract)) as unknown as GenModelRow[];
+    return rows.map((r) => ({ ...r }));
+  }
+
+  /** A word's models, newest first. */
+  genModelsFor(word: string): GenModelRow[] {
+    return (this.db.prepare('SELECT * FROM gen_models WHERE word = ? ORDER BY created_at DESC, hash').all(word) as unknown as GenModelRow[]).map((r) => ({ ...r }));
+  }
+
+  setGenModelStatus(hash: string, status: GenModelRow['status']): void {
+    this.db.prepare('UPDATE gen_models SET status = ? WHERE hash = ?').run(status, hash);
+  }
+
+  /** A job's row: written when it starts and again when it ends, with what its calls cost. */
+  putGenJob(j: GenJobRow): void {
+    this.db
+      .prepare(
+        'INSERT INTO gen_jobs (id, kind, key, state, attempts, error, tokens_in, tokens_out, cost_usd, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET state = excluded.state, attempts = excluded.attempts, error = excluded.error, tokens_in = excluded.tokens_in, tokens_out = excluded.tokens_out, cost_usd = excluded.cost_usd, at = excluded.at',
+      )
+      .run(j.id, j.kind, j.key, j.state, j.attempts, j.error, j.tokens_in, j.tokens_out, j.cost_usd, j.at);
+  }
+
+  genJobs(kind?: string): GenJobRow[] {
+    const rows = (kind ? this.db.prepare('SELECT * FROM gen_jobs WHERE kind = ? ORDER BY at, id').all(kind) : this.db.prepare('SELECT * FROM gen_jobs ORDER BY at, id').all()) as unknown as GenJobRow[];
+    return rows.map((r) => ({ ...r }));
+  }
+
+  /* ===== end 1e generated models ===== */
+
   close(): void {
     this.db.close();
   }
+}
+
+/** A generated model (design §4.3): its body and anchors as JSON, who asked for it, and whether it is live. */
+export interface GenModelRow {
+  hash: string;
+  word: string;
+  contract: number;
+  body: string;
+  anchors: string;
+  status: 'trial' | 'live' | 'retired';
+  /** Who sees it while it is a trial (decision 3): the world it was asked for in, `world:<slug>`. */
+  requester: string | null;
+  created_at: number;
+}
+
+/** A generation job (design §4.3): what it was for, how it ended, and what its LLM calls cost. */
+export interface GenJobRow {
+  id: string;
+  kind: string;
+  key: string;
+  state: 'running' | 'done' | 'failed';
+  attempts: number;
+  error: string | null;
+  tokens_in: number;
+  tokens_out: number;
+  cost_usd: number;
+  at: number;
 }
 
 export function today(): string {

@@ -1,6 +1,8 @@
 import type { World } from '../../shared/types';
 import type { Engine } from '../../shared/engine/index';
 import { forgetWorld, lastWorld } from './worlds';
+import { receiveModels } from '../net/api';
+import type { ModelDelivery } from '../../shared/figure/model';
 
 const UNDO_MAX = 20;
 const UNDO_SESSION_MAX = 8;
@@ -26,7 +28,10 @@ export async function openWorld(): Promise<{ world: World; created: boolean }> {
     const r = await fetch(`/api/worlds/${candidate}`);
     if (r.ok) {
       if (!m) history.replaceState(null, '', `/w/${candidate}${location.search}`);
-      return { world: ((await r.json()) as { world: World }).world, created: false };
+      const body = (await r.json()) as { world: World; models?: ModelDelivery[] };
+      // the generated models its things need are built before the engine sees them (§4.8)
+      receiveModels(body.models);
+      return { world: body.world, created: false };
     }
     if (r.status !== 404) throw new Error(`could not load the world (${r.status})`);
     if (m) forgetWorld(candidate);
@@ -159,7 +164,8 @@ export class WorldStore {
         keepalive,
       });
       if (r.status === 409) {
-        const { world: theirs } = (await r.json()) as { world: World };
+        const { world: theirs, models } = (await r.json()) as { world: World; models?: ModelDelivery[] };
+        receiveModels(models);
         this.engine.cancelAll();
         this.engine.world.load(theirs);
         this.rev = theirs.rev;

@@ -65,7 +65,7 @@ export const LlmPropsSchema = z
   .strict();
 export type LlmProps = z.infer<typeof LlmPropsSchema>;
 
-const FLAG_HELP: Record<Flag, string> = {
+export const FLAG_HELP: Record<Flag, string> = {
   flammable: 'catches fire and burns (wood, paper, cloth, dry plants, wax)',
   meltable: 'melts when heated (wax, ice, snow, chocolate, cheese, butter, thin plastic)',
   toastable: 'browns into toast in a toaster (bread, bagels, waffles)',
