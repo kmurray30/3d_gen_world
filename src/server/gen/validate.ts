@@ -29,6 +29,7 @@ import { getFigure } from '../../shared/figure/items';
 import { EFFECTS } from '../../shared/schema';
 import { simulate, FUZZ_VARIANTS, type LabRole, type LabRun, type LabVariant } from '../../shared/engine/lab';
 import type { WarnCode } from '../../shared/engine/codes';
+import { itemExtents } from '../../shared/program/rel';
 import type { Vec3 } from '../../shared/types';
 
 /** §4.4's `any` row: codes that fail a program on any subject (TIMEOUT: it did not end). */
@@ -234,7 +235,7 @@ export function familiesOf(verb: string): string[] {
   const out: string[] = [];
   const has = (...w: string[]) => w.some((x) => words.includes(x));
   if (has('sit', 'seat')) out.push('sit');
-  if (has('insert', 'put', 'load', 'stuff')) out.push('insert');
+  if (has('insert', 'put', 'load', 'stuff') && !has('down', 'away', 'out')) out.push('insert');
   if (has('open', 'close', 'operate', 'press', 'toggle', 'switch', 'pull', 'turn')) out.push('operate');
   if (has('walk', 'run', 'go', 'approach', 'stroll', 'jog', 'march')) out.push('walk');
   if (has('throw', 'toss', 'hurl', 'lob')) out.push('throw');
@@ -254,21 +255,25 @@ function otherRole(ids: Record<string, string>, ...prefer: string[]): string | u
  */
 export function postconditions(verb: string): { before: (run: LabRun) => void; after: (run: LabRun) => string[] } {
   const fams = familiesOf(verb);
-  let start: { self: Vec3; other?: Vec3; states?: string } = { self: [0, 0, 0] };
+  let start: { self: Vec3; other?: Vec3; states?: string; held: string[] } = { self: [0, 0, 0], held: [] };
   const pos = (run: LabRun, id: string | undefined): Vec3 | undefined => (id && run.engine.world.has(id) ? run.engine.world.worldPos(run.engine.world.get(id)!) : undefined);
   const states = (run: LabRun, id: string | undefined) => (id && run.engine.world.has(id) ? JSON.stringify(Object.entries(run.engine.world.get(id)!.state).filter(([k]) => k.startsWith('op_') || k.startsWith('open_'))) : '');
   return {
     before: (run) => {
       const other = otherRole(run.ids, 'target', 'item');
-      start = { self: pos(run, run.ids.self)!, other: pos(run, other), states: states(run, other) };
+      const held = [...run.engine.world.entities.values()].filter((e) => e.parent === run.ids.self).map((e) => e.id);
+      start = { self: pos(run, run.ids.self)!, other: pos(run, other), states: states(run, other), held };
     },
     after: (run) => {
       const fails: string[] = [];
       const w = run.engine.world;
       const self = run.ids.self;
-      const touched = run.events.some((ev) => ('id' in ev && ev.id === self && ev.type !== 'scriptDone') || (ev.type === 'stateChange' && ev.id === self));
+      // something attached to it counts too: a toaster that takes a slice in does something (§8.4 1f)
+      const touched = run.events.some((ev) => ('id' in ev && ev.id === self && ev.type !== 'scriptDone') || (ev.type === 'stateChange' && ev.id === self) || (ev.type === 'attach' && ev.to === self));
       const moved = w.has(self) && flat(pos(run, self)!, start.self) > 0.01;
-      if (!touched && !moved) fails.push('the actor did nothing visible');
+      // letting go of what it held counts too (drop)
+      const letGo = start.held.some((id) => w.get(id)?.parent !== self);
+      if (!touched && !moved && !letGo) fails.push('the actor did nothing visible');
       for (const f of fams) {
         if (f === 'sit') {
           const seat = otherRole(run.ids, 'target', 'seat');
@@ -281,9 +286,16 @@ export function postconditions(verb: string): { before: (run: LabRun) => void; a
           const t = otherRole(run.ids, 'target');
           if (states(run, t ?? self) === (t ? start.states : '')) fails.push(`operate: no mover of ${t ?? self} changed`);
         } else if (f === 'walk') {
+          // measured to the target's footprint, so walking up to a big thing (a plane, a tree) counts
           const t = otherRole(run.ids, 'target');
           const a = t ? pos(run, t) : undefined;
-          if (a && start.other && flat(pos(run, self)!, a) > 0.6 * flat(start.self, start.other)) fails.push(`walk: ${self} did not get much closer to ${t}`);
+          const ext = t && w.has(t) ? itemExtents(w.get(t)!) : [0, 0, 0];
+          const r = Math.max(ext[0], ext[2]) / 2;
+          const gap0 = start.other ? flat(start.self, start.other) - r : 0;
+          if (a && start.other && gap0 > 0.5) {
+            const gap = flat(pos(run, self)!, a) - r;
+            if (gap > 0.6 * gap0 && gap > 0.5) fails.push(`walk: ${self} did not get much closer to ${t}`);
+          }
         } else if (f === 'throw') {
           const item = otherRole(run.ids, 'item');
           if (item && w.get(item)?.parent === self) fails.push(`throw: ${item} is still held`);
@@ -312,6 +324,8 @@ export interface ValidateOpts {
   fuzz?: boolean;
   /** Seconds a subject may run (default 30). */
   limit?: number;
+  /** Set each run up before it starts (the offers' coverage: a rider on the mount, a thing in the hand). */
+  prepare?: (run: LabRun) => void;
 }
 
 /** Each role's real anchors on the requester, as the repair turn shows them. */
@@ -353,7 +367,11 @@ export function validateProgram(raw: unknown, o: ValidateOpts): { program: Progr
   for (const r of runs) {
     const post = postconditions(prog.verb);
     let fails: string[] = [];
-    const run = simulate(prog, r.cast, { variant: r.variant, programs: o.programs, limit: o.limit, before: post.before, after: (x) => (fails = post.after(x)) });
+    const before = (x: LabRun) => {
+      o.prepare?.(x);
+      post.before(x);
+    };
+    const run = simulate(prog, r.cast, { variant: r.variant, programs: o.programs, limit: o.limit, before, after: (x) => (fails = post.after(x)) });
     const codes: string[] = [];
     for (const w of run.warns) {
       // a re-proportioned body may be out of reach where the stock one reaches: its fallback is fine (§4.4)

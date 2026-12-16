@@ -265,6 +265,26 @@ export class Ladder {
     return null;
   }
 
+  /** Rung 1 alone: a validated cached program for the request's key, whatever the library has (the offers' serving,
+   *  gen/fill.ts, takes it over a library program that fails validation on the word). */
+  exact(req: CallRequest): CallResolution | null {
+    return this.rung1(req, performance.now());
+  }
+
+  /** A rung-4 job for the request whatever the lower rungs hold (the bulk fill, §8.4 1f: a library program that
+   *  fails validation on a word gets a written one under that word's key). Shares a running job like `resolve`. */
+  async job(req: CallRequest): Promise<CallResolution> {
+    const t0 = performance.now();
+    if (!this.deps.provider.complete) return { ok: false, verb: req.verb, error: 'no provider to write programs', ms: performance.now() - t0 };
+    const jobKey = `${req.verb}|${partitionOf(req.engine, req.roles)}|${this.castKey(req)}`;
+    let job = this.inflight.get(jobKey);
+    if (!job) {
+      job = this.write(req, req.phrase ?? phraseOf(req.verb)).finally(() => this.inflight.delete(jobKey));
+      this.inflight.set(jobKey, job);
+    }
+    return { ...(await job), ms: performance.now() - t0 };
+  }
+
   /** Rungs 0 and 1 only: what the router may take without waiting (§4.1). */
   fast(req: CallRequest): CallResolution | null {
     const t0 = performance.now();

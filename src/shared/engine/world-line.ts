@@ -23,7 +23,7 @@ import { anchorSetOf } from '../program/rel';
 import { figureOfEntity } from './transform';
 import { renderHeight, renderWidth } from './sizing';
 import { slotsOf } from './occupancy';
-import { moverOf, moverOn, openerRank, queryOffers } from './offers';
+import { OFFER_VERBS, moverOf, moverOn, openerRank, queryOffers } from './offers';
 
 /** Anchors that hold things, whose slots the line counts. */
 const PLACES = new Set(['seat', 'stand', 'slot', 'inside', 'pocket', 'hook']);
@@ -111,7 +111,7 @@ export function flagLine(engine: Engine, e: Entity): string[] {
 export function doesLine(engine: Engine, e: Entity): string[] {
   const out: string[] = [];
   for (const o of queryOffers(engine, 'player', { target: e.id })) {
-    if (!o.ok || out.includes(o.verb)) continue;
+    if (!o.ok || out.includes(o.verb) || OFFER_VERBS[o.verb]?.generic) continue;
     out.push(o.verb);
     if (out.length >= MAX_LINE_VERBS) break;
   }

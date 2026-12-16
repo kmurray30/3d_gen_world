@@ -1,7 +1,7 @@
 import '../shared/figure/catalog/index';
 import { Hono } from 'hono';
 import { logger } from 'hono/logger';
-import { checkOwnerPasscode, checkPasscode, clearOwnerCookie, isAuthed, issueCookie, issueOwnerCookie, requireAuth, type AuthConfig } from './auth';
+import { checkOwnerPasscode, checkPasscode, clearOwnerCookie, isAuthed, isOwner, issueCookie, issueOwnerCookie, requireAuth, type AuthConfig } from './auth';
 import { today, type Db } from './db';
 import type { LlmProvider } from './llm/provider';
 import { RateLimiter, clientIp } from './ratelimit';
@@ -11,6 +11,9 @@ import { animRatingsRoutes } from './routes/anim-ratings';
 import { modelsRoutes } from './routes/models';
 import { votesRoutes } from './routes/votes';
 import { VoteService } from './gen/votes';
+import { fillRoutes, offersRoutes } from './routes/offers';
+import { Filler } from './gen/fill';
+import { setOwnerCheck } from './owner';
 import { ModelService } from './gen/models';
 import { townWorld } from '../shared/city/town';
 import { extraWords, type TownWord, type Tag } from '../shared/city/items';
@@ -68,6 +71,8 @@ export function createApp(deps: AppDeps): Hono {
   if (stale && deps.log) console.log(`[ladder] dropped ${stale} programs stored under an older contract`);
   const ladder = new Ladder({ db: deps.db, provider: deps.provider, model: deps.provider.name, embedder: deps.embedder ?? null, jev: deps.jev ?? null, log: process.env.VITEST ? undefined : (m) => console.log(m) });
   const router = deps.router === false ? undefined : new Router(ladder);
+  // offers on the set and the bulk fill (§8.4 1f)
+  const filler = new Filler({ db: deps.db, ladder, warm: !process.env.VITEST, log: process.env.VITEST ? undefined : (m) => console.log(m) });
   const avatarHit = deps.vocab.resolveWord(deps.avatarWord ?? 'boy', 'human');
   const avatarRes = avatarHit ? deps.vocab.entry(avatarHit) : null;
   const avatar = avatarRes ? { word: avatarRes.word, sprite: avatarRes.sprite, heightM: avatarRes.heightM } : undefined;
@@ -159,6 +164,12 @@ export function createApp(deps: AppDeps): Hono {
   app.route('/api/models', modelsRoutes(models));
   // votes, retirement, regeneration and A/B (§4.5, 1f)
   app.route('/api', votesRoutes({ auth: deps.auth, votes: new VoteService(deps.db, ladder, models, process.env.VITEST ? undefined : (m) => console.log(m)) }));
+  app.use('/api/offers', requireAuth(deps.auth));
+  app.use('/api/offers/*', requireAuth(deps.auth));
+  app.route('/api/offers', offersRoutes(filler));
+  // the owner's routes (bulk fill, the pairing run) use the owner cookie (§4.5)
+  setOwnerCheck((c) => isOwner(c, deps.auth));
+  app.route('/api/admin/fill', fillRoutes(filler));
   app.route(
     '/api/worlds',
     commandRoutes({
