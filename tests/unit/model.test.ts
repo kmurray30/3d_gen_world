@@ -187,3 +187,14 @@ describe('mending what the answer cannot know', () => {
     expect(checkModel(mended).problems).toEqual([]);
   });
 });
+
+describe('colours a real model names freely', () => {
+  it('a near name, a known name inside a word, else a mid gray: never a failed model', () => {
+    const jack = structuredClone(mockModel('jackalope')) as { parts: Array<{ name: string; color: string }> };
+    const want: Record<string, [string, string]> = { antlerL: ['khaki', 'tan'], antlerR: ['light brown', 'brown'], tineL: ['Bone White', 'white'], tineR: ['zorbleglow', 'gray'] };
+    for (const p of jack.parts) if (want[p.name]) p.color = want[p.name][0];
+    const parsed = ModelSchema.safeParse(jack);
+    expect(parsed.success).toBe(true);
+    for (const p of parsed.data!.parts) if (want[p.name]) expect(p.color).toBe(want[p.name][1]);
+  });
+});

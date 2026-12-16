@@ -60,7 +60,27 @@ const AtH = z.tuple([num(-2, 2), num(0, 2), num(-2, 2)]);
 const Vec3H = z.tuple([num(-2, 2), num(-2, 2), num(-2, 2)]);
 const Vec3Deg = z.tuple([num(-360, 360), num(-360, 360), num(-360, 360)]);
 const isColor = (c: string) => /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c) || c.toLowerCase() in C;
-const ColorSchema = z.string().max(24).refine(isColor, 'a colour: #rrggbb or a colour name (white, red, darkgray, wood, metal...)');
+/** Colour words a model writes that are not names here, and the name each is nearest. */
+const COLOR_SYNONYMS: Readonly<Record<string, string>> = {
+  grey: 'gray', darkgrey: 'darkgray', beige: 'tan', khaki: 'tan', sand: 'tan', fawn: 'tan', ivory: 'cream', bone: 'cream', offwhite: 'cream',
+  maroon: 'red', crimson: 'red', scarlet: 'red', pink: 'red', purple: 'navy', violet: 'navy', teal: 'green', olive: 'green', lime: 'green',
+  chestnut: 'brown', chocolate: 'brown', tawny: 'brown', hazel: 'brown', copper: 'brass', bronze: 'brass', charcoal: 'darkgray', chrome: 'silver', iron: 'steel',
+};
+
+/**
+ * A written colour as one this builder draws: itself, its synonym, a known name inside it ("lightbrown" → brown,
+ * "antlerbone" → cream), else a mid gray. A real model names colours freely; a wrong shade is better than no model.
+ */
+function colorOf(c: unknown): unknown {
+  if (typeof c !== 'string') return c;
+  if (isColor(c)) return c;
+  const w = c.toLowerCase().replace(/[^a-z]/g, '');
+  if (COLOR_SYNONYMS[w]) return COLOR_SYNONYMS[w];
+  const names = [...Object.keys(C), ...Object.keys(COLOR_SYNONYMS)].filter((n) => n.length > 2 && w.includes(n)).sort((a, b) => b.length - a.length);
+  if (names.length) return COLOR_SYNONYMS[names[0]] ?? names[0];
+  return 'gray';
+}
+const ColorSchema = z.preprocess(colorOf, z.string().max(24).refine(isColor, 'a colour: #rrggbb or a colour name (white, red, darkgray, wood, metal...)'));
 
 export const MODEL_SHAPES = ['box', 'cyl', 'ball', 'cone', 'capsule', 'torus', 'wedge'] as const;
 export type ModelShape = (typeof MODEL_SHAPES)[number];
