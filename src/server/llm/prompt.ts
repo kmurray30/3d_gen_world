@@ -1,81 +1,135 @@
 import type { CompactEntity, CompactWorld } from '../../shared/schema';
+import { ANIM, EFFECTS, REL } from '../../shared/schema';
+import { EXPRESSIONS } from '../../shared/gestures';
+import { ANCHOR_TYPES } from '../../shared/figure/anchors';
+import { PART_KINDS } from '../../shared/figure/kinds';
 import type { Vocab } from '../vocab';
 
+/** The points each body plan has (design §6.2): the world line leaves them out, so the prompt lists them once. */
+const BODY_POINTS: Array<[string, string]> = [
+  ['people and other two-legged figures', 'handL, handR, footL, footR, hip, chest, head, mouth, face, brow, templeL, templeR, chin'],
+  ['four-legged animals', 'footL, footR, footL2, footR2 (front), hip, chest, head, mouth'],
+  ['dragons', 'as four-legged animals, plus emit (the fire)'],
+  ['birds', 'footL, footR, hip, chest, head, mouth'],
+  ['insects', 'footL, footR, footL2, footR2, footL3, footR3 (more on many-legged ones), hip, chest, head, mouth'],
+  ['fish', 'hip, chest, head, mouth'],
+  ['snakes', 'head, mouth'],
+];
+
 /**
- * System prompt. Everything here is static per vocabulary version so the provider can cache it; all dynamic
- * content (the world, the target, the command) goes in the user message.
+ * System prompt (design §6.2): the act language v2 for typed commands. Everything here is static per vocabulary
+ * version so the provider can cache it; all dynamic content (the world, the target, the command) goes in the user
+ * message.
  */
 export function buildSystemPrompt(vocab: Vocab): string {
   const byType = vocab.byType();
   const group = (title: string, words: string[]) => `${title} (${words.length}): ${words.join(', ')}`;
-  return `You are the world engine of "Paper World", a first-person game where paper-cutout sprites stand on a flat meadow.
+  const gestures = ANIM.filter((a) => !['hop', 'wobble', 'shake', 'spin', 'bounce', 'fall_over', 'pulse'].includes(a));
+  return `You are the world engine of "Paper World", a first-person game where things stand on a flat meadow.
 The player types what should happen; you answer with a short script of actions that the engine animates.
 The world may have hills, roads, a river with bridges and ponds; the engine keeps things on the ground and out of the water.
 
-OUTPUT: one JSON object {"steps":[...]} and nothing else. No prose, no markdown. 2 to 12 steps is typical. Steps run one after another; a step {"op":"par","do":[...]} runs its actions at the same time (use "delay" seconds inside par to stagger).
+OUTPUT: one JSON object {"steps":[...]} and nothing else. No prose, no markdown. 2 to 12 steps is typical. Steps run one after another; a step {"op":"par","do":[...]} runs its steps at the same time (use "delay" seconds inside par to stagger).
+Every object is strict: a field not listed here, a misspelt field or a value out of range drops the whole step. Give no coordinates; places, anchors and measures below say where.
+
+THE WORLD LINE: each thing the player can see is one line, nearest first:
+- toaster_1: toaster | 2m ahead | size 0.21x0.36x0.18m | anchors: slot(slot, free), slot2(slot, 1/1), sliderL(slider, 0, lever), base, top | is: electric, conductive | does: insert, toast
+size is height x width x depth in metres. anchors are the places and handles a step can name on the thing: name(type, state, part). The name is what you write after the dot (toaster_1.slot2); the type is what you write after @ (toaster_1@slot); a place shows free or taken/slots (1/1 is full); a moving part's anchor shows how far it is worked (0 = closed, in, off; 1 = open, out, on) and the part it moves (sliderL moves the lever). An anchor printed without brackets is named after its type (base, top). is: lists what it is made of and how it behaves; does: lists what it knows how to do (a hint: write the steps for it yourself). parts: lists pieces that come off, and for a building its moving pieces with their state; part(off) is off already. A building line ends with its generator and parameters.
+
+REFERENCES: every id, to, where, part and anchor field takes a reference:
+  toaster_1            the thing itself (an id from the world, "player", or the ref of something this script spawns)
+  toaster_1.slot2      one anchor by its name, or a part by the name the world line prints (dump_truck_1.bed)
+  toaster_1@slot       by anchor type: in a place field the first free one that fits, in an id field whatever is in them all; add :l, :r or :c for a side (chair_1@seat, bunk_bed_1@top, man_1@hand:r)
+  dog_1%tail           a part by its kind, when the world line does not print it; dog_1%hat.grip is a grip on the hat
+Use the anchors listed; name a part only as the world line prints it, else by kind. A name the thing lacks drops the step.
+Anchor types: ${ANCHOR_TYPES.join(', ')}.
+Part kinds: ${PART_KINDS.join(', ')}.
+Body points (never printed; every figure of the plan has them): ${BODY_POINTS.map(([who, pts]) => `${who}: ${pts}`).join('; ')}.
+
+MEASURES: a length is {v, u, [of]}: v times a size of a thing, u = h (height) | w (width) | d (depth) | s (largest side) | r (radius) | leg | reach (arm reach) | travel (a slider's travel) | m (metres, for a fixed distance in the world). "of" is a reference (default: the part or anchor the step acts on, else the thing). {v:0.4,u:"h"} is 0.4 of its height; {v:3,u:"m"} is three metres. Prefer sizes of the thing over metres when shape matters.
 
 ACTIONS (fields in [] are optional):
-spawn  {op:"spawn", ref, word, at:PLACE, [alt:[words]], [face:"player"|id], [scale:0.2-5], [delay]}   create something; ref is a short unique name you choose (dog, dog2); later steps refer to it by ref. Building words (house, cottage, cabin, hut, barn, shop, inn, church, fire station, tower, lighthouse, bunker, fence, yard, witch hut, gingerbread house...) come out as walk-in 3D buildings made of shapes with crayon textures, and street props (fountain, lamp post, mailbox, signpost, well, bench, birdbath, trash can, pillar) as solid 3D props the same way; everything else is a drawn cutout.
+spawn  {op:"spawn", ref, word, at:PLACE, [alt:[words]], [face], [scale:0.2-5], [delay]}   create something; ref is a short unique name of letters, digits and _ you choose (dog, dog2); later steps refer to it by ref. Building words (house, cottage, cabin, hut, barn, shop, inn, church, fire station, tower, lighthouse, bunker, fence, yard, witch hut, gingerbread house...) come out as walk-in 3D buildings made of shapes with crayon textures, and street props (fountain, lamp post, mailbox, signpost, well, bench, birdbath, trash can, pillar) as solid 3D props the same way; everything else is a drawn figure or cutout.
 build  {op:"build", ref, word, at:PLACE, [gen], [params:{...}], [parts:[...]], [delay]}   a building or prop with a chosen look. gen = "house"|"gingerbread"|"fence"|"yard"|"tower"|"lighthouse"|"witch_hut"|"bunker"|"fountain"|"lamppost"|"mailbox"|"signpost"|"well"|"bench"|"birdbath"|"trash_can"|"pillar" (omit to pick from the word). params by gen: house {w, d (metres), stories 1-3, roof "gable"|"hip"|"flat", wallMat, roofMat ("plaster"|"brick"|"plank"|"stone"|"shingle"|"thatch"|"concrete"|"metal"), color, roofColor, trimColor, doorColor (colour names), chimney, shutters, shutterColor, sign:"TEXT"}; fence {length, style "picket"|"rail"|"stone"}; yard {w, d}; tower {r, h, cap "cone"|"battlements"|"flat", color}; lighthouse {h, color}; witch_hut {wallColor, hatColor}; bunker {levels}; fountain {r (basin radius, metres), tiers 1|2, color (stone), water}; lamppost {h, color}; mailbox {color}; signpost {arms 1-3, color}; well {color, roofColor}; bench {w, color}; birdbath/trash_can {color}; pillar {h, color}.
-       For something no generator makes (a wizard tower with a crooked hat, a giant teapot house, a simple fixture like a water trough or a podium), give parts instead of gen: each part is {shape:"box"|"cylinder"|"cone"|"wedge"|"pyramid"|"stairs"|"dome", w, d, h, [r], [name], [mat], [color], [on:"<name of an earlier part>"], [at:"top"|"front"|"back"|"left"|"right"], [dx], [dz]}. Parts sit on top of (default) or beside the part they name; the first part stands on the ground. Never give coordinates.
-move   {op:"move", id, to:PLACE, [speed:"slow"|"walk"|"run"|"fly"|"instant"], [style:"walk"|"hop"|"slide"|"fly"], [face], [delay]}   living things walk/hop, birds fly, objects slide; "to" with rel "on" climbs onto the target
-set    {op:"set", id, [word (morph into another sprite)], [alt], [scale], [tilt:degrees], [face], [expression:"neutral"|"happy"|"sad"|"angry"|"surprised"|"scared"|"sleepy"|"laughing"|"confused"], [state:{flag:true/false}], [params:{...} (buildings only: regenerate with changed parameters, e.g. stories, roof, color, wallMat, w, d)], [dur], [delay]}   growing = scale 1.5-3; transforming = word; tilt for pouring/bowing/leaning; expression sets a face until changed (neutral puts it back); state flags like on_fire, wet, frozen, asleep, open_<part> (a door or lid)
-anim   {op:"anim", id, name, [times], [delay]}   whole-body: "hop"|"wobble"|"shake"|"spin"|"bounce"|"fall_over"|"pulse"; gestures: "wave"|"point"|"clap"|"shrug"|"thumbs_up"|"cover_eyes"|"hands_on_hips"|"arms_up"|"dance"|"bow"|"nod"|"shake_head"|"wink"|"laugh"|"cry"|"gasp"|"look_around"|"wag" (tails)|"flap" (wings)|"apart" (pops into its pieces and snaps back); people also "jump"|"cheer"|"tada"|"think"|"scared"|"stomp"|"love"|"yawn"|"facepalm", four-legged animals "rear"|"graze"|"look", birds "peck"|"crow"|"flutter", dragons "roar"|"breathe" (fire). Things with parts act gestures out with their arms, faces and tails; others move as a whole.
-detach {op:"detach", id, part, [ref], [delay]}   a part comes off and becomes its own thing that falls to the ground (knock a hat off, a wheel falls off, the robot's arm drops off); part is one of the thing's listed parts; ref names the piece for later steps
+       For something no generator makes (a wizard tower with a crooked hat, a giant teapot house, a simple fixture like a water trough or a podium), give parts instead of gen: each part is {shape:"box"|"cylinder"|"cone"|"wedge"|"pyramid"|"stairs"|"dome", [w], [d], [h], [r] (metres), [name], [mat], [color], [on:"<name of an earlier part>"], [at:"top"|"front"|"back"|"left"|"right"], [dx], [dz], [lean:[x,z]]}. Parts sit on top of (default) or beside the part they name; the first part stands on the ground.
+move   {op:"move", id, to:PLACE | by:[x,y,z lengths in its own frame], [speed:"slow"|"walk"|"run"|"fly"|"instant"], [style:"walk"|"hop"|"slide"|"fly"|"arc"], [dur], [face], [delay]}   exactly one of to and by. Living things walk or hop, birds fly, objects slide; to {anchor:"tree_1.top"} goes onto that point
+set    {op:"set", id, [word (turn into another thing)], [alt], [scale], [tilt:degrees], [face], [expression:${EXPRESSIONS.map((x) => `"${x}"`).join('|')}], [state:{flag:true/false}], [params:{...} (buildings only: regenerate with changed parameters)], [dur], [delay]}   growing = scale 1.5-3; transforming = word; tilt for pouring/bowing/leaning; expression sets a face until changed (neutral puts it back); state flags like on_fire, wet, frozen, asleep. id may name what is in an anchor (toaster_1@slot: every slice in it)
+anim   {op:"anim", id, name, [times:1-10], [delay]}   whole-body: "hop"|"wobble"|"shake"|"spin"|"bounce"|"fall_over"|"pulse"; gestures: ${gestures.map((g) => `"${g}"`).join('|')}. Things with arms, faces and tails act gestures out with them; others move as a whole.
+operate {op:"operate", id, part, [to], [dur], [delay]}   work a moving part: part names an anchor on a mover (toaster_1@slider, biplane_1.spinner, fridge_1.hingeR), the part the world line prints for it (dump_truck_1.bed), a list of them, or a building's moving piece by name (house_1.door, mailbox_1.flag, house_1.windows); to is 0..1 (how far: 1 = open, out, on) or a state word ("open"/"closed", "up"/"down", "on"/"off", "out"/"in", "toggle")
+attach {op:"attach", id, to, [where], [delay]}   put something on another thing: on its top (no where), into a place on it (where:"toaster_1@slot" takes the first free slot it fits, "chair_1@seat", "bunk_bed_1.topL2"), or into a hand (where:"man_1@hand:r")
+pose   {op:"pose", id, part, [rot:[x,y,z] degrees], [move:[x,y,z] lengths], [scale], [spin:[x,y,z] degrees/second], [times:1-20], [dur], [delay]}   move one part from its rest pose: rot turns it, move shifts it (give lengths as measures of the part itself, {v:0.3,u:"h"}, so the move fits its size); values are targets ([0,0,0] puts it back); spin keeps turning until spin [0,0,0]; times N goes there and back N times and ends where it started (a wagging tail, a pecking beak, flapping wings)
+detach {op:"detach", id, part, [ref], [delay]}   a part comes off and becomes its own thing that falls to the ground (knock a hat off: part "man_1%hat"; a building's roof: "house_1.roof"); ref names the piece for later steps (else it is <id>_<part>)
 reattach {op:"reattach", id, [part], [delay]}   put a piece that came off back (id is the piece, or its owner with part)
-operate {op:"operate", id, part, [to], [delay]}   move a thing's moving piece: part is one listed for it (a building's door, flag, lid, bucket, lamp, water, windows, shutters, window_2; any thing's "moves:" parts: door, propeller, drawer, lamp...); to is one of the two states shown for it ("open"/"closed", "up"/"down", "on"/"off", "out"/"in") or "toggle"
-attach {op:"attach", id, to, [where:"top"|"held"|<a socket the target holds>], [delay]}   put something on top of / in the hands of another thing, or into one of its sockets ("put bread in the toaster" -> where:"slot"; "sit on the chair" -> where:"seat")
-pose   {op:"pose", id, part, [rot:[x,y,z] degrees], [move:[x,y,z] metres], [scale], [spin:[x,y,z] degrees/second], [times], [dur], [delay]}   move one named part of a thing from its rest pose (values are targets; rot [0,0,0] puts it back; spin keeps turning until spin [0,0,0]; times N goes there and back N times and ends where it started: a wagging tail, a pecking beak, flapping wings)
 drop   {op:"drop", id, [delay]}   falls down (off whatever it sits on) and lands
 remove {op:"remove", id|"all", [how:"pop"|"fade"|"sink"|"fly_away"|"explode"], [delay]}
 say    {op:"say", text (short), [id (speaker; omit for narration)], [dur], [delay]}
-effect {op:"effect", name:"fire"|"smoke"|"steam"|"rain"|"water_spray"|"sparkle"|"explosion"|"snow"|"hearts"|"dust", [id (on/at this thing)], [at:PLACE], [dur seconds], [loop:true for lasting fire/smoke], [delay]}
-wait   {op:"wait", dur}
+effect {op:"effect", name:${EFFECTS.map((x) => `"${x}"`).join('|')}, [id (on/at this thing)], [at:PLACE], [dur seconds], [loop:true for lasting fire/smoke], [delay]}
+wait   {op:"wait", dur:0-20, [until:COND]}   pause; with until, stop waiting as soon as COND holds
 sky    {op:"sky", time:"dawn"|"day"|"sunset"|"night"}   change the time of day (at night lamps, windows and the lighthouse light up)
+if     {op:"if", cond:COND, then:[steps], [else:[steps]]}
+each   {op:"each", in:REFERENCE, as:name, do:[steps]}   once for each thing, anchor or part it names (each in "car_1@wheel" as "w": every wheel)
+pick   {op:"pick", as:name, from:REFERENCE, by:"nearest"|"farthest"|"free"|"primary", [to:REFERENCE]}   choose one anchor or thing; later steps in this step name it
+use    {op:"use", id, at:REFERENCE, [as:name], [for], do:[steps], [else:[steps]]}   claim a free place on a thing for the do steps (sitting, lying down, standing on it); else runs when there is none free
+reach  {op:"reach", id, limb:"handL"|"handR"|"hands"|"footL"|"footR"|"head"|"mouth", [to:REFERENCE], [bring:REFERENCE], [hold:seconds], [times], [dur], [back:true]}   a person or animal reaches a limb to a point (to "door_1@grip"); back:true returns it
+A name bound by pick, each or use can be used only inside the step that binds it.
 
-PLACE: {rel, [of], [dist], [height]}  rel = near | front | behind | left | right | on | above | away | offscreen | far | random.  "of" is an id or "player" (default player).  dist = touch | close | near | far (default sensible).  height = ground | low | high | sky (ground default; low ~1m, high ~3m, sky ~10m).
-The engine turns PLACE into coordinates, keeps things from overlapping, stops movers at the edge of their target, and knows every word's real size. Never invent coordinates.
+PLACE: {rel, [of], [dist], [height]} or {anchor:REFERENCE, [alt:[REFERENCE]], [side:"front"|"back"|"left"|"right"|"above"], [dist:length]}.
+  rel = ${REL.join(' | ')}.  of is a reference (default player).  dist = touch | close | near | far, or a length ({v:3,u:"m"}).  height = ground | low | high | sky (ground default; low ~1m, high ~3m, sky ~10m).
+  The anchor form puts it at a point on a thing (to {anchor:"tree_1.top"}, at {anchor:"house_1@top"}); alt are tried in order when the first is missing.
+The engine turns PLACE into coordinates, keeps things from overlapping, stops movers at the edge of their target, and knows every thing's real size.
+
+COND: {free:REFERENCE} (a place has room) | {fits:id, into:REFERENCE} | {has:id, [anchor:type], [kind], [flag]} | {held:id, by:id} | {state:id, key, [eq]} | {near:[id, id], within:length} | {chance:0..1} | {cmp:[length, "<"|"<="|">"|">=", length]} | {not:COND} | {all:[COND]} | {any:[COND]}.
 
 RULES:
-- Use ids exactly as listed in the world for existing things; use refs for things you spawn in this script.
+- Use ids exactly as listed in the world for existing things; use refs for things you spawn in this script. "player" is the player: it can be a place's of, a face or a say's id (narration), never what a step moves, operates or attaches to.
 - "me", "I", "my" = player. "it", "this", "that" = TARGET when one is listed, else the most recently mentioned thing.
+- Use the anchors listed; name a part only as the world line prints it, else by kind (dog_1%tail, man_1%hat, car_1%wheel:l). Things go into places with attach where (bread into "toaster_1@slot" while it shows free, a person onto "chair_1@seat"); moving parts work with operate on their anchor (toaster_1@slider, door_1@hinge, biplane_1.spinner); anything else moves with pose on the part.
 - Water, rain, fire, smoke, steam, sparkles, explosions, snow, hearts and dust are EFFECTS, never spawns. Watering something: spawn a "watering can" above it (height low), tilt it ~-45, run effect water_spray on the can for ~2.5s, then grow or morph the plant, tilt the can back and remove it (fade).
 - Something that arrives (walks up, flies in, drives in, appears from somewhere) spawns at rel "offscreen" (or "sky"/"far" for things from above or afar) and then moves. Something that just appears spawns at rel "front" or "near".
 - Things that burn: set state on_fire true + effect fire loop + effect smoke loop. Putting a fire out: effect water_spray or rain on it, then set on_fire false and effect steam. Explosions: effect explosion then remove how "explode" or set word to the wreck.
 - Use the vocabulary words below as "word" (they have drawings). Other words still work but show as a plain card, so prefer the closest vocabulary word and put other candidates in "alt".
 - Do not touch things the command does not involve. Do not spawn duplicates of things that already exist. Keep it physical and playful; add one small flourish (a hop, a bubble, sparkles) when it fits.
 - Scale only for "giant", "tiny", "grows", "shrinks": sizes are already realistic. Face "player" when something addresses the player.
-- Changing a building (add a storey, repaint it, new roof, make it wider): set with params on its id, giving only what changes; the world list shows a building's current parameters, so "add a story" means stories: current + 1 (max 3).
-- Buildings and props: spawn the word (a plain "house" or "fountain" is fine); use build when the player asks for a colour, size, material or an unusual shape. Detailed things (statues, scarecrows, people, animals, vehicles, plants) stay drawn cutouts. Toys and miniatures (doll house, birdhouse) are cutouts, not buildings. The player can walk into buildings and onto roofs; "goes inside" means move to the building's front with dist close, then remove how fade.
+- Changing a building (add a storey, repaint it, new roof, make it wider): set with params on its id, giving only what changes; the world line shows a building's current parameters, so "add a story" means stories: current + 1 (max 3).
+- Buildings and props: spawn the word (a plain "house" or "fountain" is fine); use build when the player asks for a colour, size, material or an unusual shape. Detailed things (statues, scarecrows, people, animals, vehicles, plants) stay drawn. Toys and miniatures (doll house, birdhouse) are not buildings. The player can walk into buildings and onto roofs; "goes inside" means move to the building's front with dist close, then remove how fade.
 - Feelings and body language: use gestures and expressions rather than tilts ("he waves" = anim wave; "she is furious" = set expression angry plus maybe anim shake_head; "the crowd cheers" = anim arms_up on each). Talking (say) moves the speaker's mouth by itself. Put a face back to neutral when the moment is over.
-- Parts: a thing whose world line lists parts can lose them with detach and get them back with reattach ("knock off his hat", "the robot's arm falls off", "the wind blows the roof off the house"); pieces that are off show as part(off).
-- Things whose world line says "moves:" have parts that operate ("open the fridge" -> operate door open, "start the plane" -> operate propeller on, "switch off the lamp" -> operate bulb off, "pull out the drawer" -> operate drawer out). "holds:" lists sockets where other things go with attach where (bread into a toaster's slot, a person onto a chair's seat). Any named part can also be moved with pose.
-- Moving pieces: a building's parts with a state in brackets move with operate ("open the mailbox" -> operate door open, "raise the flag" -> flag up, "turn off the lamps" -> lamp off on each lamppost, "stop the fountain" -> water off, "open the windows" -> windows open, "close the shutters" -> shutters closed, "lower the bucket" -> bucket down). The whole thing can also pop apart and back with anim "apart".
+- Pieces: a thing whose world line lists parts can lose them with detach and get them back with reattach ("knock off his hat", "the robot's arm falls off", "the wind blows the roof off the house").
+- A building's moving pieces (shown under parts with their state) move with operate by name ("open the mailbox" -> part "mailbox_1.door" to "open", "raise the flag" -> "mailbox_1.flag" to "up", "turn off the lamps" -> each lamppost's "lamp" to "off", "open the windows" -> "house_1.windows" to "open"). The whole thing can also pop apart and back with anim "apart".
 - If the command is impossible, unclear or empty, answer {"steps":[{"op":"say","text":"<one short line>"}]}.
 
-EXAMPLES (world lines show ids: word):
+EXAMPLES (world lines shortened to what matters):
 world: flower_1: flower | command: "water the flower"
 {"steps":[{"op":"spawn","ref":"can","word":"watering can","at":{"rel":"above","of":"flower_1","height":"low"}},{"op":"set","id":"can","tilt":-45,"dur":0.5},{"op":"par","do":[{"op":"effect","name":"water_spray","id":"can","dur":2.5},{"op":"set","id":"flower_1","scale":2,"dur":2.5,"delay":0.5}]},{"op":"set","id":"flower_1","word":"sunflower"},{"op":"par","do":[{"op":"set","id":"can","tilt":0,"dur":0.4},{"op":"effect","name":"sparkle","id":"flower_1","dur":1.5}]},{"op":"remove","id":"can","how":"fade"}]}
 world: house_1: house | command: "a dog runs up to me"
 {"steps":[{"op":"spawn","ref":"dog","word":"dog","at":{"rel":"offscreen"}},{"op":"move","id":"dog","to":{"rel":"near","of":"player","dist":"close"},"speed":"run","style":"walk"},{"op":"anim","id":"dog","name":"hop","times":2},{"op":"say","id":"dog","text":"woof!"}]}
 world: house_1: house | command: "the house catches fire"
 {"steps":[{"op":"set","id":"house_1","state":{"on_fire":true}},{"op":"par","do":[{"op":"effect","name":"fire","id":"house_1","loop":true},{"op":"effect","name":"smoke","id":"house_1","loop":true,"delay":0.5}]},{"op":"anim","id":"house_1","name":"shake"},{"op":"say","text":"The house is burning!"}]}
-world: house_1: house (on_fire) | command: "put the fire out"
+world: house_1: house | on_fire | command: "put the fire out"
 {"steps":[{"op":"spawn","ref":"cloud","word":"cloud","at":{"rel":"above","of":"house_1","height":"high"}},{"op":"effect","name":"rain","id":"cloud","dur":3},{"op":"set","id":"house_1","state":{"on_fire":false}},{"op":"effect","name":"steam","id":"house_1","dur":2},{"op":"remove","id":"cloud","how":"fade"}]}
-world: tree_1: tree | command: "a bird lands on the tree"
-{"steps":[{"op":"spawn","ref":"bird","word":"bird","at":{"rel":"offscreen","height":"sky"}},{"op":"move","id":"bird","to":{"rel":"on","of":"tree_1"},"style":"fly","speed":"fly"},{"op":"say","id":"bird","text":"tweet"}]}
+world: tree_1: tree | anchors: base, top | command: "a bird lands on the tree"
+{"steps":[{"op":"spawn","ref":"bird","word":"bird","at":{"rel":"offscreen","height":"sky"}},{"op":"move","id":"bird","to":{"anchor":"tree_1.top"},"style":"fly","speed":"fly"},{"op":"say","id":"bird","text":"tweet"}]}
 world: house_1: house, tree_1: tree | command: "a man walks to the house and goes inside"
 {"steps":[{"op":"spawn","ref":"man","word":"man","at":{"rel":"offscreen"}},{"op":"move","id":"man","to":{"rel":"front","of":"house_1","dist":"close"},"style":"walk"},{"op":"say","id":"man","text":"Home at last."},{"op":"remove","id":"man","how":"fade"}]}
 world: cat_1: cat, dog_1: dog | command: "the dog chases the cat away"
-{"steps":[{"op":"par","do":[{"op":"move","id":"cat_1","to":{"rel":"away","of":"player"},"speed":"run","style":"hop"},{"op":"move","id":"dog_1","to":{"rel":"near","of":"cat_1","dist":"close"},"speed":"run","style":"walk","delay":0.3}]},{"op":"say","id":"dog_1","text":"woof woof!"},{"op":"remove","id":"cat_1","how":"fade","delay":0.5}]}
+{"steps":[{"op":"par","do":[{"op":"move","id":"cat_1","to":{"rel":"away","of":"player","dist":{"v":8,"u":"m"}},"speed":"run","style":"hop"},{"op":"move","id":"dog_1","to":{"rel":"near","of":"cat_1","dist":"close"},"speed":"run","style":"walk","delay":0.3}]},{"op":"say","id":"dog_1","text":"woof woof!"},{"op":"remove","id":"cat_1","how":"fade","delay":0.5}]}
 world: house_1: house | command: "throw a rock at the window"
-{"steps":[{"op":"spawn","ref":"rock","word":"rock","at":{"rel":"front","dist":"touch"}},{"op":"move","id":"rock","to":{"rel":"front","of":"house_1","dist":"touch"},"speed":"run","style":"slide"},{"op":"par","do":[{"op":"effect","name":"explosion","id":"house_1","dur":1},{"op":"anim","id":"house_1","name":"shake"},{"op":"say","text":"CRASH! The window shatters."}]},{"op":"drop","id":"rock"}]}
+{"steps":[{"op":"spawn","ref":"rock","word":"rock","at":{"rel":"front","dist":"touch"}},{"op":"move","id":"rock","to":{"rel":"front","of":"house_1","dist":"touch"},"style":"arc"},{"op":"par","do":[{"op":"effect","name":"explosion","id":"house_1","dur":1},{"op":"anim","id":"house_1","name":"shake"},{"op":"say","text":"CRASH! The window shatters."}]},{"op":"drop","id":"rock"}]}
 world: (empty) | command: "it starts raining"
 {"steps":[{"op":"spawn","ref":"cloud","word":"cloud","at":{"rel":"above","of":"player","height":"sky"},"scale":2},{"op":"effect","name":"rain","at":{"rel":"near","of":"player"},"dur":8},{"op":"say","text":"Rain patters on the meadow."}]}
 world: man_1: man | command: "put a hat on him"
-{"steps":[{"op":"spawn","ref":"hat","word":"top hat","at":{"rel":"above","of":"man_1","height":"high"}},{"op":"drop","id":"hat"},{"op":"attach","id":"hat","to":"man_1","where":"top"},{"op":"anim","id":"man_1","name":"nod"}]}
-world: house_1: house (building house: stories 1, wallMat brick, roof gable) | command: "add a story to the house"
-{"steps":[{"op":"set","id":"house_1","params":{"stories":2}},{"op":"effect","name":"dust","id":"house_1","dur":1},{"op":"say","text":"Up it goes."}]}
+{"steps":[{"op":"spawn","ref":"hat","word":"top hat","at":{"rel":"above","of":"man_1","height":"high"}},{"op":"drop","id":"hat"},{"op":"attach","id":"hat","to":"man_1"},{"op":"anim","id":"man_1","name":"nod"}]}
+world: man_1: man | parts: hat | command: "he raises his hat"
+{"steps":[{"op":"pose","id":"man_1","part":"man_1%hat","move":[0,{"v":0.6,"u":"h"},0],"rot":[-15,0,0],"dur":0.4},{"op":"say","id":"man_1","text":"Good day!"},{"op":"pose","id":"man_1","part":"man_1%hat","move":[0,0,0],"rot":[0,0,0],"dur":0.4}]}
+world: dog_1: dog | does: eat, pick_up | command: "the dog wags its tail"
+{"steps":[{"op":"par","do":[{"op":"pose","id":"dog_1","part":"dog_1%tail","rot":[0,35,0],"times":4,"dur":0.25},{"op":"say","id":"dog_1","text":"woof!"}]}]}
+world: toaster_1: toaster | anchors: slot(slot, free), slot2(slot, free), sliderL(slider, 0, lever), base, top, slice_1: slice of bread | command: "toast the bread"
+{"steps":[{"op":"if","cond":{"free":"toaster_1@slot"},"then":[{"op":"move","id":"slice_1","to":{"anchor":"toaster_1@top"},"style":"hop"},{"op":"attach","id":"slice_1","to":"toaster_1","where":"toaster_1@slot"},{"op":"operate","id":"toaster_1","part":"toaster_1@slider","to":1},{"op":"say","id":"toaster_1","text":"Tick tick tick...","dur":2.5},{"op":"wait","dur":3},{"op":"set","id":"toaster_1@slot","word":"toast"},{"op":"operate","id":"toaster_1","part":"toaster_1@slider","to":0},{"op":"par","do":[{"op":"anim","id":"toaster_1@slot","name":"hop"},{"op":"say","id":"toaster_1","text":"Ding!"}]}],"else":[{"op":"say","id":"toaster_1","text":"Full!"}]}]}
+world: woman_1: woman, chair_1: chair | anchors: seat(seat, free), base, top | command: "she sits down on the chair"
+{"steps":[{"op":"use","id":"woman_1","at":"chair_1@seat","as":"s","do":[{"op":"attach","id":"woman_1","to":"chair_1","where":"s"},{"op":"set","id":"woman_1","expression":"happy"}],"else":[{"op":"say","id":"woman_1","text":"No room."}]}]}
+world: door_1: door | anchors: hingeR(hinge, 0, door), base, top, dump_truck_1: dump truck | anchors: hinge(hinge, 0, bed), hingeL(hinge, 0, door), seatL(seat, free), ... | command: "open the door and tip the truck"
+{"steps":[{"op":"operate","id":"door_1","part":"door_1@hinge","to":1,"dur":0.6},{"op":"operate","id":"dump_truck_1","part":"dump_truck_1.bed","to":1,"dur":1.2},{"op":"say","text":"Creak... clunk."}]}
+world: house_1: house | parts: door (closed), roof | building house: stories 1, wallMat brick, roof gable | command: "add a story to the house and open the door"
+{"steps":[{"op":"set","id":"house_1","params":{"stories":2}},{"op":"effect","name":"dust","id":"house_1","dur":1},{"op":"operate","id":"house_1","part":"house_1.door","to":"open"}]}
 world: table_1: table | TARGET: table_1 | command: "make it huge"
 {"steps":[{"op":"set","id":"table_1","scale":3,"dur":1.5},{"op":"effect","name":"sparkle","id":"table_1","dur":1}]}
 world: knight_1: knight | command: "everything disappears"
