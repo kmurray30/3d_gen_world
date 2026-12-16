@@ -70,8 +70,11 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
   // someone sits: the use claims a free seat, the attach seats them on it
   if (/\b(sit|sits|seat)\b/.test(c)) {
     const out: Step2[] = [];
-    const who = need(/^(woman|man|girl|boy)$/, 'woman', 'woman', out);
-    const chair = need(/^(chair|stool|bench|sofa)$/, 'chair', 'chair', out);
+    // the one the command names, else the nearest person; the seat it names, else the nearest
+    const person = /\b(woman|man|girl|boy)\b/.exec(c)?.[1];
+    const seat = /\b(chair|stool|bench|sofa)\b/.exec(c)?.[1];
+    const who = need(person ? new RegExp(`^${person}$`) : /^(woman|man|girl|boy)$/, person ?? 'woman', person ?? 'woman', out);
+    const chair = need(seat ? new RegExp(`^${seat}$`) : /^(chair|stool|bench|sofa)$/, seat ?? 'chair', seat ?? 'chair', out);
     out.push({
       op: 'use',
       id: who,
