@@ -131,6 +131,9 @@ export class FigureView {
     scale = 1,
     /** Its outlines' thickness, times this (the first-person arms, a hand's breadth from the eye, draw them thin). */
     readonly inkScale = 1,
+    /** Near, a cel figure also asks for its quicker coarse model, to show until the full one comes. Off for one never
+     *  seen far off (the first-person arms): it keeps its stand-in until then, and no coarse model is made for it. */
+    coarseFallback = true,
   ) {
     // its idle loop and blinks start where its id says: the same on every screen
     this.animator = new Animator(fig, makeRng(hash32(id, 'animator')));
@@ -146,7 +149,7 @@ export class FigureView {
       let coarse = style === 'cel' && distance > coarseFrom(figureSize(fig, scale));
       let s = style === 'cel' ? sculptFor(fig.key, distance, coarse, true) : null;
       // near but only the coarse level ready yet: show that until the full one comes
-      if (style === 'cel' && !s && !coarse) {
+      if (style === 'cel' && !s && !coarse && coarseFallback) {
         s = sculptFor(fig.key, distance, true, true);
         if (s) coarse = true;
       }

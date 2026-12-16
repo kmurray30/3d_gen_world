@@ -161,7 +161,7 @@ export class SceneView {
     sun.position.set(-6, 10, 7);
     this.scene.add(fill, sun);
     // the first-person arms get the same two lights (a directional light shines the same way wherever it is)
-    this.arms = new FirstPersonArms(this.shadowTex, [fill.clone(), sun.clone()]);
+    this.arms = new FirstPersonArms(this.camera, this.shadowTex, [fill.clone(), sun.clone()]);
     this.effects = new ParticleSystem(this.scene);
     this.bubbles = new BubbleLayer(hudRoot ?? document.body);
 
@@ -622,7 +622,7 @@ export class SceneView {
       this.nameTags?.update(this.camera, this.labelModel, [...this.figures.keys(), ...this.views.keys()], w, h);
     }
     this.renderer.render(this.scene, this.camera);
-    this.arms.render(this.renderer, this.camera, this.scene.fog);
+    this.arms.render(this.renderer, this.scene.fog);
   }
 
   /**
@@ -631,7 +631,16 @@ export class SceneView {
    * `moving` sways them with the walk.
    */
   updateHands(show: boolean, moving: boolean, cam: CameraPose, dt: number): void {
-    this.arms.update(this.avatarEntity, this.look, show, moving, cam, this.camera, dt);
+    this.arms.update(this.avatarEntity, this.look, show, moving, cam, dt);
+  }
+
+  /**
+   * Whether the player's own arms (first person), or what their hands hold, are drawn at a screen point
+   * (normalised device coords): they are drawn over everything, so a click or a tap there is on them, and must not
+   * reach what they hide (pickPart looks only at the world).
+   */
+  handsCover(ndcX: number, ndcY: number): boolean {
+    return this.arms.covers(ndcX, ndcY);
   }
 
   /** Entity under a screen point (normalised device coords), nearest first. */

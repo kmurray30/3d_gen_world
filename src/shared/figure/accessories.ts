@@ -534,33 +534,45 @@ export const HELD_KINDS = [
 ] as const;
 export type HeldKind = (typeof HELD_KINDS)[number];
 
-/** How far a thing carried at the side leans forward of straight down from the fist (degrees). */
-const CARRY = 25;
+/**
+ * How far a thing carried at the side leans out from straight down from the fist, away from the body (degrees). Out,
+ * as the fist is turned: an arm raised beside the head (wave, cheer, yawn) turns the lean in toward the head, so the
+ * less of it the better there, and leaning it back instead takes it into the hip and seat with the hands on the hips.
+ */
+const CARRY = 15;
 
 /** Something in a hand. side 'R' (default) or 'L'. */
 export function held(kind: HeldKind, color?: string, side: 'L' | 'R' = 'R'): Extra {
   return (p, d) => {
     const H = d.H, a = d.aw;
     const hand = `hand${side}`;
+    // a hand's frame is turned, never mirrored (a pair mirrors only where it is and its turns), so its x points the
+    // figure's +x in both hands: out from the body in the left, in toward it in the right. `s * x` is x metres out
+    const s = side === 'L' ? 1 : -1;
     const c = (fallback: string) => col(color ?? fallback);
     const add = (shape: Parameters<Parts['add']>[0]['shape'], size: Vec3, at: Vec3, o: Partial<Parameters<Parts['add']>[0]> = {}) =>
       p.add({ name: nm(`held_${kind.replace(/\s+/g, '_')}`), parent: hand, at, shape, size, color: c('#8a5a35'), layer: 4, ...o });
     // a long thing held upright through the fist, extending up `up` and down `down` metres
     const upright = (up: number, down: number, thick: number, colr: string) => add('capsule', [thick, up + down, thick], [0, (up - down) / 2, a * 0.35], { color: colr });
-    // a thing pointing down and forward from the fist (carried at the side): its top end is in the fist, near the
-    // front, and it leans CARRY degrees forward of straight down. `along(t, ahead, x)` is the point t metres down it
-    // from that end (and `ahead` metres off it, forward, and `x` across), where what is fixed to it goes
-    const lean = CARRY / TO_DEG, ly = Math.cos(lean), lz = Math.sin(lean); // it runs along (0, -ly, lz)
-    const along = (t: number, ahead = 0, x = 0): Vec3 => [x, a * 0.15 - t * ly + ahead * lz, a * 0.35 + t * lz + ahead * ly];
-    const tilt = (z = 0): Vec3 => [-CARRY, 0, z];
+    // a thing pointing down and out from the fist (carried at the side): its top end is in the fist, near the front,
+    // and it leans CARRY degrees out from straight down, away from the body. Not forward: a fist brought up to the
+    // face (think, scared) turns its front to the face, and a tool leaning forward goes into the head.
+    // `along(t, out)` is the point t metres down it from that end (and `out` metres off its outer side, square to it),
+    // where what is fixed to it goes; `tilt(z)` turns a thing as the tool is turned, then z degrees on about the
+    // fist's forward axis (mirrored for the side, as the lean is)
+    const lean = CARRY / TO_DEG, ly = Math.cos(lean), lx = Math.sin(lean); // it runs along (s * lx, -ly, 0)
+    const along = (t: number, out = 0): Vec3 => [s * (t * lx + out * ly), a * 0.15 - t * ly + out * lx, a * 0.35];
+    const tilt = (z = 0): Vec3 => [0, 0, s * (CARRY + z)];
     const carried = (len: number, thick: number, colr: string, shape: 'box' | 'capsule' = 'capsule') =>
       add(shape, [thick, len, thick * (shape === 'box' ? 0.25 : 1)], along(len / 2), { color: colr, srot: tilt() });
     const atHand: Vec3 = [0, -a * 0.6, a * 0.5];
+    // the point t metres along a thing that comes out of the fist at `from`, leaning `deg` degrees forward of straight up
+    const outFrom = (from: Vec3, deg: number, t: number): Vec3 => [from[0], from[1] + t * Math.cos(deg / TO_DEG), from[2] + t * Math.sin(deg / TO_DEG)];
     switch (kind) {
       case 'sword':
         carried(H * 0.42, a * 0.55, c('silver'), 'box');
-        // the guard, just below the fist
-        add('box', [a * 2, a * 0.3, a * 0.4], along(a * 1.2), { color: col('gold'), srot: tilt() });
+        // the guard, just below the fist (no wider: a hand waved beside the head puts its ends in the head)
+        add('box', [a * 1.6, a * 0.3, a * 0.4], along(a * 1.2), { color: col('gold'), srot: tilt() });
         break;
       case 'knife':
         carried(H * 0.12, a * 0.4, c('silver'), 'box');
@@ -592,11 +604,14 @@ export function held(kind: HeldKind, color?: string, side: 'L' | 'R' = 'R'): Ext
         if (kind === 'mop') add('ball', [a * 1.8, a * 1.5, a * 1.5], [0, -tall * 0.35 - a * 0.5, a * 0.35], { color: col('white') });
         if (kind === 'rake') add('box', [a * 3, a * 0.3, a * 0.6], [0, -tall * 0.35, a * 0.35], { color: col('iron') });
         if (kind === 'shovel') add('box', [a * 1.6, a * 2, a * 0.2], [0, -tall * 0.35 - a, a * 0.35], { color: col('iron'), round: 0.6 });
-        if (kind === 'flag') add('box', [a * 5, a * 3.2, a * 0.1], [a * 2.6, tipY - a * 1.5, a * 0.35], { color: c('red') });
+        // a flag's cloth flies out from the pole away from the body, clear of the bearer's head
+        if (kind === 'flag') add('box', [a * 5, a * 3.2, a * 0.1], [s * a * 2.6, tipY - a * 1.5, a * 0.35], { color: c('red') });
         if (kind === 'sign') add('box', [a * 6, a * 4, a * 0.2], [0, tipY, a * 0.35], { color: col('white') });
         if (kind === 'torch') add('cyl', [a * 0.9, a * 1.4, a * 0.9], [0, tipY + a * 0.5, a * 0.35], { taper: 0, color: col('fire'), role: 'glow', noInk: true });
         if (kind === 'net') add('torus', [a * 3, a * 3, a * 0.2], [0, tipY + a, a * 0.35], { color: col('white'), tube: 0.08 });
-        if (kind === 'cane') add('torus', [a * 1.6, a * 1.6, a * 0.3], [a * 0.6, tipY, a * 0.35], { color: c('wood'), tube: 0.2 });
+        // a cane's crook curls forward over the fist, the same in either hand: out to the side it goes into the head
+        // when the hand is raised beside it, and in toward the body it goes into the hip
+        if (kind === 'cane') add('torus', [a * 1.6, a * 1.6, a * 0.3], [0, tipY, a * 0.95], { color: c('wood'), tube: 0.2, srot: [0, 90, 0] });
         break;
       }
       case 'wand':
@@ -632,8 +647,18 @@ export function held(kind: HeldKind, color?: string, side: 'L' | 'R' = 'R'): Ext
       case 'map':
       case 'letter':
       case 'scroll':
-        // held up in front of the fist, against its front
-        add(kind === 'scroll' ? 'cyl' : 'box', kind === 'phone' ? [a * 1.0, a * 1.8, a * 0.2] : kind === 'scroll' ? [a * 0.8, a * 3, a * 0.8] : [a * 2.4, a * 3, a * 0.4], [0, -a * 0.4, kind === 'phone' ? a * 0.8 : kind === 'scroll' ? a * 0.85 : a * 1.2], { color: c(kind === 'book' ? 'red' : kind === 'clipboard' ? 'wood' : kind === 'phone' ? 'black' : 'paper'), srot: kind === 'scroll' ? [0, 0, 90] : [-20, 0, 0] });
+        // against the front of the fist: off the leg beside it, and as little as can be in the hip a hand is put on
+        // or the face a hand comes up to (wave, think, scared). Nothing lies across the fist: one end would go into
+        // the leg beside the hand, or into the head beside a waving one. A short scroll stands upright on the front
+        // of the fist and a little out, held round its middle (a longer one, or one further in, goes into the hip a
+        // hand is put on, the face a hand comes up to and the arms folded across it; further out, into the head
+        // beside a waving hand); a phone stands upright on the front of the fist, turned a little out, mostly above
+        // it (leaning back, its top is in the wrist); a book (a clipboard, a map, a letter) hangs below the fist from
+        // its top edge, its face turned a little out and its foot tipped forward, where a hand raised to the face or
+        // waved beside the head puts least of it in the head
+        if (kind === 'scroll') add('cyl', [a * 0.8, a * 2.4, a * 0.8], [s * a * 0.3, -a * 0.1, a * 0.85], { color: c('paper') });
+        else if (kind === 'phone') add('box', [a * 1.0, a * 1.8, a * 0.2], [0, a * 0.2, a * 0.6], { color: c('black'), srot: [0, s * 20, 0] });
+        else add('box', [a * 2.4, a * 3, a * 0.4], [-s * a * 0.3, -a * 1.5, a * 1.1], { color: c(kind === 'book' ? 'red' : kind === 'clipboard' ? 'wood' : 'paper'), srot: [-10, s * 20, 0] });
         break;
       case 'mic':
         // up and forward out of the fist, the head at its top
@@ -642,10 +667,16 @@ export function held(kind: HeldKind, color?: string, side: 'L' | 'R' = 'R'): Ext
         break;
       case 'cup':
       case 'trophy':
-      case 'icecream':
-        add('cyl', [a * 1.1, a * 1.4, a * 1.1], [0, a * 0.2, a * 1.0], { taper: kind === 'icecream' ? 0 : 1.15, srot: kind === 'icecream' ? [180, 0, 0] : undefined, color: c(kind === 'trophy' ? 'gold' : kind === 'icecream' ? 'tan' : 'white') });
-        if (kind === 'icecream') add('ball', [a * 1.2, a * 1.2, a * 1.2], [0, a * 1.2, a * 1.0], { color: col('pink') });
+        add('cyl', [a * 1.1, a * 1.4, a * 1.1], [0, a * 0.2, a * 1.0], { taper: 1.15, color: c(kind === 'trophy' ? 'gold' : 'white') });
         break;
+      case 'icecream': {
+        // the cone's point in the top front of the fist, leaning forward off the wrist, the scoop on its rim (any
+        // lower in the fist and a hand put on the hip puts the cone in the hip)
+        const tip: Vec3 = [0, 0, a * 0.45];
+        add('cyl', [a * 1.1, a * 1.4, a * 1.1], outFrom(tip, 35, a * 0.7), { taper: 0, srot: [180 + 35, 0, 0], color: c('tan') });
+        add('ball', [a * 1.2, a * 1.2, a * 1.2], outFrom(tip, 35, a * 1.7), { color: col('pink') });
+        break;
+      }
       case 'ball':
         add('ball', [a * 2.6, a * 2.6, a * 2.6], [0, -a * 0.3, a * 1.4], { color: c('red') });
         break;
@@ -658,14 +689,18 @@ export function held(kind: HeldKind, color?: string, side: 'L' | 'R' = 'R'): Ext
       case 'gavel': {
         const len = H * (kind === 'bat' || kind === 'club' ? 0.45 : 0.3);
         carried(len, a * (kind === 'club' ? 0.8 : 0.4), c(kind === 'wrench' ? 'steel' : 'wood'));
-        // the head across the handle's far end (an axe's blade off to one side of it)
+        // the head across the handle's far end; an axe's blade on its outer side, its base along the handle's end and
+        // its point out square to it, away from the body in either hand
         if (kind === 'hammer' || kind === 'gavel') add('box', [a * 0.9, a * 1.8, a * 0.9], along(len - a * 0.45), { color: col(kind === 'gavel' ? 'darkwood' : 'iron'), srot: tilt(90) });
-        if (kind === 'axe') add('wedge', [a * 1.8, a * 1.6, a * 0.25], along(len - a * 0.7, 0, a * 0.8), { color: col('silver'), srot: tilt(-90) });
+        if (kind === 'axe') add('wedge', [a * 1.8, a * 1.6, a * 0.25], along(len - a * 0.9, a * 0.8), { color: col('silver'), srot: tilt(-90) });
         if (kind === 'pickaxe') add('capsule', [a * 0.4, a * 4, a * 0.4], along(len - a * 0.2), { color: col('iron'), srot: tilt(90) });
         break;
       }
       case 'shield':
-        add('cyl', [H * 0.28, a * 0.3, H * 0.3], [a * 0.6, -a * 0.6, a * 0.5], { srot: [90, 0, 90], segs: 6, color: c('navy') });
+        // on the fist's outer side, away from the body in either hand, the fist gripping it from behind: on the inner
+        // side it is in the hip with the arm hanging, and deep in the belly and the upper arm as the arm folds in
+        // (think, stomp)
+        add('cyl', [H * 0.28, a * 0.3, H * 0.3], [s * a * 0.6, -a * 0.6, a * 0.5], { srot: [90, 0, s * 90], segs: 6, color: c('navy') });
         break;
       case 'spatula':
       case 'pan':
@@ -673,9 +708,10 @@ export function held(kind: HeldKind, color?: string, side: 'L' | 'R' = 'R'): Ext
       case 'magnifier': {
         const len = H * 0.16;
         carried(len, a * 0.3, col(kind === 'racket' ? 'white' : 'black'));
-        // the head carries on past the handle's end, flat along it (a pan's too, like a frying pan's)
+        // the head carries on past the handle's end, flat along it and facing forward (a pan's too, its disc in the
+        // plane the handle leans in, like a frying pan's)
         const past = kind === 'pan' ? a * 1.45 : kind === 'racket' ? a * 1.6 : kind === 'magnifier' ? a * 0.85 : a * 0.95;
-        add(kind === 'pan' ? 'cyl' : kind === 'magnifier' ? 'torus' : kind === 'racket' ? 'torus' : 'box', kind === 'pan' ? [a * 3, a * 0.5, a * 3] : kind === 'racket' ? [a * 2.6, a * 3.4, a * 0.25] : kind === 'magnifier' ? [a * 1.8, a * 1.8, a * 0.3] : [a * 1.6, a * 2, a * 0.15], along(len + past), { color: c(kind === 'pan' ? 'iron' : kind === 'racket' ? 'red' : kind === 'magnifier' ? 'gold' : 'silver'), tube: 0.12, srot: kind === 'pan' ? [90 - CARRY, 0, 0] : tilt() });
+        add(kind === 'pan' ? 'cyl' : kind === 'magnifier' ? 'torus' : kind === 'racket' ? 'torus' : 'box', kind === 'pan' ? [a * 3, a * 0.5, a * 3] : kind === 'racket' ? [a * 2.6, a * 3.4, a * 0.25] : kind === 'magnifier' ? [a * 1.8, a * 1.8, a * 0.3] : [a * 1.6, a * 2, a * 0.15], along(len + past), { color: c(kind === 'pan' ? 'iron' : kind === 'racket' ? 'red' : kind === 'magnifier' ? 'gold' : 'silver'), tube: 0.12, srot: kind === 'pan' ? [90, 0, 0] : tilt() });
         break;
       }
       case 'guitar': {
@@ -695,11 +731,13 @@ export function held(kind: HeldKind, color?: string, side: 'L' | 'R' = 'R'): Ext
         add('box', [a * 0.4, T * 0.45, a * 0.3], [d.tw * 0.85, T * 0.98, z + a * 0.3], { parent: 'torso', srot: [0, 0, 70], color: col('#2a1a10') });
         break;
       }
-      case 'trumpet':
-        add('cyl', [a * 0.4, H * 0.18, a * 0.4], [0, a * 0.8, a * 1.6], { srot: [70, 0, 0], color: c('brass') });
-        // the bell on the end of the tube, flaring away from the mouth
-        add('cyl', [a * 1.4, a * 1.2, a * 1.4], [0, a * 0.8 + (H * 0.09 + a * 0.55) * Math.cos(70 / TO_DEG), a * 1.6 + (H * 0.09 + a * 0.55) * Math.sin(70 / TO_DEG)], { taper: 0.3, srot: [-110, 0, 0], color: c('brass') });
+      case 'trumpet': {
+        // the tube out of the fist, its mouth end in it, and the bell on its far end, flaring away from the mouth
+        const mouth: Vec3 = [0, a * 0.27, a * 0.14];
+        add('cyl', [a * 0.4, H * 0.18, a * 0.4], outFrom(mouth, 70, H * 0.09), { srot: [70, 0, 0], color: c('brass') });
+        add('cyl', [a * 1.4, a * 1.2, a * 1.4], outFrom(mouth, 70, H * 0.18 + a * 0.55), { taper: 0.3, srot: [-110, 0, 0], color: c('brass') });
         break;
+      }
       case 'camera':
       case 'compass':
         add('box', [a * 2.2, a * 1.5, a * 1.2], atHand, { color: c(kind === 'camera' ? 'black' : 'gold') });
@@ -710,17 +748,25 @@ export function held(kind: HeldKind, color?: string, side: 'L' | 'R' = 'R'): Ext
         for (let i = 0; i < 4; i++) add('ball', [a * 0.9, a * 0.9, a * 0.9], [Math.cos(i * 1.6) * a * 0.6, a * 1.6, a * 0.8 + Math.sin(i * 1.6) * a * 0.6], { color: col(['red', 'pink', 'yellow', 'white'][i]) });
         break;
       case 'bow':
-        add('torus', [a * 1.2, H * 0.5, a * 0.25], [a * 0.3, 0, a * 0.8], { color: c('wood'), tube: 0.15, srot: [0, 90, 0] });
+        // upright in front of the fist, its curve running fore and aft, the same in either hand
+        add('torus', [a * 1.2, H * 0.5, a * 0.25], [0, 0, a * 0.8], { color: c('wood'), tube: 0.15, srot: [0, 90, 0] });
         break;
       case 'fishing rod':
       case 'whip':
       case 'lasso':
       case 'hose':
-      case 'leash':
-        add('capsule', [a * 0.2, H * 0.6, a * 0.2], [0, H * 0.2, a * 2.5], { srot: [50, 0, 0], color: c(kind === 'hose' ? 'green' : kind === 'fishing rod' ? 'darkgray' : 'brown') });
+      case 'leash': {
+        // its butt end in the top front of the fist, leaning up and forward clear of the forearm (any lower in the fist
+        // and a hand put on the hip puts it in the hip)
+        const butt: Vec3 = [0, 0, a * 0.35];
+        add('capsule', [a * 0.2, H * 0.6, a * 0.2], outFrom(butt, 50, H * 0.3), { srot: [50, 0, 0], color: c(kind === 'hose' ? 'green' : kind === 'fishing rod' ? 'darkgray' : 'brown') });
         // the loop, flat, hung off the rope's far end
-        if (kind === 'lasso') add('torus', [a * 3, a * 3, a * 0.2], [0, H * 0.2 + H * 0.3 * Math.cos(50 / TO_DEG), a * 2.5 + H * 0.3 * Math.sin(50 / TO_DEG) + a * 1.45], { color: c('tan'), tube: 0.06, srot: [90, 0, 0] });
+        if (kind === 'lasso') {
+          const end = outFrom(butt, 50, H * 0.6);
+          add('torus', [a * 3, a * 3, a * 0.2], [end[0], end[1], end[2] + a * 1.45], { color: c('tan'), tube: 0.06, srot: [90, 0, 0] });
+        }
         break;
+      }
       case 'blaster':
         add('box', [a * 0.8, a * 1.0, a * 3.2], [0, -a * 0.3, a * 1.8], { color: c('silver') });
         break;
@@ -738,7 +784,8 @@ export function held(kind: HeldKind, color?: string, side: 'L' | 'R' = 'R'): Ext
         break;
       case 'skateboard':
       case 'surfboard':
-        add('capsule', [a * (kind === 'surfboard' ? 4 : 2.4), H * (kind === 'surfboard' ? 1.0 : 0.45), a * 0.4], [a * 0.5, kind === 'surfboard' ? H * 0.1 : -a, -a * 0.6], { color: c(kind === 'surfboard' ? 'cyan' : 'red') });
+        // behind the fist, standing out from it away from the leg
+        add('capsule', [a * (kind === 'surfboard' ? 4 : 2.4), H * (kind === 'surfboard' ? 1.0 : 0.45), a * 0.4], [s * a * 0.5, kind === 'surfboard' ? H * 0.1 : -a, -a * 0.6], { color: c(kind === 'surfboard' ? 'cyan' : 'red') });
         break;
     }
   };

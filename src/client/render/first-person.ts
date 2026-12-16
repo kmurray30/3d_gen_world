@@ -7,6 +7,13 @@ import { ARM_SWAY, armStance, armsFigure, hasArms } from './figure/arm-stance';
 
 /** Their outlines a fifth as thick as the figure's own: about 3 pixels a hand's breadth from the eye. */
 const INK = 0.2;
+/**
+ * Seconds a new screen shape (aspect and field of view) must hold before the stance is worked out again for it. The
+ * stance is checked clear only at the shape it was worked out for, so it is worked out for the exact shape; but a
+ * window being dragged to a new size changes shape every frame, and only the shape it ends at needs a stance (each
+ * is milliseconds of work).
+ */
+export const SETTLE = 0.2;
 
 /**
  * First person: the player's own arms, and whatever their hands hold, at the bottom of the view like any game's.
@@ -20,9 +27,14 @@ export class FirstPersonArms {
   private readonly holder = new THREE.Group();
   private readonly bob = new THREE.Group();
   private readonly rig = new THREE.Group();
+  private readonly ray = new THREE.Raycaster();
+  private readonly ahead = new THREE.Vector3();
   private view: FigureView | null = null;
   /** The screen shape and field of view the stance was worked out for ('' none yet). */
   private stanceFor = '';
+  /** The screen shape and field of view at the last update, and how long (seconds) the screen has kept them. */
+  private shape = '';
+  private steady = 0;
   private stancePose: Entity['pose'] = {};
   private clock = 0;
   private phase = 0;
@@ -30,8 +42,10 @@ export class FirstPersonArms {
   private sway = 0;
   private lastYaw: number | null = null;
 
-  /** `lights`: copies of the world's lights on the 3D figures, so the arms are lit like the rest of the avatar. */
+  /** `camera`: the world's, which the arms ride; `lights`: copies of the world's lights on the 3D figures, so the
+   *  arms are lit like the rest of the avatar. */
   constructor(
+    private readonly camera: THREE.PerspectiveCamera,
     private readonly shadowTex: THREE.Texture,
     lights: THREE.Light[],
   ) {
@@ -46,7 +60,11 @@ export class FirstPersonArms {
    * Show the arms of `avatar` (when `show`, and it has a person's arms) in the look of the world (the paper and the
    * sprites looks use folded paper), swaying with the walk while `moving`.
    */
-  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, camera: THREE.PerspectiveCamera, dt: number): void {
+  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, dt: number): void {
+    // the screen's shape is watched while the arms are hidden too, so they come back in the stance for it
+    const shape = `${this.camera.aspect}|${this.camera.fov}`;
+    this.steady = shape === this.shape ? this.steady + dt : 0;
+    this.shape = shape;
     const person = show && avatar ? figureFor(avatar.word) : null;
     if (!avatar || !person || !hasArms(person)) {
       this.holder.visible = false;
@@ -64,18 +82,19 @@ export class FirstPersonArms {
     if (!this.view) {
       // the cel look's sculptor looks a figure up by its key
       registerFigure(fig);
-      this.view = new FigureView('player-arms', fig, style, this.shadowTex, 0, 1, INK);
+      // never far off, so never in its coarse cel model (not even while the full one is made: it would be
+      // sculpted for nothing)
+      this.view = new FigureView('player-arms', fig, style, this.shadowTex, 0, 1, INK, false);
       this.view.noShadow = true;
       this.view.still = true;
       this.rig.add(this.view.root);
       this.stanceFor = '';
     }
-    // the stance for this screen's shape (in twentieths, so a window being dragged wider does not rework it every
-    // frame) and field of view
-    const shape = `${Math.round(camera.aspect * 20)}|${camera.fov}`;
-    if (shape !== this.stanceFor) {
+    // the stance for the screen's exact shape and field of view: at once when there is none, else once a new shape
+    // has held for SETTLE (see there)
+    if (shape !== this.stanceFor && (!this.stanceFor || this.steady >= SETTLE)) {
       this.stanceFor = shape;
-      const stance = armStance(person, { aspect: camera.aspect, fov: camera.fov, near: camera.near });
+      const stance = armStance(person, { aspect: this.camera.aspect, fov: this.camera.fov, near: this.camera.near });
       this.stancePose = stance.pose;
       this.rig.scale.setScalar(stance.scale);
       this.rig.rotation.set(0, Math.PI, 0);
@@ -102,16 +121,101 @@ export class FirstPersonArms {
     this.holder.visible = true;
   }
 
+  /**
+   * Whether the arms, or what their hands hold, are drawn at a point of the screen (normalised device coords): a
+   * click or a tap there is on them, not on what they hide. Looked for where they are drawn: riding the camera as
+   * it is now, swaying as they are now, their ink outline taken in. A ray at the cel look's skin bends each of its
+   * thousands of corners by their bones, milliseconds of work: fine for a click, too slow to do every frame.
+   */
+  covers(ndcX: number, ndcY: number): boolean {
+    if (!this.holder.visible) return false;
+    this.ride();
+    this.scene.updateMatrixWorld();
+    this.ray.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
+    // nothing nearer than the near plane is drawn (a long handle reaching back past the eye is cut off there)
+    const ahead = this.ray.ray.direction.dot(this.camera.getWorldDirection(this.ahead));
+    const hits = this.ray.intersectObject(this.scene, true).filter((h) => drawn(h.object, h.face?.materialIndex));
+    this.scene.traverse((o) => {
+      const ink = inkOf(o);
+      if (ink && drawn(o)) ink.raycast(this.ray, hits);
+    });
+    return hits.some((h) => h.distance * ahead >= this.camera.near);
+  }
+
   /** Draw the arms over what is already drawn, riding the camera exactly (its shake included). */
-  render(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera, fog: THREE.Scene['fog']): void {
+  render(renderer: THREE.WebGLRenderer, fog: THREE.Scene['fog']): void {
     if (!this.holder.visible) return;
-    this.holder.position.copy(camera.position);
-    this.holder.quaternion.copy(camera.quaternion);
+    this.ride();
     this.scene.fog = fog;
     const auto = renderer.autoClear;
     renderer.autoClear = false;
     renderer.clearDepth();
-    renderer.render(this.scene, camera);
+    renderer.render(this.scene, this.camera);
     renderer.autoClear = auto;
   }
+
+  /** Bring the arms to where the camera is now. */
+  private ride(): void {
+    this.holder.position.copy(this.camera.position);
+    this.holder.quaternion.copy(this.camera.quaternion);
+  }
+}
+
+/**
+ * Whether what a ray hit (in the material at `index`) is drawn. three's raycaster also hits what is not: the ground
+ * shadow the arms go without (hidden by its own `visible`), a hidden part, and the cel figure's pick box (a box round
+ * the whole figure in a material that never draws); and it takes in a metre round every line, so only meshes count
+ * (origami's creases lie on the folds they crease).
+ */
+function drawn(object: THREE.Object3D, index = 0): boolean {
+  const mesh = object as THREE.Mesh;
+  if (!mesh.isMesh) return false;
+  const mat = Array.isArray(mesh.material) ? mesh.material[index] : mesh.material;
+  if (!mat?.visible) return false;
+  for (let o: THREE.Object3D | null = mesh; o; o = o.parent) if (!o.visible) return false;
+  return true;
+}
+
+/** The ink outlines a ray has been cast at, as it sees them (see inkOf). */
+const inks = new WeakMap<THREE.SkinnedMesh, THREE.SkinnedMesh>();
+
+/**
+ * The cel look's ink outline as a ray sees it, where the object is one (else null). The outline is drawn from a
+ * skinned mesh whose shader, once a corner is skinned, pushes it out along its skinned normal by the ink's width: a
+ * ray at the mesh itself finds only the skin under the ink, and passes through the ink round its edge. Skinning moves
+ * a corner and its normal by the same matrices, so the corner pushed out before skinning lands where the shader draws
+ * it: the stand-in is the mesh's own corners pushed out so, bound to its bones, made the first time a ray is cast at
+ * it and placed where the mesh is each time.
+ */
+function inkOf(object: THREE.Object3D): THREE.SkinnedMesh | null {
+  const mesh = object as THREE.SkinnedMesh;
+  if (!mesh.isSkinnedMesh || Array.isArray(mesh.material)) return null;
+  // the ink's width is only in the shader hook that hands it to the shader (cel.ts's outline material)
+  const hooks = mesh.material.userData.shaderHooks as { key: string; hook: (shader: unknown) => void }[] | undefined;
+  const outline = hooks?.find((h) => h.key === 'cel-outline');
+  if (!outline) return null;
+  let ink = inks.get(mesh);
+  if (!ink) {
+    const shader = { uniforms: {} as Record<string, { value: number }>, vertexShader: '', fragmentShader: '' };
+    outline.hook(shader);
+    const width = shader.uniforms.uOutline.value;
+    const src = mesh.geometry;
+    const pos = src.getAttribute('position'), normal = src.getAttribute('normal');
+    const out = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) for (let k = 0; k < 3; k++) out[i * 3 + k] = pos.getComponent(i, k) + normal.getComponent(i, k) * width;
+    const geo = new THREE.BufferGeometry();
+    geo.setIndex(src.index);
+    geo.setAttribute('position', new THREE.BufferAttribute(out, 3));
+    geo.setAttribute('skinIndex', src.getAttribute('skinIndex'));
+    geo.setAttribute('skinWeight', src.getAttribute('skinWeight'));
+    // seen from either side: the outline is drawn from its back faces
+    ink = new THREE.SkinnedMesh(geo, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    ink.bind(mesh.skeleton, mesh.bindMatrix);
+    // the mesh's own sphere round everything it can reach (with room for the ink), or one made for the stand-in
+    ink.boundingSphere = mesh.boundingSphere;
+    inks.set(mesh, ink);
+  }
+  ink.matrixWorld.copy(mesh.matrixWorld);
+  ink.bindMatrixInverse.copy(mesh.bindMatrixInverse);
+  return ink;
 }

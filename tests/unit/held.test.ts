@@ -1,7 +1,8 @@
 /**
- * What a person holds is in their hand: every piece of it touches the hand, or a piece that does (a sword's blade
- * comes out of the fist, a hammer's head is on the end of its handle, a spatula's blade on the end of its).
- * First person shows the hands big, so a tool a few centimetres off its hand shows.
+ * What a person holds is in their hand: every piece of it touches the hand it hangs off, or a piece that does (a
+ * sword's blade comes out of the fist, a hammer's head is on the end of its handle, a spatula's blade on the end of
+ * its). Touching the forearm is not holding: a book resting on the wrist, or a rod running through it, is a few
+ * centimetres off the fist. First person shows the hands big, so a tool a few centimetres off its hand shows.
  */
 import { describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
@@ -12,7 +13,6 @@ import type { Figure, Vec3 } from '../../src/shared/figure/types';
 
 /** Slung on the body, not held in a hand. */
 const ON_BODY = new Set(['guitar', 'violin']);
-const ARMS = ['armL', 'armR', 'foreL', 'foreR', 'handL', 'handR'];
 /** How far apart two pieces may be and still count as touching, metres on a person 1.7 m tall. */
 const TOUCH = 0.01;
 
@@ -43,8 +43,9 @@ function apart(A: Vec3[], B: Vec3[]): number {
   return sure;
 }
 
-/** The pieces of `pieces` that no chain of touching pieces joins to the arms, each with how far off it is. */
-function loose(fig: Figure, pieces: string[]): { name: string; off: number }[] {
+/** The pieces that no chain of touching pieces joins to the hand they hang off (`pieces` maps each to its hand),
+ *  each with how far off it is. */
+function loose(fig: Figure, pieces: Map<string, string>): { name: string; off: number }[] {
   const frames = solve(fig);
   const touch = TOUCH * ((fig.heightM ?? 1.7) / 1.7);
   const pts = new Map<string, Vec3[]>();
@@ -52,33 +53,40 @@ function loose(fig: Figure, pieces: string[]): { name: string; off: number }[] {
     const f = frames.get(p.name)!;
     pts.set(p.name, shapePoints(p).map((q) => add(f.T, apply(f.R, q))));
   }
-  const joined = new Set(ARMS);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const n of pieces) {
-      if (joined.has(n)) continue;
-      for (const j of joined) {
-        if (apart(pts.get(n)!, pts.get(j)!) < touch) {
-          joined.add(n);
-          grew = true;
-          break;
+  const off: { name: string; off: number }[] = [];
+  for (const hand of new Set(pieces.values())) {
+    const mine = [...pieces.keys()].filter((n) => pieces.get(n) === hand);
+    const joined = new Set([hand]);
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const n of mine) {
+        if (joined.has(n)) continue;
+        for (const j of joined) {
+          if (apart(pts.get(n)!, pts.get(j)!) < touch) {
+            joined.add(n);
+            grew = true;
+            break;
+          }
         }
       }
     }
+    for (const name of mine.filter((n) => !joined.has(n))) off.push({ name, off: Math.min(...[...joined].map((j) => apart(pts.get(name)!, pts.get(j)!))) });
   }
-  return pieces
-    .filter((n) => !joined.has(n))
-    .map((name) => ({ name, off: Math.min(...[...joined].map((j) => apart(pts.get(name)!, pts.get(j)!))) }));
+  return off;
 }
 
-/** The parts hanging off a hand. */
-function inHands(fig: Figure, pick: (name: string) => boolean): string[] {
+/** The parts hanging off a hand, each with the hand. */
+function inHands(fig: Figure, pick: (name: string) => boolean): Map<string, string> {
   const parent = new Map(fig.parts.map((p) => [p.name, p.parent]));
-  const inHand = (n: string): boolean => {
-    for (let p = parent.get(n); p; p = parent.get(p)) if (p === 'handL' || p === 'handR') return true;
-    return false;
+  const handOf = (n: string): string | undefined => {
+    for (let p = parent.get(n); p; p = parent.get(p)) if (p === 'handL' || p === 'handR') return p;
   };
-  return fig.parts.filter((p) => pick(p.name) && inHand(p.name)).map((p) => p.name);
+  const out = new Map<string, string>();
+  for (const p of fig.parts) {
+    const hand = pick(p.name) ? handOf(p.name) : undefined;
+    if (hand) out.set(p.name, hand);
+  }
+  return out;
 }
 
 describe('held things', () => {
@@ -96,7 +104,7 @@ describe('held things', () => {
         for (const side of ['R', 'L'] as const) {
           const fig = who('held test', { ...o, acc: [held(kind, undefined, side)] });
           const pieces = inHands(fig, (n) => n.startsWith('held_'));
-          expect(pieces.length, `${kind} in the ${side} hand`).toBeGreaterThan(0);
+          expect([...pieces.values()], `${kind} in the ${side} hand`).toContain(`hand${side}`);
           for (const p of loose(fig, pieces)) off.push(`${kind} (${side}): ${p.name} ${(p.off * 100).toFixed(1)} cm off`);
         }
       }
@@ -111,7 +119,7 @@ describe('held things', () => {
       const fig = getFigure(key);
       if (!fig || fig.rig !== 'biped') continue;
       const pieces = inHands(fig, (name) => name.startsWith('held_'));
-      if (!pieces.length) continue;
+      if (!pieces.size) continue;
       n++;
       for (const p of loose(fig, pieces)) off.push(`${key}: ${p.name} ${(p.off * 100).toFixed(1)} cm off`);
     }
