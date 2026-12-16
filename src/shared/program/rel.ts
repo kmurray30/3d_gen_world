@@ -24,6 +24,8 @@ import type { Structure } from '../structure/types';
 import { DEG, rotateY } from '../engine/math';
 import type { Figure } from '../figure/types';
 import { slotsOf } from '../engine/occupancy';
+import { principalExtents } from '../props/units';
+import { getFigure } from '../figure/items';
 import type { Cond, Len, Rel } from './schema';
 
 /**
@@ -369,9 +371,25 @@ export function itemExtents(e: Entity): Vec3 {
   return [h, h, h];
 }
 
-/** Whether a thing fits an anchor of an entity (only openings test it; anything fits a seat or a top). */
+/** Whether a thing fits an anchor of an entity (only openings test it; anything fits a seat or a top). A unit
+ *  taken off its owner (`cheese#slice`) is measured by its principal box, with its drawn turn removed (§2.7). */
 export function fitsAt(engine: Engine, item: Entity, host: Entity, a: FigAnchor): boolean {
-  return fitsAnchor(a, itemExtents(item), host.scale);
+  const fig = item.word.includes('#') && !item.structure ? figureOfEntity(item) : null;
+  return fitsAnchor(a, fig ? principalExtents(fig, item.scale) : itemExtents(item), host.scale);
+}
+
+/** The figure of one unit of a thing (props' `unit`, §2.7): the slice of a cheese wedge; null without one. */
+export function unitFigure(engine: Engine, item: Entity): Figure | null {
+  if (item.structure || item.word.includes('#')) return null;
+  const unit = engine.props(item)?.unit;
+  const fig = unit ? figureOfEntity(item) : null;
+  return fig && unit ? (getFigure(`${fig.key}#${unit}`) ?? null) : null;
+}
+
+/** Whether one unit of a thing fits an anchor (its principal box at the thing's scale). */
+export function unitFitsAt(engine: Engine, item: Entity, host: Entity, a: FigAnchor): boolean {
+  const u = unitFigure(engine, item);
+  return !!u && fitsAnchor(a, principalExtents(u, item.scale), host.scale);
 }
 
 /** Whether a slot of the anchor is free for `holder` (it holds or sits in one, or one is free). */
@@ -435,11 +453,11 @@ export function evalCond(engine: Engine, script: Script | null, c: Cond): boolea
     const item = entityOf(engine, script, c.fits);
     const res = resolveRef(engine, script, c.into, 'test');
     if (!item || !res.ok) return false;
-    // MERGE: with `unit`, the whole is tried first and then its unit (props' unit, §2.7); units land with props
+    // with `unit`, the whole is tried first and then one unit of it (props' unit, §2.7)
     return res.targets.some((t) => {
       if (t.k !== 'anchor') return false;
       const host = engine.world.get(t.id);
-      return !!host && freeFor(engine, item.id, t.id, t.a) && fitsAt(engine, item, host, t.a);
+      return !!host && freeFor(engine, item.id, t.id, t.a) && (fitsAt(engine, item, host, t.a) || (!!c.unit && unitFitsAt(engine, item, host, t.a)));
     });
   }
   if ('has' in c) {

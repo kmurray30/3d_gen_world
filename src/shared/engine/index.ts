@@ -27,6 +27,7 @@ import { runReach, type ReachArgs, type ReachTask } from './ik';
 import { WorldModel } from './world';
 import { turnWheels } from './wheels';
 import { Rules } from './rules';
+import { Kernel } from '../sim/kernel';
 import { Idle } from './idle';
 import { yawFacing } from './facing';
 import { YawTask } from './tasks';
@@ -79,6 +80,8 @@ export class Engine {
   readonly world: WorldModel;
   readonly scheduler: Scheduler;
   readonly rules: Rules;
+  /** Heat, water and cold (design §2.3): 10 Hz, every third logic step. */
+  readonly kernel: Kernel;
   readonly idle: Idle;
   time = 0;
   /** Run logic in fixed 1/30 s steps, however long frames are (`advance`): the server, the validation harness and
@@ -142,6 +145,7 @@ export class Engine {
       return makeTasks(action, script, this);
     });
     this.rules = new Rules(this);
+    this.kernel = new Kernel(this);
     this.idle = new Idle(this);
   }
 
@@ -870,6 +874,7 @@ export class Engine {
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
     // this tick's reservations, granted together in sorted holder id order (§1.8)
     this.occupancy.flush();
+    this.kernel.update(dt);
     this.budgetTime();
     this.idle.tick();
     for (const e of this.world.list()) {

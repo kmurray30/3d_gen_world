@@ -322,22 +322,10 @@ export const SET_ACTS: Record<string, ProgramAct> = {
       { op: 'attach', id: 'b', to: 'self', where: 'self.slot' },
     ],
     click: [
-      click(
-        { op: 'operate', id: 'self', part: 'self.lever', to: 'down' },
-        { op: 'say', id: 'self', text: 'Tick tick tick...', dur: 2.5 },
-        { op: 'wait', dur: 3 },
-        { op: 'par', do: [{ op: 'set', id: 'self.slot2', word: 'toast' }, { op: 'set', id: 'self.slot', word: 'toast' }] },
-        { op: 'operate', id: 'self', part: 'self.lever', to: 'up' },
-        { op: 'par', do: [{ op: 'anim', id: 'self.slot2', name: 'hop', times: 1 }, { op: 'anim', id: 'self.slot', name: 'hop', times: 1 }, { op: 'say', id: 'self', text: 'Ding!', dur: 1.5 }] },
-      ),
-      click(
-        { op: 'operate', id: 'self', part: 'self.lever', to: 'down' },
-        { op: 'wait', dur: 2.5 },
-        { op: 'effect', name: 'smoke', id: 'self', dur: 2 },
-        { op: 'par', do: [{ op: 'set', id: 'self.slot2', word: 'burnt toast' }, { op: 'set', id: 'self.slot', word: 'burnt toast' }] },
-        { op: 'operate', id: 'self', part: 'self.lever', to: 'up' },
-        { op: 'say', id: 'self', text: 'Ding... cough!', dur: 1.5 },
-      ),
+      // 1d: the shared toast verb works the lever, and the kernel's heat does the toasting (design §10 example 1):
+      // the first click makes toast, the second burns it
+      click({ op: 'call', verb: 'toast', roles: { self: 'self' } }),
+      click({ op: 'call', verb: 'toast', roles: { self: 'self' } }),
       click(
         { op: 'par', do: [{ op: 'remove', id: 'self.slot2', how: 'pop' }, { op: 'remove', id: 'self.slot', how: 'pop' }] },
         { op: 'spawn', ref: 'a', word: 'slice of bread', at: { rel: 'near', of: 'self', dist: 'close' } },

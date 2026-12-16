@@ -73,6 +73,11 @@ function variantFig(stock: Figure, act: ProgramAct, v: Variant): Figure {
 }
 
 /** What fails a converted act: parse, strict warnings on any variant, or a click that ends unlike v1's. */
+/** Words whose v2 clicks say other lines than v1 on purpose, and why: their says are not compared. */
+export const SAYS_DIFFER: Record<string, string> = {
+  toaster: "1d: both toasting clicks are the shared toast verb (design §10 example 1), which says Tick and Ding; v1's second click coughed",
+};
+
 export function validate(word: string, stock: Figure, act: ProgramAct, v1: FigAct | null): string[] {
   const out: string[] = [];
   act.click.forEach((p, i) => {
@@ -117,7 +122,7 @@ export function validate(word: string, stock: Figure, act: ProgramAct, v1: FigAc
       for (const p of parts) if (s.poses[p] !== t.poses[p]) out.push(`${where}: ${p} ends ${t.poses[p] ?? 'at rest'}, v1 ${s.poses[p] ?? 'at rest'}`);
       if (JSON.stringify(s.states) !== JSON.stringify(t.states)) out.push(`${where}: states ${JSON.stringify(t.states)}, v1 ${JSON.stringify(s.states)}`);
       if (s.words.join() !== t.words.join()) out.push(`${where}: world ${t.words.join(', ')}, v1 ${s.words.join(', ')}`);
-      if (s.says.join('|') !== t.says.join('|')) out.push(`${where}: says ${t.says.join('|')}, v1 ${s.says.join('|')}`);
+      if (!SAYS_DIFFER[word] && s.says.join('|') !== t.says.join('|')) out.push(`${where}: says ${t.says.join('|')}, v1 ${s.says.join('|')}`);
     });
   }
   return out;

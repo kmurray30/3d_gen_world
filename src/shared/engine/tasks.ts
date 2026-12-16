@@ -10,7 +10,7 @@ import { canonicalCompare, partKinds, restGeometry } from '../figure/kinds';
 import { I3, apply, euler, transpose } from '../figure/math';
 import type { Place2, Step2, StepOf } from '../program/schema';
 import { MAX_BOUND_STEPS } from '../program/bind';
-import { anchorNamed, entitiesOf, evalCond, extentsOf, fitsAt, frameToWorld, freeFor, lenOf, partsCentre, pointOf, pointRef, resolveRef, structureNamed, type Target } from '../program/rel';
+import { anchorNamed, entitiesOf, evalCond, extentsOf, fitsAt, unitFitsAt, frameToWorld, freeFor, lenOf, partsCentre, pointOf, pointRef, resolveRef, structureNamed, type Target } from '../program/rel';
 import { CallTask, EachTask, IfTask, UseTask } from './subscript';
 import { startReach, type ReachArgs } from './reach';
 import type { Cause } from './codes';
@@ -1977,20 +1977,34 @@ function attach2Task(step: StepOf<'attach'>, id: string, script: Script, engine:
           return false;
         }
         const bound = script.lookup(step.where)?.k === 'anchor';
-        // MERGE: with `unit`, a whole that does not fit puts one unit taken off it there instead (§2.7, props)
-        const place = res.targets.find((t): t is Extract<Target, { k: 'anchor' }> => {
-          if (t.k !== 'anchor') return false;
+        const isPlace = (t: Target): t is Extract<Target, { k: 'anchor' }> => t.k === 'anchor';
+        let place = res.targets.find((t): t is Extract<Target, { k: 'anchor' }> => {
+          if (!isPlace(t)) return false;
           const host = w.get(t.id);
           return !!host && freeFor(engine, id, t.id, t.a) && (bound || fitsAt(engine, child, host, t.a));
         });
+        // with `unit`, a whole that does not fit puts one unit taken off it there instead (§2.7): a slice off the
+        // cheese wedge goes into the toaster, and the wedge stays where it was
+        let what = id;
+        if (!place && step.unit) {
+          place = res.targets.find((t): t is Extract<Target, { k: 'anchor' }> => {
+            if (!isPlace(t)) return false;
+            const host = w.get(t.id);
+            return !!host && freeFor(engine, id, t.id, t.a) && unitFitsAt(engine, child, host, t.a);
+          });
+          const unit = place ? engine.props(child)?.unit : undefined;
+          const piece = unit ? engine.detachPiece(id, unit) : null;
+          if (place && !piece) place = undefined;
+          if (piece) what = piece;
+        }
         if (!place) {
           // an outcome, not an error (§1.6): no STEP_SKIPPED on top of it
           engine.warn('NO_SLOT', `attach ${id}: no free ${step.where} that it fits`);
           return false;
         }
         const target = place.id;
-        if (!w.attach(id, target, `@${place.a.name}`)) return false;
-        engine.emit({ type: 'attach', id, to: target });
+        if (!w.attach(what, target, `@${place.a.name}`)) return false;
+        engine.emit({ type: 'attach', id: what, to: target });
         return true;
       }
       if (!w.attach(id, to, at)) return false;

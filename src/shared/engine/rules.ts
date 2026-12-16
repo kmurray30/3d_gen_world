@@ -3,7 +3,6 @@ import type { ResolvedStep } from '../schema';
 import type { Bump } from './collide';
 import type { Engine, EngineEvent } from './index';
 import type { Cause } from './codes';
-import { dist2D } from './transform';
 
 const BUMP_COOLDOWN_S = 0.8;
 const MAX_REACTIONS_PER_FRAME = 8;
@@ -98,28 +97,15 @@ export class Rules {
   private onEventNow(ev: EngineEvent): void {
     const w = this.engine.world;
     if (ev.type === 'stateChange' && ev.key === 'on_fire') {
+      // a burning thing shows fire and smoke; put out, steam, unless it burnt through. Water and heat themselves
+      // are the kernel's (sim/kernel.ts)
       const e = w.get(ev.id);
       if (!e) return;
       if (ev.value === true) {
         for (const name of ['fire', 'smoke']) if (!e.effects.includes(name)) e.effects.push(name);
       } else if (ev.value === false) {
         e.effects = e.effects.filter((n) => n !== 'fire' && n !== 'smoke');
-        this.run([{ op: 'effect', name: 'steam', id: e.id, dur: 2.5 }]);
-      }
-      return;
-    }
-    if (ev.type === 'effect' && (ev.name === 'water_spray' || ev.name === 'rain')) {
-      // water puts out fires underneath / around it
-      const source = ev.id ? w.get(ev.id) : undefined;
-      const origin = source ? w.worldPos(source) : ev.pos;
-      if (!origin) return;
-      const radius = ev.name === 'rain' ? 5 : 2.5;
-      for (const e of w.list()) {
-        if (e.state.on_fire !== true || e.id === ev.id) continue;
-        if (dist2D(w.worldPos(e), origin) <= radius + 0.5) {
-          const delay = Math.min(1.5, (ev.dur ?? 2) * 0.6);
-          if (this.cool(`extinguish:${e.id}`, 5)) this.run([{ op: 'set', id: e.id, state: { on_fire: false, wet: true }, delay }]);
-        }
+        if (e.state.burnt !== true) this.run([{ op: 'effect', name: 'steam', id: e.id, dur: 2.5 }]);
       }
       return;
     }
