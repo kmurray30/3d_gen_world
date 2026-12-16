@@ -316,7 +316,7 @@ describe('streamed commands (§3.10, §6.4, §9)', () => {
     ]);
     expect(r.steps).toEqual([{ op: 'call', verb: 'insert', roles: { self: 'toaster_1', item: 'cat_1' } }, { op: 'say', id: 'cat_1', text: 'meow' }]);
     expect(r.errors).toHaveLength(3);
-    expect(r.errors[0]).toContain('no shared verb "juggle" (there are sit, open, close, pick_up, eat, insert, toast)');
+    expect(r.errors[0]).toContain('no shared verb "juggle" (there are sit, open, close, pick_up, eat, insert, toast');
     expect(r.errors[1]).toContain('no role "seat" (its roles: self, target)');
     expect(r.errors[2]).toContain('it needs a self role');
   });

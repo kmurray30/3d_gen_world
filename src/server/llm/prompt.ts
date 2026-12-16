@@ -30,6 +30,19 @@ const CALL_VERB_ROLES: Record<string, string> = {
   eat: 'eat {self: who eats, item: the food}',
   insert: 'insert {self: the thing with slots, item: what goes in}',
   toast: 'toast {self: the toaster}',
+  stand_up: 'stand_up {self: who gets up out of a seat or off the ground}',
+  walk: 'walk {self: who walks, target: what they walk up to}',
+  run: 'run {self: who runs, target: what they run up to}',
+  float_up: 'float_up {self: the person who rises into the air and comes down}',
+  wave: 'wave {self: the person}',
+  clap: 'clap {self: the person}',
+  salute: 'salute {self: the person}',
+  facepalm: 'facepalm {self: the person}',
+  tip_hat: 'tip_hat {self: the person in a hat}',
+  handshake: 'handshake {self: the person who holds out a hand, other: the person who takes it}',
+  hug: 'hug {self: the person who hugs, other: who is hugged (a person hugs back)}',
+  bow: 'bow {self: the person or four-legged animal}',
+  dance: 'dance {self: who dances}',
 };
 const CALL_VERBS = Object.values(CALL_VERB_ROLES).join('; ');
 export const _callVerbs = CALL_VERB_ROLES;
