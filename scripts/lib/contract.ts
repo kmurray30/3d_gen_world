@@ -311,7 +311,773 @@ const BODY_VERB_CASES: ContractCase[] = [];
 /* ----- end 1d verbs: body ----- */
 
 /* ----- 1d verbs: things (ride, mount, dismount, melt, operate, press, toggle, switch, pull, turn, put_down, drop, carry, give, throw, catch, fetch, drink, push, roll, extinguish) ----- */
-const THING_VERB_CASES: ContractCase[] = [];
+
+// (imports are hoisted: these sit with the cases that use them)
+import { structureEntity } from '../../src/shared/structure/entity';
+import { buildSetStructure } from './set-anchors';
+import { THING_VERBS } from '../../src/shared/program/verbs-things';
+
+/** Run a library verb on its roles: the program the library chooses for them (§3.9), as `call` does. */
+function verb(s: Scene, name: string, roles: Record<string, string>): boolean {
+  const p = s.e.programs.choose(s.e, name, roles);
+  if (!s.check(p !== null, `no ${name} program takes ${JSON.stringify(roles)}`)) return false;
+  return s.run(p!, roles);
+}
+
+/** A set word as the scene's entity: a structure's generated building, else the catalog figure. */
+function setThing(id: string, word: string, pos: Vec3, k = 1): Entity {
+  const st = SET.find((x) => x.word === word)?.structure;
+  return st ? structureEntity(id, word, buildSetStructure(st)!, pos, 0, 0) : thing(id, word, pos, { scale: k });
+}
+
+/** Whether a set word's anchors and props meet one of a verb's programs' needs for a role, the other roles taken
+ *  as met (§1d's claimants: every set word a program says it takes). */
+let probe: { e: Engine; ids: Map<string, string> } | null = null;
+function claims(verbName: string, role: string, word: string): boolean {
+  probe ??= { e: world(...SET.map((x, i) => setThing(`p${i}`, x.word, grid(i, 30)))), ids: new Map(SET.map((x, i) => [x.word, `p${i}`])) };
+  const ent = probe.e.world.get(probe.ids.get(word)!)!;
+  return THING_VERBS.some((p) => p.verb === verbName && p.roles[role] !== undefined && needsMissing(probe!.e, ent, p.roles[role]).length === 0);
+}
+
+const BIPEDS = ['you', 'man', 'woman', 'boy', 'girl', 'baby', 'fairy', 'angel', 'giant', 'farmer', 'blacksmith', 'dolly'];
+const QUADS = ['dog', 'cat', 'horse', 'tabby'];
+
+/** Lay entities out on a grid `gap` metres apart, `per` to a row. */
+const grid = (i: number, gap: number, per = 8): Vec3 => [(i % per) * gap, 0, Math.floor(i / per) * gap];
+
+/** A claimants case runs on the stock figures only: its representative case runs the same programs on all six
+ *  variants, and this one runs every set word the programs claim (§1d), each run twice over would double the test's
+ *  time for no new geometry. */
+function stockOnly(c: ContractCase): ContractCase {
+  return { ...c, play: (s) => (s.v === 'stock' ? c.play(s) : undefined) };
+}
+
+/** Where a thing stands on the ground now (its feet), and how far it is off it. */
+const feet = (s: Scene, id: string) => s.e.world.worldPos(s.ent(id));
+
+/** Whether the rider is on its mount at a seat or a stand. */
+function riding(s: Scene, who: string, mount: string): string | null {
+  const x = s.ent(who);
+  if (x.parent !== mount) return `${who} is not on ${mount} (${x.parent ?? 'nothing'}${x.anchor ?? ''})`;
+  const a = s.anchors(mount, 'seat').concat(s.anchors(mount, 'stand')).find((q) => `@${q.name}` === x.anchor);
+  return a ? null : `${who} is on ${mount} at ${x.anchor}, not a seat or a stand`;
+}
+
+/** Ride, then get off: the rider is on a seat or a stand at the end of the ride, the mount went most of its depth
+ *  (or two of the rider's legs, kicked along), its wheels (if any) turned by the distance (§4.4), and after the dismount the rider stands on the
+ *  ground clear of it. */
+function rideAndDismount(s: Scene, pairs: Array<[string, string]>): void {
+  const start = new Map(pairs.map(([, m]) => [m, feet(s, m)] as const));
+  for (const [who, m] of pairs) verb(s, 'ride', { self: who, target: m });
+  s.settle(undefined, 40);
+  for (const [who, m] of pairs) {
+    const bad = riding(s, who, m);
+    s.check(bad === null, bad ?? '');
+    // a horse walks, a car drives two of its depths; a rider on a board kicks it along three times, each kick
+    // 0.8 of their own legs (a spider's kicks are small)
+    const moved = flat(feet(s, m), start.get(m)!);
+    const want = Math.min(0.9 * s.measures(m).d, 2 * s.leg(who));
+    s.check(moved >= want, `${m} went ${moved.toFixed(2)} m, under ${want.toFixed(2)} m (${who} riding)`);
+    const turns = s.e.world.trans(m).wheels ?? {};
+    for (const w of wheelsOf(s.fig(m))) {
+      const want = moved / (w.r * s.ent(m).scale);
+      s.check(Math.abs(Math.abs(turns[w.name] ?? 0) / want - 1) < 0.05, `${m}'s ${w.name} turned ${(turns[w.name] ?? 0).toFixed(2)} rad for ${want.toFixed(2)}`);
+    }
+  }
+  for (const [who, m] of pairs) verb(s, 'dismount', { self: who, target: m });
+  s.settle();
+  for (const [who, m] of pairs) {
+    const x = s.ent(who);
+    s.check(x.parent === undefined, `${who} is still on ${x.parent}`);
+    s.check(Math.abs(feet(s, who)[1]) <= 0.02 * s.leg(who), `${who} got off ${m} into the air (${feet(s, who)[1].toFixed(3)} m)`);
+    const half = Math.min(s.measures(m).w, s.measures(m).d) / 2;
+    s.check(flat(feet(s, who), feet(s, m)) >= half, `${who} got off ${m} only ${flat(feet(s, who), feet(s, m)).toFixed(2)} m from its middle`);
+  }
+}
+
+/** The movers' states that read on or open (`op_*`, a structure's `open_*`). */
+const movers = (s: Scene, id: string): Record<string, unknown> => Object.fromEntries(Object.entries(s.ent(id).state).filter(([key]) => key.startsWith('op_') || key.startsWith('open_')));
+
+/** Every slider of a thing, watched: whether one went in at least 0.8 of its travel and is back within 0.2. */
+function sliders(s: Scene, id: string): { see: () => void; readonly pressed: boolean; readonly said: string } {
+  const all = s.anchors(id, 'slider').map((a) => ({ on: a.on, travel: Math.abs(a.m?.travel ?? 0), most: 0 }));
+  const off = (on: string) => Math.hypot(...(s.ent(id).pose?.[on]?.t ?? [0, 0, 0]));
+  return {
+    see: () => all.forEach((x) => (x.most = Math.max(x.most, off(x.on)))),
+    get pressed() {
+      return all.some((x) => x.travel > 0 && x.most >= 0.8 * x.travel && off(x.on) <= 0.2 * x.travel);
+    },
+    get said() {
+      return all.map((x) => `${x.on} ${x.most.toFixed(3)}/${x.travel.toFixed(3)} now ${off(x.on).toFixed(3)}`).join(', ');
+    },
+  };
+}
+
+/** Whether some mover of a type is at least 0.8 of the way along its range (a hinge) or travel (a slider). */
+function full(s: Scene, id: string, type: string): boolean {
+  return s.anchors(id, type).some((a) => {
+    const t = s.ent(id).pose?.[a.on];
+    if (type === 'hinge') return hingeTurn(s, id, a) >= 0.8 * Math.abs(a.m?.range ?? 100);
+    return Math.hypot(...(t?.t ?? [0, 0, 0])) >= 0.8 * Math.abs(a.m?.travel ?? 0);
+  });
+}
+
+/**
+ * Run each (verb, worker, thing) together and check each by what its chosen program does: a press of a slider goes
+ * in at least 0.8 of its travel and comes back out; a pull, or a turn of a slider, works it at least 0.8 of the way;
+ * everything else flips some mover's state. A structure (no figure to pose) is checked by its movers' states: one
+ * changed during a press, one reads open after a pull.
+ */
+function workAll(s: Scene, runs: Array<[string, string, string]>, each?: () => void): void {
+  const watches: Array<{ see: () => void }> = [];
+  const checks = runs.map(([name, who, id]) => {
+    const type = s.e.programs.choose(s.e, name, { self: who, target: id })?.roles.target?.anchors?.[0] ?? '';
+    const posed = figureOfEntity(s.ent(id)) !== null;
+    const lever = posed && type === 'slider' ? sliders(s, id) : null;
+    if (lever) watches.push(lever);
+    const before = JSON.stringify(movers(s, id));
+    const from = s.events.length;
+    verb(s, name, { self: who, target: id });
+    return () => {
+      const now = movers(s, id);
+      const fully = name === 'pull' || (name === 'turn' && type === 'slider');
+      if (name === 'press' && type === 'slider') {
+        if (lever) s.check(lever.pressed, `press ${id} (${s.ent(id).word}): no slider went in and out (${lever.said})`);
+        else s.check(s.events.slice(from).some((ev) => ev.type === 'stateChange' && ev.id === id), `press ${id} (${s.ent(id).word}): nothing changed`);
+      } else if (fully && posed) s.check(full(s, id, type), `${name} ${id} (${s.ent(id).word}): no ${type} went 0.8 of its way`);
+      else if (fully) s.check(Object.values(now).some((x) => x === true), `${name} ${id} (${s.ent(id).word}): no mover reads open (${JSON.stringify(now)})`);
+      else s.check(JSON.stringify(now) !== before, `${name} ${id} (${s.ent(id).word}): no mover changed (${before})`);
+    };
+  });
+  s.settle(() => {
+    watches.forEach((w) => w.see());
+    each?.();
+  });
+  checks.forEach((c) => c());
+}
+
+/** A thing's grip, where a hand takes it, in the world now (its box middle when it has none). */
+const gripAt = (s: Scene, id: string): Vec3 => {
+  const g = s.anchors(id, 'grip')[0];
+  return g ? s.at(id, g) : s.centre(id);
+};
+
+/** What each person carries water in, when not a bucket: the ones they can lift (§2.1: 0.4 of their mass). */
+const VESSEL: Record<string, string | null> = { dolly: 'cup', fairy: null };
+
+/** The water a vessel throws over a fire (§2.3): the `water_spray` effects played at a thing. */
+const sprays = (s: Scene, id: string) => s.events.filter((ev) => ev.type === 'effect' && ev.name === 'water_spray' && ev.id === id);
+
+/** The movers out of a man's reach (well above his head): their programs work them and warn UNREACHABLE. */
+const OUT_OF_REACH: Record<string, string[]> = { well: ['operate', 'press', 'toggle', 'switch', 'pull', 'turn'], lamppost: ['operate', 'press', 'toggle', 'switch', 'pull', 'turn'], 'photo booth': ['toggle', 'switch'] };
+
+/** Every (verb, set word) a working verb claims, split by whether it is in a man's reach. */
+let workClaims: { worked: Array<[string, string]>; high: Array<[string, string]> } | null = null;
+function working(): { worked: Array<[string, string]>; high: Array<[string, string]> } {
+  if (workClaims) return workClaims;
+  const all = ['operate', 'press', 'toggle', 'switch', 'pull', 'turn'].flatMap((name) =>
+    SET.map((x) => x.word)
+      .filter((w) => claims(name, 'target', w))
+      .map((w): [string, string] => [name, w]),
+  );
+  workClaims = { worked: all.filter(([name, w]) => !OUT_OF_REACH[w]?.includes(name)), high: all.filter(([name, w]) => OUT_OF_REACH[w]?.includes(name)) };
+  return workClaims;
+}
+
+const THING_VERB_CASES: ContractCase[] = [
+  {
+    name: 'ride, mount and dismount: a man rides a horse, a woman a kick scooter, a boy a car and a girl a skateboard, then each gets off beside it',
+    covers: ['RIDE', 'MOUNT', 'DISMOUNT'],
+    words: ['man', 'woman', 'boy', 'girl', 'horse', 'kick scooter', 'car', 'skateboard'],
+    scene: (p, k) => [
+      thing('h', 'horse', p(0, 0, 0), { scale: k }),
+      thing('m', 'man', p(2, 0, 3), { scale: k }),
+      thing('s', 'kick scooter', p(0, 0, 10), { scale: k }),
+      thing('w', 'woman', p(2, 0, 13), { scale: k }),
+      thing('c', 'car', p(0, 0, 20), { scale: k }),
+      thing('b', 'boy', p(2, 0, 24), { scale: k }),
+      thing('k', 'skateboard', p(10, 0, 0), { scale: k }),
+      thing('g', 'girl', p(12, 0, 2), { scale: k }),
+    ],
+    play: (s) => rideAndDismount(s, [['m', 'h'], ['w', 's'], ['b', 'c'], ['g', 'k']]),
+  },
+  stockOnly({
+    name: 'ride, mount and dismount, every claimant (stock): a man on every rideable thing in the set, and everything with hips and feet on a horse and on a kick scooter',
+    covers: ['RIDE', 'MOUNT', 'DISMOUNT'],
+    words: [],
+    scene: () => {
+      const mounts = SET.map((x) => x.word).filter((w) => claims('ride', 'target', w));
+      const riders = SET.map((x) => x.word).filter((w) => claims('ride', 'self', w));
+      const pairs: Array<[string, string]> = [...mounts.map((m): [string, string] => ['man', m]), ...riders.flatMap((r): Array<[string, string]> => [[r, 'horse'], [r, 'kick scooter']])];
+      return pairs.flatMap(([r, m], i) => {
+        const at = grid(i, 25);
+        return [setThing(`m${i}`, m, at), setThing(`r${i}`, r, [at[0] + 2, 0, at[2] + 3])];
+      });
+    },
+    play: (s) => {
+      const n = s.e.world.list().length / 2;
+      rideAndDismount(s, Array.from({ length: n }, (_, i): [string, string] => [`r${i}`, `m${i}`]));
+    },
+  }),
+  {
+    name: 'melt: cheese, a snowball, a candle and plastic things squash down and say so, in place, within 1.5 s',
+    covers: ['MELT'],
+    words: ['cheese', 'snowball', 'candle', 'dolly', 'light switch', 'button (mechanical)', 'hoverboard (real)'],
+    scene: (p, k) => ['cheese', 'snowball', 'candle', 'dolly', 'light switch', 'button (mechanical)', 'hoverboard (real)'].map((w, i) => thing(`t${i}`, w, p(i * 2, 0, 0), { scale: k })),
+    play: (s) => {
+      const ids = s.e.world.list().map((x) => x.id);
+      const at = new Map(ids.map((id) => [id, feet(s, id)] as const));
+      for (const id of ids) verb(s, 'melt', { self: id });
+      s.settle();
+      s.check(s.t <= 1.5, `melting took ${s.t.toFixed(2)} s`);
+      for (const id of ids) {
+        s.check(s.anims(id).includes('bounce'), `${s.ent(id).word} did not squash`);
+        s.check(s.said(id).includes("I'm melting!"), `${s.ent(id).word} said ${s.said(id).join('|')}`);
+        s.check(dist(feet(s, id), at.get(id)!) < 1e-6, `${s.ent(id).word} moved`);
+      }
+    },
+  },
+  stockOnly({
+    name: 'melt, every claimant (stock): every thing in the set',
+    covers: ['MELT'],
+    words: [],
+    scene: () => SET.map((x, i) => setThing(`t${i}`, x.word, grid(i, 12, 10))),
+    play: (s) => {
+      const ids = s.e.world.list().map((x) => x.id);
+      for (const id of ids) verb(s, 'melt', { self: id });
+      s.settle();
+      s.check(s.t <= 1.5, `melting took ${s.t.toFixed(2)} s`);
+      for (const id of ids) s.check(s.said(id).includes("I'm melting!"), `${s.ent(id).word} said ${s.said(id).join('|')}`);
+    },
+  }),
+  {
+    name: 'operate, press, toggle, switch, pull and turn: a button pressed in and out, a light switch and its light flipped, a lever pulled, a stool turned, a lamp switched and a door worked',
+    covers: ['OPERATE', 'PRESS', 'TOGGLE', 'SWITCH', 'PULL', 'TURN'],
+    words: ['man', 'woman', 'boy', 'girl', 'farmer', 'blacksmith', 'button (mechanical)', 'light switch', 'lever', 'stool', 'lamp', 'door'],
+    scene: (p, k) => [
+      thing('t1', 'button (mechanical)', p(0, 0, 0), { scale: k }),
+      thing('w1', 'man', p(1, 0, 2), { scale: k }),
+      thing('t2', 'light switch', p(5, 0, 0), { scale: k }),
+      thing('w2', 'woman', p(6, 0, 2), { scale: k }),
+      thing('t3', 'lever', p(10, 0, 0), { scale: k }),
+      thing('w3', 'boy', p(11, 0, 2), { scale: k }),
+      thing('t4', 'stool', p(0, 0, 6), { scale: k }),
+      thing('w4', 'girl', p(1, 0, 8), { scale: k }),
+      thing('t5', 'lamp', p(5, 0, 6), { scale: k }),
+      thing('w5', 'blacksmith', p(6, 0, 8), { scale: k }),
+      thing('t6', 'door', p(10, 0, 6), { scale: k }),
+      thing('w6', 'farmer', p(11, 0, 9), { scale: k }),
+    ],
+    play: (s) => {
+      const runs: Array<[string, string, string]> = [['press', 'w1', 't1'], ['toggle', 'w2', 't2'], ['pull', 'w3', 't3'], ['turn', 'w4', 't4'], ['switch', 'w5', 't5'], ['operate', 'w6', 't6']];
+      // the hand on the control the program picked: the nearest of its type
+      const near = runs.map(([name, who, id]) => {
+        const type = s.e.programs.choose(s.e, name, { self: who, target: id })?.roles.target?.anchors?.[0] ?? 'grip';
+        return closest(() => Math.min(...s.anchors(id, type).map((a) => dist(s.at(who, 'handR'), s.at(id, a)))));
+      });
+      workAll(s, runs, () => near.forEach((n) => n.see()));
+      runs.forEach(([name, who, id], i) => s.check(near[i].min <= 0.5 * s.hand(who), `${name}: ${who}'s hand came no closer than ${(near[i].min / s.hand(who)).toFixed(2)} hands to ${s.ent(id).word}'s control`));
+      // both of the light switch's movers go together (its rocker and its pilot light)
+      s.check(Object.values(movers(s, 't2')).filter((x) => x === true).length === 2, `the light switch reads ${JSON.stringify(movers(s, 't2'))}`);
+      // the door swung through at least 0.8 of its range
+      const swung = s.anchors('t6', 'hinge').map((a) => hingeTurn(s, 't6', a) / Math.abs(a.m?.range ?? 100));
+      s.check(Math.max(0, ...swung) >= 0.8, `the door swung ${Math.max(0, ...swung).toFixed(2)} of its range`);
+    },
+  },
+  stockOnly({
+    name: 'operate, press, toggle, switch, pull and turn, every claimant (stock): a man works every thing in the set each verb takes, within his reach',
+    covers: ['OPERATE', 'PRESS', 'TOGGLE', 'SWITCH', 'PULL', 'TURN'],
+    words: [],
+    scene: () => working().worked.flatMap(([, w], i) => {
+      const at = grid(i, 12, 12);
+      return [setThing(`t${i}`, w, at), thing(`w${i}`, 'man', [at[0] + 1.5, 0, at[2] + 4])];
+    }),
+    play: (s) => workAll(s, working().worked.map(([name], i): [string, string, string] => [name, `w${i}`, `t${i}`])),
+  }),
+  stockOnly({
+    name: "operate, toggle and switch out of reach (stock): a well's crank, a lamppost's lamp and a photo booth's flash work, the man's hand reaching up short of them",
+    covers: ['OPERATE', 'TOGGLE', 'SWITCH'],
+    words: [],
+    allow: ['UNREACHABLE'],
+    scene: () => working().high.flatMap(([, w], i) => {
+      const at = grid(i, 12, 12);
+      return [setThing(`t${i}`, w, at), thing(`w${i}`, 'man', [at[0] + 1.5, 0, at[2] + 4])];
+    }),
+    play: (s) => workAll(s, working().high.map(([name], i): [string, string, string] => [name, `w${i}`, `t${i}`])),
+  }),
+  {
+    name: 'put down, give, carry and drop: a man puts a cup down in front of him, a woman gives a man a bottle, a boy carries a tennis ball to a chair, a girl drops a hat, a farmer gives a woman a watermelon',
+    covers: ['PUT_DOWN', 'GIVE', 'CARRY', 'DROP'],
+    words: ['man', 'woman', 'boy', 'girl', 'farmer', 'cup', 'bottle', 'tennis ball', 'chair', 'hat', 'watermelon'],
+    scene: (p, k) => [
+      thing('m1', 'man', p(0, 0, 0), { scale: k }),
+      thing('c', 'cup', p(0.6, 0, 0.6), { scale: k }),
+      thing('w1', 'woman', p(6, 0, 0), { scale: k }),
+      thing('b', 'bottle', p(6.6, 0, 0.6), { scale: k }),
+      thing('m2', 'man', p(9, 0, 3), { scale: k }),
+      thing('y', 'boy', p(0, 0, 8), { scale: k }),
+      thing('t', 'tennis ball', p(0.6, 0, 8.6), { scale: k }),
+      thing('ch', 'chair', p(-4, 0, 11), { scale: k }),
+      thing('g', 'girl', p(6, 0, 8), { scale: k }),
+      thing('h', 'hat', p(6.5, 0, 8.5), { scale: k }),
+      thing('f', 'farmer', p(-6, 0, 0), { scale: k }),
+      thing('wm', 'watermelon', p(-5.4, 0, 0.6), { scale: k }),
+      thing('w2', 'woman', p(-9, 0, 3), { scale: k }),
+    ],
+    play: (s) => {
+      for (const [who, item] of [['m1', 'c'], ['g', 'h']]) verb(s, 'pick_up', { self: who, item });
+      s.settle();
+      // the hand comes down to the floor with the cup (§7.4: a crouch to a point on the ground). The floor is where
+      // the body's own base is (a re-proportioned body's soles can stand a little off its origin)
+      const floor = (who: string) => s.at(who, 'base')[1];
+      const low = closest(() => s.at('m1', 'handR')[1] - floor('m1'));
+      verb(s, 'put_down', { self: 'm1', item: 'c' });
+      verb(s, 'drop', { self: 'g', item: 'h' });
+      verb(s, 'give', { self: 'w1', item: 'b', target: 'm2' });
+      verb(s, 'give', { self: 'f', item: 'wm', target: 'w2' });
+      verb(s, 'carry', { self: 'y', item: 't', target: 'ch' });
+      // the receivers' hands on what they are given, before it is theirs
+      const takes = (who: string, item: string, hand: string) => closest(() => (s.ent(item).parent === who ? Infinity : dist(s.at(who, hand), gripAt(s, item))));
+      const tookB = takes('m2', 'b', 'handR');
+      const tookW = takes('w2', 'wm', 'handL');
+      s.settle(() => {
+        low.see();
+        tookB.see();
+        tookW.see();
+      });
+      // on the ground (a dropped thing falls to it), or put down level with their soles
+      const onFloor = (id: string, who: string) => {
+        const y = feet(s, id)[1];
+        s.check(s.ent(id).parent === undefined, `${s.ent(id).word} is still on ${s.ent(id).parent}`);
+        s.check(Math.min(Math.abs(y), Math.abs(y - floor(who))) <= 0.01 * s.leg(who), `${s.ent(id).word} is ${y.toFixed(3)} m up, ${who}'s soles ${floor(who).toFixed(3)} m`);
+      };
+      onFloor('c', 'm1');
+      s.check(low.min <= 0.35 * s.leg('m1'), `the man's hand came down only to ${(low.min / s.leg('m1')).toFixed(2)} legs off the floor`);
+      // in front of him, within his reach
+      const m1 = s.ent('m1');
+      const to = [feet(s, 'c')[0] - feet(s, 'm1')[0], feet(s, 'c')[2] - feet(s, 'm1')[2]];
+      const facing = (m1.yaw ?? 0) * (Math.PI / 180);
+      s.check(to[0] * Math.sin(facing) + to[1] * Math.cos(facing) > 0, 'the cup is not in front of him');
+      s.check(flat(feet(s, 'c'), feet(s, 'm1')) <= s.measures('m1').reach, `the cup is ${flat(feet(s, 'c'), feet(s, 'm1')).toFixed(2)} m from him`);
+      onFloor('h', 'g');
+      // given: in the receiver's right hand (a melon wider than her chest: in both arms), their hand on it first
+      s.check(s.ent('b').parent === 'm2' && s.ent('b').anchor === '@handR', `the bottle is at ${s.ent('b').parent}${s.ent('b').anchor}`);
+      s.check(tookB.min <= 0.5 * s.hand('m2'), `the man's hand came no closer than ${(tookB.min / s.hand('m2')).toFixed(2)} hands to the bottle`);
+      s.check(s.ent('wm').parent === 'w2' && s.ent('wm').anchor === '@chest', `the watermelon is at ${s.ent('wm').parent}${s.ent('wm').anchor}`);
+      s.check(s.said('m2').includes('Thank you!') && s.said('w2').includes('Thank you!'), `the receivers said ${s.said().join('|')}`);
+      // carried: put down by the chair
+      onFloor('t', 'y');
+      const by = flat(feet(s, 't'), feet(s, 'ch'));
+      s.check(by <= Math.max(s.measures('ch').w, s.measures('ch').d) / 2 + s.measures('y').reach + s.leg('y'), `the ball is ${by.toFixed(2)} m from the chair`);
+    },
+  },
+  stockOnly({
+    name: 'give, put down, carry and drop, every claimant (stock): every person gives a tennis ball to a man, puts one down, carries one to a chair and drops one; a man gives a woman every holdable thing in the set',
+    covers: ['PUT_DOWN', 'GIVE', 'CARRY', 'DROP'],
+    words: [],
+    scene: () => [
+      ...BIPEDS.flatMap((w, i) => {
+        const at = grid(i, 14, 6);
+        return [
+          thing(`g${i}`, w, at),
+          thing(`gc${i}`, 'tennis ball', [at[0] + 0.6, 0, at[2] + 0.6]),
+          thing(`gr${i}`, 'man', [at[0] - 3, 0, at[2] + 3]),
+          thing(`p${i}`, w, [at[0] + 5, 0, at[2]]),
+          thing(`pc${i}`, 'tennis ball', [at[0] + 5.6, 0, at[2] + 0.6]),
+          thing(`k${i}`, w, [at[0], 0, at[2] + 6]),
+          thing(`kc${i}`, 'tennis ball', [at[0] + 0.6, 0, at[2] + 6.6]),
+          thing(`kt${i}`, 'chair', [at[0] - 3, 0, at[2] + 9]),
+          thing(`d${i}`, w, [at[0] + 6, 0, at[2] + 6]),
+          thing(`dc${i}`, 'tennis ball', [at[0] + 6.6, 0, at[2] + 6.6]),
+        ];
+      }),
+      ...SET.map((x) => x.word)
+        .filter((w) => claims('give', 'item', w))
+        .flatMap((w, i) => {
+          const at = grid(i, 12, 8);
+          return [thing(`h${i}`, 'man', [at[0], 0, at[2] + 100]), thing(`hi${i}`, w, [at[0] + 0.8, 0, at[2] + 100.8]), thing(`hr${i}`, 'woman', [at[0] - 3, 0, at[2] + 103])];
+        }),
+    ],
+    play: (s) => {
+      const n = BIPEDS.length;
+      const items = s.e.world.list().filter((x) => x.id.startsWith('hi')).length;
+      for (let i = 0; i < n; i++) {
+        verb(s, 'give', { self: `g${i}`, item: `gc${i}`, target: `gr${i}` });
+        verb(s, 'pick_up', { self: `p${i}`, item: `pc${i}` });
+        verb(s, 'carry', { self: `k${i}`, item: `kc${i}`, target: `kt${i}` });
+        verb(s, 'pick_up', { self: `d${i}`, item: `dc${i}` });
+      }
+      for (let i = 0; i < items; i++) verb(s, 'give', { self: `h${i}`, item: `hi${i}`, target: `hr${i}` });
+      s.settle(undefined, 60);
+      for (let i = 0; i < n; i++) {
+        verb(s, 'put_down', { self: `p${i}`, item: `pc${i}` });
+        verb(s, 'drop', { self: `d${i}`, item: `dc${i}` });
+      }
+      s.settle();
+      const on = (id: string, who: string, at: string) => s.check(s.ent(id).parent === who && s.ent(id).anchor === at, `${s.ent(id).word} ${id} is at ${s.ent(id).parent}${s.ent(id).anchor}, not ${who}${at}`);
+      const down = (id: string) => s.check(s.ent(id).parent === undefined && Math.abs(feet(s, id)[1]) < 0.01, `${id} is at ${s.ent(id).parent ?? 'the floor'} ${feet(s, id)[1].toFixed(3)} m up`);
+      for (let i = 0; i < n; i++) {
+        on(`gc${i}`, `gr${i}`, '@handR');
+        for (const id of [`pc${i}`, `kc${i}`, `dc${i}`]) down(id);
+      }
+      for (let i = 0; i < items; i++) {
+        const x = s.ent(`hi${i}`);
+        // too heavy for her: put down at her feet, said so
+        if (x.parent === undefined) s.check(s.said(`hr${i}`).includes('Too heavy for me!') || s.said(`h${i}`).length > 0, `${x.word}: neither given nor put down at her feet`);
+        else s.check(x.parent === `hr${i}` && (x.anchor === '@handR' || x.anchor === '@chest'), `${x.word} is at ${x.parent}${x.anchor}`);
+      }
+    },
+  }),
+  {
+    name: 'throw and catch: a woman throws a bottle to a man, who catches it in his hand; it does not break',
+    covers: ['THROW', 'CATCH'],
+    words: ['woman', 'man', 'bottle'],
+    scene: (p, k) => [thing('w', 'woman', p(0, 0, 0), { scale: k }), thing('b', 'bottle', p(0.5, 0, 0.5), { scale: k }), thing('m', 'man', p(0, 0, 5), { scale: k })],
+    play: (s) => {
+      const low = closest(() => (s.ent('b').parent === 'w' || s.ent('b').parent === 'm' ? Infinity : feet(s, 'b')[1]));
+      let thrown = false;
+      verb(s, 'pick_up', { self: 'w', item: 'b' });
+      s.settle();
+      verb(s, 'throw', { self: 'w', item: 'b', target: 'm' });
+      s.settle(() => {
+        thrown ||= s.ent('b').parent === undefined;
+        if (thrown) low.see();
+      });
+      s.check(thrown, 'the bottle never left her hand');
+      s.check(s.ent('b').parent === 'm' && s.ent('b').anchor === '@handR', `the bottle is at ${s.ent('b').parent}${s.ent('b').anchor}`);
+      s.check(low.min > 0.2 * s.leg('m'), `the bottle came down to ${low.min.toFixed(3)} m on its way`);
+      s.check(s.ent('b').state.broken !== true, 'the bottle broke');
+      s.check(s.said('m').includes('Got it!'), `he said ${s.said('m').join('|')}`);
+    },
+  },
+  {
+    name: 'throw: a bottle thrown at a stone wall breaks (the impact half of throw: the reaction table)',
+    covers: ['THROW'],
+    words: ['woman', 'bottle', 'wall'],
+    todo: Object.fromEntries(CONTRACT_VARIANTS.map((v) => [v, "an impact's breaking is the kernel's reaction table (§2.4), not in this tree yet"])),
+    scene: (p, k) => [thing('w', 'woman', p(0, 0, 0), { scale: k }), thing('b', 'bottle', p(0.5, 0, 0.5), { scale: k }), thing('x', 'wall', p(0, 0, 6), { scale: k })],
+    play: (s) => {
+      verb(s, 'throw', { self: 'w', item: 'b', target: 'x' });
+      s.settle();
+      s.step(1);
+      s.check(!s.e.world.has('b') || s.ent('b').state.broken === true, 'the bottle did not break on the wall');
+    },
+  },
+  stockOnly({
+    name: 'throw and catch, every claimant (stock): every person throws a tennis ball to a woman, and catches a bottle a man throws',
+    covers: ['THROW', 'CATCH'],
+    words: [],
+    scene: () =>
+      BIPEDS.flatMap((w, i) => {
+        const at = grid(i, 16, 6);
+        return [thing(`t${i}`, w, at), thing(`tb${i}`, 'tennis ball', [at[0] + 0.5, 0, at[2] + 0.5]), thing(`tw${i}`, 'woman', [at[0], 0, at[2] + 5]), thing(`c${i}`, w, [at[0] + 8, 0, at[2] + 5]), thing(`cb${i}`, 'bottle', [at[0] + 8.5, 0, at[2] + 0.5]), thing(`cm${i}`, 'man', [at[0] + 8, 0, at[2]])];
+      }),
+    play: (s) => {
+      BIPEDS.forEach((_, i) => {
+        verb(s, 'throw', { self: `t${i}`, item: `tb${i}`, target: `tw${i}` });
+        verb(s, 'throw', { self: `cm${i}`, item: `cb${i}`, target: `c${i}` });
+      });
+      s.settle();
+      BIPEDS.forEach((w, i) => {
+        for (const [item, who] of [[`tb${i}`, `tw${i}`], [`cb${i}`, `c${i}`]]) s.check(s.ent(item).parent === who && s.ent(item).anchor === '@handR', `${w}: ${s.ent(item).word} is at ${s.ent(item).parent}${s.ent(item).anchor}, not ${who}'s hand`);
+      });
+    },
+  }),
+  {
+    name: 'fetch: a dog brings a tennis ball to a man in its mouth and drops it at his feet; a woman fetches a cup and hands it to him',
+    covers: ['FETCH', 'FETCH_QUAD'],
+    words: ['dog', 'man', 'woman', 'tennis ball', 'cup'],
+    scene: (p, k) => [
+      thing('d', 'dog', p(0, 0, 0), { scale: k }),
+      thing('t', 'tennis ball', p(3, 0, -2), { scale: k }),
+      thing('m', 'man', p(-3, 0, 3), { scale: k }),
+      thing('w', 'woman', p(6, 0, 0), { scale: k }),
+      thing('c', 'cup', p(8, 0, -2), { scale: k }),
+      thing('n', 'man', p(4, 0, 4), { scale: k }),
+    ],
+    play: (s) => {
+      let mouth = false;
+      verb(s, 'fetch', { self: 'd', item: 't', target: 'm' });
+      verb(s, 'fetch', { self: 'w', item: 'c', target: 'n' });
+      s.settle(() => (mouth ||= s.ent('t').parent === 'd' && s.ent('t').anchor === '@mouth'));
+      s.check(mouth, 'the dog never had the ball in its mouth');
+      s.check(s.ent('t').parent === undefined && Math.abs(feet(s, 't')[1]) <= 0.01 * s.leg('d'), `the ball is at ${s.ent('t').parent ?? 'the floor'}, ${feet(s, 't')[1].toFixed(3)} m up`);
+      const by = flat(feet(s, 't'), feet(s, 'm'));
+      s.check(by <= s.measures('d').d + s.measures('m').reach, `the ball is ${by.toFixed(2)} m from the man`);
+      s.check(s.ent('c').parent === 'n' && s.ent('c').anchor === '@handR', `the cup is at ${s.ent('c').parent}${s.ent('c').anchor}`);
+    },
+  },
+  stockOnly({
+    name: 'fetch, every claimant (stock): every four-legged animal and every person fetches a tennis ball to a man',
+    covers: ['FETCH', 'FETCH_QUAD'],
+    words: [],
+    scene: () =>
+      [...QUADS, ...BIPEDS].flatMap((w, i) => {
+        const at = grid(i, 14, 6);
+        return [thing(`f${i}`, w, at), thing(`fi${i}`, 'tennis ball', [at[0] + 3, 0, at[2] - 2]), thing(`fm${i}`, 'man', [at[0] - 3, 0, at[2] + 3])];
+      }),
+    play: (s) => {
+      const all = [...QUADS, ...BIPEDS];
+      all.forEach((_, i) => verb(s, 'fetch', { self: `f${i}`, item: `fi${i}`, target: `fm${i}` }));
+      s.settle();
+      all.forEach((w, i) => {
+        const x = s.ent(`fi${i}`);
+        if (QUADS.includes(w)) s.check(x.parent === undefined && flat(feet(s, `fi${i}`), feet(s, `fm${i}`)) <= s.measures(`f${i}`).d + s.measures(`fm${i}`).reach, `${w}: the ball is ${flat(feet(s, `fi${i}`), feet(s, `fm${i}`)).toFixed(2)} m from the man (${x.parent ?? 'on the floor'})`);
+        else s.check(x.parent === `fm${i}` && x.anchor === '@handR', `${w}: the ball is at ${x.parent}${x.anchor}`);
+      });
+    },
+  }),
+  {
+    name: 'drink: a man drinks from a bottle, a dog laps at a puddle, a horse drinks from a bucket, and a cat finds a bucket too high',
+    covers: ['DRINK_FROM', 'DRINK_QUAD', 'DRINK_QUAD_FROM'],
+    words: ['man', 'dog', 'horse', 'cat', 'bottle', 'puddle', 'bucket'],
+    scene: (p, k) => [
+      thing('m', 'man', p(0, 0, 0), { scale: k }),
+      thing('b', 'bottle', p(0.6, 0, 0.6), { scale: k }),
+      thing('d', 'dog', p(6, 0, 0), { scale: k }),
+      thing('pd', 'puddle', p(9, 0, 1), { scale: k }),
+      thing('h', 'horse', p(-6, 0, 0), { scale: k }),
+      thing('bk', 'bucket', p(-6, 0, 3), { scale: k }),
+      thing('c', 'cat', p(0, 0, 8), { scale: k }),
+      thing('bc', 'bucket', p(1, 0, 9), { scale: k }),
+    ],
+    play: (s) => {
+      const lap = closest(() => dist(s.at('d', 'mouth'), s.at('pd', s.anchors('pd', 'top')[0])));
+      const sip = closest(() => dist(s.at('h', 'mouth'), s.at('bk', s.anchors('bk', 'mouth')[0])));
+      verb(s, 'drink', { self: 'm', item: 'b' });
+      verb(s, 'drink', { self: 'd', item: 'pd' });
+      verb(s, 'drink', { self: 'h', item: 'bk' });
+      verb(s, 'drink', { self: 'c', item: 'bc' });
+      s.settle(() => {
+        lap.see();
+        sip.see();
+      });
+      s.check(s.ent('b').parent === 'm' && s.ent('b').anchor === '@handR', `the bottle is at ${s.ent('b').parent}${s.ent('b').anchor}`);
+      // bringing a thing to the mouth is not in the IK yet (engine/reach.ts): its fallback, the point clip
+      s.check(s.played('m', 'point'), 'the bottle was not brought up (no fallback played)');
+      s.check(s.said('m').includes('Ahh!'), `he said ${s.said('m').join('|')}`);
+      s.check(lap.min <= 0.1 * s.h('d'), `the dog's mouth came no closer than ${(lap.min / s.h('d')).toFixed(2)} of its height to the puddle`);
+      s.check(sip.min <= 0.1 * s.h('h'), `the horse's mouth came no closer than ${(sip.min / s.h('h')).toFixed(2)} of its height to the bucket's rim`);
+      s.check(s.said('c').includes('Too high!'), `the cat said ${s.said('c').join('|')}`);
+    },
+  },
+  stockOnly({
+    name: 'drink, every claimant (stock): every person drinks from a cup, a bottle and (all but the fairy and the dolly) a bucket; every four-legged animal from a puddle and a bucket',
+    covers: ['DRINK_FROM', 'DRINK_QUAD', 'DRINK_QUAD_FROM'],
+    words: [],
+    scene: () => {
+      // not a bucket for the fairy and the dolly: too heavy for them to lift (§2.1), and their pick-up's hands cannot
+      // reach round one bigger than they are
+      const pairs: Array<[string, string]> = [...BIPEDS.flatMap((w) => (['fairy', 'dolly'].includes(w) ? ['cup', 'bottle'] : ['cup', 'bottle', 'bucket']).map((x): [string, string] => [w, x])), ...QUADS.flatMap((w) => ['puddle', 'bucket'].map((x): [string, string] => [w, x]))];
+      return pairs.flatMap(([w, x], i) => {
+        const at = grid(i, 8, 10);
+        return [thing(`a${i}`, w, at), thing(`i${i}`, x, [at[0] + 1, 0, at[2] + 1.5])];
+      });
+    },
+    play: (s) => {
+      const n = s.e.world.list().length / 2;
+      for (let i = 0; i < n; i++) verb(s, 'drink', { self: `a${i}`, item: `i${i}` });
+      s.settle();
+      // drunk, or out of their reach (a cat at a bucket), or too heavy to lift (a fairy and a bucket)
+      for (let i = 0; i < n; i++) s.check(['Ahh!', 'Slurp!', 'Too high!', 'Oof! Too heavy.'].some((t) => s.said(`a${i}`).includes(t)), `${s.ent(`a${i}`).word} at the ${s.ent(`i${i}`).word} said ${s.said(`a${i}`).join('|')}`);
+    },
+  }),
+  {
+    name: 'push: a man pushes a car along on its wheels, a woman a chair; a rock and a tree will not budge for a boy',
+    covers: ['PUSH'],
+    words: ['man', 'woman', 'boy', 'girl', 'car', 'chair', 'rock', 'tree'],
+    scene: (p, k) => [
+      thing('m', 'man', p(0, 0, 4), { scale: k }),
+      thing('c', 'car', p(0, 0, 0), { scale: k }),
+      thing('w', 'woman', p(8, 0, 2), { scale: k }),
+      thing('ch', 'chair', p(8, 0, 0), { scale: k }),
+      thing('y', 'boy', p(-8, 0, 3), { scale: k }),
+      thing('r', 'rock', p(-8, 0, 0), { scale: k }),
+      thing('g', 'girl', p(0, 0, 14), { scale: k }),
+      thing('t', 'tree', p(0, 0, 10), { scale: k }),
+    ],
+    play: (s) => {
+      const start = new Map(['c', 'ch', 'r', 't'].map((id) => [id, feet(s, id)] as const));
+      const hands = closest(() => flat(s.at('m', 'handR'), feet(s, 'c')) - Math.min(s.measures('c').w, s.measures('c').d) / 2);
+      verb(s, 'push', { self: 'm', target: 'c' });
+      verb(s, 'push', { self: 'w', target: 'ch' });
+      verb(s, 'push', { self: 'y', target: 'r' });
+      verb(s, 'push', { self: 'g', target: 't' });
+      s.settle(hands.see);
+      for (const [id, who] of [['c', 'm'], ['ch', 'w']]) {
+        const moved = flat(feet(s, id), start.get(id)!);
+        s.check(moved >= 0.9 * s.leg(who), `${s.ent(id).word} went ${(moved / s.leg(who)).toFixed(2)} of ${who}'s legs`);
+        // the pusher kept to its back, within an arm of it
+        s.check(flat(feet(s, who), feet(s, id)) <= Math.max(s.measures(id).w, s.measures(id).d) / 2 + s.measures(who).reach + s.leg(who), `${who} is ${flat(feet(s, who), feet(s, id)).toFixed(2)} m from the ${s.ent(id).word}`);
+      }
+      // the car's wheels turned by the distance (§4.4)
+      const moved = flat(feet(s, 'c'), start.get('c')!);
+      const turns = s.e.world.trans('c').wheels ?? {};
+      for (const w of wheelsOf(s.fig('c'))) {
+        const want = moved / (w.r * s.k);
+        s.check(Math.abs(Math.abs(turns[w.name] ?? 0) / want - 1) < 0.05, `the car's ${w.name} turned ${(turns[w.name] ?? 0).toFixed(2)} rad for ${want.toFixed(2)}`);
+      }
+      for (const id of ['r', 't']) s.check(flat(feet(s, id), start.get(id)!) < 1e-6, `the ${s.ent(id).word} moved`);
+      s.check(s.said('y').includes("It won't budge!") && s.said('g').includes("It won't budge!"), `said ${s.said().join('|')}`);
+    },
+  },
+  stockOnly({
+    name: 'push, every claimant (stock): every person pushes a kick scooter; a man pushes every thing in the set (what has wheels, rolls or he can lift goes; the rest will not budge)',
+    covers: ['PUSH'],
+    words: [],
+    scene: () => [
+      ...BIPEDS.flatMap((w, i) => {
+        const at = grid(i, 10, 6);
+        return [thing(`p${i}`, w, [at[0], 0, at[2] + 3]), thing(`ps${i}`, 'kick scooter', at)];
+      }),
+      ...SET.filter((x) => !BIPEDS.includes(x.word)).flatMap((x, i) => {
+        const at = grid(i, 30, 10);
+        return [thing(`m${i}`, 'man', [at[0] + 4, 0, at[2] + 200 + 12]), setThing(`t${i}`, x.word, [at[0], 0, at[2] + 200])];
+      }),
+    ],
+    play: (s) => {
+      const ids = s.e.world.list().filter((x) => /^[pm]\d+$/.test(x.id)).map((x) => x.id);
+      const target = (who: string) => (who.startsWith('p') ? `ps${who.slice(1)}` : `t${who.slice(1)}`);
+      const start = new Map(ids.map((who) => [who, feet(s, target(who))] as const));
+      for (const who of ids) verb(s, 'push', { self: who, target: target(who) });
+      s.settle(undefined, 60);
+      for (const who of ids) {
+        const moved = flat(feet(s, target(who)), start.get(who)!);
+        const ok = moved >= 0.9 * s.leg(who) || s.said(who).includes("It won't budge!");
+        s.check(ok, `${s.ent(target(who)).word}: went ${moved.toFixed(2)} m and ${who} said ${s.said(who).join('|')}`);
+      }
+    },
+  }),
+  {
+    name: 'roll: a football, a snowball and a skateboard roll off five of their sizes',
+    covers: ['ROLL_AWAY'],
+    words: ['football', 'snowball', 'skateboard'],
+    scene: (p, k) => ['football', 'snowball', 'skateboard'].map((w, i) => thing(`r${i}`, w, p(i * 3, 0, 0), { scale: k })),
+    play: (s) => {
+      const ids = ['r0', 'r1', 'r2'];
+      for (const id of ids) verb(s, 'roll', { self: id });
+      s.settle();
+      ids.forEach((id, i) => {
+        const moved = flat(feet(s, id), [i * 3 * s.k, 0, 0]);
+        s.check(Math.abs(moved / (5 * s.measures(id).s) - 1) < 0.05, `the ${s.ent(id).word} rolled ${(moved / s.measures(id).s).toFixed(2)} of its sizes`);
+      });
+    },
+  },
+  stockOnly({
+    name: 'roll, every claimant (stock): every thing in the set with wheels rolls out and back, everything that rolls rolls off',
+    covers: ['ROLL', 'ROLL_AWAY'],
+    words: [],
+    scene: () =>
+      SET.map((x) => x.word)
+        .filter((w) => claims('roll', 'self', w))
+        .map((w, i) => setThing(`r${i}`, w, grid(i, 30, 4))),
+    play: (s) => {
+      const ids = s.e.world.list().map((x) => x.id);
+      const start = new Map(ids.map((id) => [id, feet(s, id)] as const));
+      const far = new Map(ids.map((id) => [id, 0]));
+      for (const id of ids) verb(s, 'roll', { self: id });
+      s.settle(() => ids.forEach((id) => far.set(id, Math.max(far.get(id)!, flat(feet(s, id), start.get(id)!)))), 40);
+      for (const id of ids) s.check(far.get(id)! >= 0.9 * Math.min(1.5 * s.measures(id).d, 5 * s.measures(id).s), `the ${s.ent(id).word} rolled at most ${far.get(id)!.toFixed(2)} m`);
+    },
+  }),
+  {
+    name: 'extinguish: a man fetches a bucket and throws water over a burning bench from its side; a woman stamps out a burning candle; a boy shouts for water at a burning tree',
+    covers: ['EXTINGUISH_WITH', 'EXTINGUISH'],
+    words: ['man', 'woman', 'boy', 'bucket', 'bench', 'candle', 'tree'],
+    scene: (p, k) => [
+      thing('m', 'man', p(0, 0, 0), { scale: k }),
+      thing('b', 'bucket', p(1, 0, 1), { scale: k }),
+      thing('f', 'bench', p(-4, 0, 4), { scale: k, state: { on_fire: true } }),
+      thing('w', 'woman', p(8, 0, 0), { scale: k }),
+      thing('c', 'candle', p(9, 0, 2), { scale: k, state: { on_fire: true } }),
+      thing('y', 'boy', p(-8, 0, -6), { scale: k }),
+      thing('t', 'tree', p(-8, 0, -12), { scale: k, state: { on_fire: true } }),
+    ],
+    play: (s) => {
+      verb(s, 'extinguish', { self: 'm', target: 'f', tool: 'b' });
+      verb(s, 'extinguish', { self: 'w', target: 'c' });
+      verb(s, 'extinguish', { self: 'y', target: 't' });
+      let pouring: { at: Vec3; held: boolean } | null = null;
+      s.e.on((ev) => {
+        if (ev.type === 'effect' && ev.name === 'water_spray' && ev.id === 'f') pouring = { at: feet(s, 'm'), held: s.ent('b').parent === 'm' };
+      });
+      s.settle();
+      s.check(sprays(s, 'f').length === 1, `${sprays(s, 'f').length} sprays over the bench`);
+      if (s.check(pouring !== null, 'no water went over the bench')) {
+        const { at, held } = pouring as unknown as { at: Vec3; held: boolean };
+        s.check(held, 'he poured without the bucket in hand');
+        // beside it, not in it: past the bench's near edge, within an arm and a step of it
+        const d = flat(at, feet(s, 'f'));
+        const ext = s.measures('f');
+        s.check(d >= Math.min(ext.w, ext.d) / 2 && d <= Math.max(ext.w, ext.d) / 2 + s.measures('m').reach + s.leg('m'), `he poured from ${d.toFixed(2)} m off the bench's middle`);
+      }
+      s.check(s.anims('w').includes('stomp') && s.said('w').includes('Out! Out!'), `the woman: ${s.anims('w').join(',')} ${s.said('w').join('|')}`);
+      s.check(s.said('y').includes('Fire! Someone bring water!'), `the boy said ${s.said('y').join('|')}`);
+    },
+  },
+  {
+    name: 'extinguish: the water a bucket throws over a burning house puts it out within half a second (the kernel)',
+    covers: ['EXTINGUISH_WITH'],
+    words: ['man', 'bucket'],
+    todo: Object.fromEntries(CONTRACT_VARIANTS.map((v) => [v, "water putting a fire out is the kernel's (§2.3, §2.4); today's extinguish rule skips the thing the spray is played at, so the house burns on"])),
+    // the house at its own size on every variant: the man and his bucket start outside its walls whatever their scale
+    scene: (_, k) => [{ ...setThing('hs', 'house', [0, 0, 0]), state: { on_fire: true } }, thing('m', 'man', [5, 0, 7], { scale: k }), thing('b', 'bucket', [6, 0, 7], { scale: k })],
+    play: (s) => {
+      let t = 0;
+      let at = -1;
+      let out = -1;
+      s.e.on((ev) => {
+        if (ev.type === 'effect' && ev.name === 'water_spray' && ev.id === 'hs' && at < 0) at = t;
+      });
+      verb(s, 'extinguish', { self: 'm', target: 'hs', tool: 'b' });
+      s.settle(() => {
+        t += STEP_S;
+        if (out < 0 && s.ent('hs').state.on_fire !== true) out = t;
+      });
+      if (s.check(at >= 0, 'no water went over the house') && s.check(out >= 0, 'the house is still on fire')) s.check(out - at <= 0.5 + STEP_S, `the fire went out ${(out - at).toFixed(2)} s after the water`);
+    },
+  },
+  stockOnly({
+    name: 'extinguish, every claimant (stock): every person puts out a burning chair with a bucket (the dolly a cup; the fairy, who can lift none, shouts for water); a man with a cup, a bottle and a bucket at a burning house, from its edge',
+    covers: ['EXTINGUISH_WITH', 'EXTINGUISH'],
+    words: [],
+    scene: () => [
+      ...BIPEDS.flatMap((w, i) => {
+        const at = grid(i, 10, 6);
+        return [thing(`e${i}`, w, at), thing(`eb${i}`, VESSEL[w] ?? 'bucket', [at[0] + 1, 0, at[2] + 1]), thing(`ef${i}`, 'chair', [at[0] - 3, 0, at[2] + 4], { state: { on_fire: true } })];
+      }),
+      ...['cup', 'bottle', 'bucket'].flatMap((w, i) => [
+        { ...setThing(`h${i}`, 'house', [i * 30, 0, 100]), state: { on_fire: true } },
+        thing(`hm${i}`, 'man', [i * 30 + 6, 0, 108]),
+        thing(`ht${i}`, w, [i * 30 + 7, 0, 108]),
+      ]),
+    ],
+    play: (s) => {
+      BIPEDS.forEach((w, i) => verb(s, 'extinguish', VESSEL[w] === null ? { self: `e${i}`, target: `ef${i}` } : { self: `e${i}`, target: `ef${i}`, tool: `eb${i}` }));
+      [0, 1, 2].forEach((i) => verb(s, 'extinguish', { self: `hm${i}`, target: `h${i}`, tool: `ht${i}` }));
+      // where each stands as the water goes over: outside a house's walls
+      const from = new Map<string, Vec3>();
+      s.e.on((ev) => {
+        if (ev.type === 'effect' && ev.name === 'water_spray' && ev.id?.startsWith('h')) from.set(ev.id, feet(s, `hm${ev.id.slice(1)}`));
+      });
+      s.settle(undefined, 40);
+      BIPEDS.forEach((w, i) => {
+        if (VESSEL[w] === null) s.check(s.said(`e${i}`).includes('Fire! Someone bring water!'), `${w} said ${s.said(`e${i}`).join('|')}`);
+        else s.check(sprays(s, `ef${i}`).length === 1, `${w} threw ${sprays(s, `ef${i}`).length} buckets over the chair`);
+      });
+      [0, 1, 2].forEach((i) => {
+        const at = from.get(`h${i}`);
+        if (!s.check(at !== undefined, `no water over house ${i}`)) return;
+        const b = s.ent(`h${i}`).structure!.bounds;
+        const o = feet(s, `h${i}`);
+        const outside = Math.abs(at![0] - o[0]) > b.w / 2 || Math.abs(at![2] - o[2]) > b.d / 2;
+        s.check(outside, `the man poured from inside house ${i} (${(at![0] - o[0]).toFixed(2)}, ${(at![2] - o[2]).toFixed(2)})`);
+        s.check(flat(at!, o) <= Math.hypot(b.w, b.d) / 2 + s.measures(`hm${i}`).reach + s.leg(`hm${i}`), `the man poured from ${flat(at!, o).toFixed(2)} m off house ${i}`);
+      });
+    },
+  }),
+];
+
 /* ----- end 1d verbs: things ----- */
 
 export const CASES: ContractCase[] = [

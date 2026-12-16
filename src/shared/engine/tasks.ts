@@ -1747,7 +1747,7 @@ class Operate2Task extends BaseTask {
     const e = engine.world.get(this.entity!);
     if (!e) return false;
     const to = this.step.to ?? 'toggle';
-    for (const j of this.joints) engine.operate(e.id, j, typeof to === 'number' ? (to >= 0.5 ? 'open' : 'close') : to);
+    for (const j of this.joints) engine.operate(e.id, j, to);
     const fig = figureOfEntity(e);
     const stateOf = (w: Work) => (typeof e.state[`op_${w.part}`] === 'boolean' ? (e.state[`op_${w.part}`] as boolean) : w.on);
     const current = this.works.every(stateOf);

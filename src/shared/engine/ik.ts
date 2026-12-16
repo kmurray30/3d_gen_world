@@ -277,6 +277,12 @@ function resolveGoal(engine: Engine, actor: Entity, ref: string | Vec3, off: Vec
   const a = res.anchors[0];
   const parts = a ? undefined : res.parts ?? (res.part ? groupOf(tf, res.part) : undefined);
   if (!a && !parts) return null;
+  if (te.id === actor.id && a?.type === 'base') {
+    // the ground under the actor's own feet, offset (a spot in front to put a thing down on): a world point fixed
+    // when the reach starts, so the body walks and lowers to it as to anything on the floor
+    const p = v3add(v3add(w.worldPos(te), anchorWorld(te, tf, a).at), offW());
+    return { label: ref, at: () => p };
+  }
   if (te.id === actor.id) {
     return { label: ref, self: a ? { anchor: a } : { parts }, ...(off ? { offF: v3mul(off, 1 / stand.scale) } : {}) };
   }

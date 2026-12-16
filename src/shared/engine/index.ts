@@ -277,12 +277,13 @@ export class Engine {
 
   /**
    * Move a structure's moving pieces to a state: "open" a door, "up" a flag, "off" a lamp, "down" a bucket, or
-   * "toggle" (or nothing) for the other state. A name can reach several ("windows", "shutters"). Opening a window
+   * "toggle" (or nothing) for the other state, or a fraction from a v2 `operate` (at least 0.5: the second state, the
+   * open, down or lit one, whatever its words). A name can reach several ("windows", "shutters"). Opening a window
    * opens its shutters too, and closing shutters closes the window behind them. False when nothing matched.
    */
-  operate(id: string, part: string, to?: string): boolean {
+  operate(id: string, part: string, to?: string | number): boolean {
     const e = this.world.get(id);
-    if (e && !e.structure) return this.operateFigure(e, part, to);
+    if (e && !e.structure) return this.operateFigure(e, part, typeof to === 'number' ? (to >= 0.5 ? 'open' : 'close') : to);
     const s = e?.structure;
     if (!e || !s) return false;
     const found = findMovers(s, part);
@@ -296,7 +297,7 @@ export class Engine {
     };
     let any = false;
     for (const m of found) {
-      const want = wantedState(m, to, found.length > 1 ? current : moverState(e, m));
+      const want = typeof to === 'number' ? (to >= 0.5 ? 1 : 0) : wantedState(m, to, found.length > 1 ? current : moverState(e, m));
       if (want === null) continue;
       any = true;
       const n = /^(window|shutters)_(\d+)$/.exec(m.name);
