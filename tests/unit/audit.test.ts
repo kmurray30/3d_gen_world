@@ -14,7 +14,7 @@ import { StepSchema, clampsIn } from '../../src/shared/schema';
 import type { Figure } from '../../src/shared/figure/types';
 import type { Entity, World } from '../../src/shared/types';
 import { runAct, unreviewed } from '../../scripts/lib/act-lab';
-import { emptyWorld, spawn } from '../helpers';
+import { emptyWorld, res, spawn } from '../helpers';
 
 function thing(id: string, word: string, pos: [number, number, number] = [0, 0, 0]): Entity {
   const f = getFigure(word)!;
@@ -77,7 +77,7 @@ describe('coded warnings and causes', () => {
   it('a typed command is the player’s; a poke has its own cause; a reaction to an event inherits it', () => {
     const { e, events } = engineWith();
     const s = e.open(undefined, undefined, { actor: 'player', verb: 'command' });
-    e.append(s, spawn('box', 'rock', { rel: 'near', of: 'player' }));
+    e.append(s, { op: 'spawn', ref: 'box', word: 'rock', at: { rel: 'near', of: 'player' } }, { words: { rock: res('rock') } });
     e.append(s, { op: 'effect', name: 'fire', id: 'box', dur: 0.5, loop: true });
     e.append(s, { op: 'set', id: 'box', state: { on_fire: true } });
     e.append(s, { op: 'set', id: 'box', state: { on_fire: false } });

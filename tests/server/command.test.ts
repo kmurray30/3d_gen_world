@@ -22,21 +22,19 @@ async function events(res: Response): Promise<StreamEvent[]> {
 }
 
 describe('command route', () => {
-  it('streams meta, resolved steps and done for a command', async () => {
+  it('streams meta, v2 steps with what the server resolved, and done for a command', async () => {
     const res = await app.request('/api/worlds/w1/command', { method: 'POST', body: JSON.stringify({ command: 'a dog walks up to me', context }), headers: { 'content-type': 'application/json' } });
     expect(res.status).toBe(200);
     expect(res.headers.get('content-type')).toContain('application/x-ndjson');
     const evs = await events(res);
     expect(evs[0]).toMatchObject({ t: 'meta', model: 'mock' });
-    const steps = evs.filter((e) => e.t === 'step');
+    const steps = evs.filter((e): e is Extract<StreamEvent, { t: 'step' }> => e.t === 'step');
     expect(steps.length).toBe(4);
-    const spawn = (steps[0] as { step: { op: string; id: string; res: { word: string; kind: string } } }).step;
-    expect(spawn.op).toBe('spawn');
-    expect(spawn.id).toBe('dog_1');
-    expect(spawn.res.word).toBe('dog');
-    expect(spawn.res.kind).toBe('animal');
-    const move = (steps[1] as { step: { op: string; id: string } }).step;
-    expect(move.id).toBe('dog_1');
+    const spawn = steps[0].step;
+    expect(spawn).toMatchObject({ op: 'spawn', ref: 'dog_1', word: 'dog' });
+    expect(steps[0].res?.words?.dog).toMatchObject({ word: 'dog', kind: 'animal' });
+    expect(steps[1].step).toMatchObject({ op: 'move', id: 'dog_1' });
+    expect(steps[1].res).toBeUndefined();
     expect(evs[evs.length - 1]).toMatchObject({ t: 'done', steps: 4 });
   });
 
@@ -46,20 +44,27 @@ describe('command route', () => {
       { op: 'set', id: 'flower_1', word: 'sunflower' },
       { op: 'move', id: 'ghost', to: { rel: 'near', of: 'house_1' } },
       { op: 'teleport', id: 'can' },
-      { op: 'par', do: [{ op: 'remove', id: 'can', how: 'fade' }, { op: 'say', text: 'bye', id: 'nobody' }] },
+      { op: 'par', do: [{ op: 'remove', id: 'can', how: 'fade' }, { op: 'say', text: 'bye', id: 'player' }, { op: 'say', text: 'boo', id: 'nobody' }] },
     ];
     const res = await app.request('/api/worlds/w1/script', { method: 'POST', body: JSON.stringify({ steps, context }), headers: { 'content-type': 'application/json' } });
     const evs = await events(res);
-    const stepEvs = evs.filter((e) => e.t === 'step').map((e) => (e as { step: Record<string, unknown> }).step);
-    expect(stepEvs[0]).toMatchObject({ op: 'spawn', id: 'can_1', res: { word: 'watering can' } });
-    expect(stepEvs[1]).toMatchObject({ op: 'set', id: 'flower_1', res: { word: 'sunflower' } });
-    const par = stepEvs[2] as { op: string; do: Array<Record<string, unknown>> };
+    const stepEvs = evs.filter((e): e is Extract<StreamEvent, { t: 'step' }> => e.t === 'step');
+    expect(stepEvs[0].step).toMatchObject({ op: 'spawn', ref: 'can_1' });
+    expect(stepEvs[0].res?.words?.['watering can']).toMatchObject({ word: 'watering can' });
+    expect(stepEvs[1].step).toMatchObject({ op: 'set', id: 'flower_1', word: 'sunflower' });
+    expect(stepEvs[1].res?.words?.sunflower).toMatchObject({ word: 'sunflower' });
+    // a par's steps stand or fall one at a time; a say by the player is narration
+    const par = stepEvs[2].step as { op: string; do: Array<Record<string, unknown>> };
     expect(par.op).toBe('par');
-    expect(par.do[0]).toMatchObject({ op: 'remove', id: 'can_1' });
-    expect(par.do[1]).toMatchObject({ op: 'say', text: 'bye' });
-    expect((par.do[1] as { id?: string }).id).toBeUndefined();
-    const errs = evs.filter((e) => e.t === 'error');
-    expect(errs.length).toBe(2);
+    expect(par.do).toEqual([
+      { op: 'remove', id: 'can_1', how: 'fade' },
+      { op: 'say', text: 'bye' },
+    ]);
+    const errs = evs.filter((e) => e.t === 'error').map((e) => (e as { msg: string }).msg);
+    expect(errs.length).toBe(3);
+    expect(errs[0]).toContain('unknown id "ghost"');
+    expect(errs[1]).toContain('invalid step (teleport)');
+    expect(errs[2]).toContain('unknown id "nobody"');
     expect(evs[evs.length - 1]).toMatchObject({ t: 'done', steps: 3 });
   });
 

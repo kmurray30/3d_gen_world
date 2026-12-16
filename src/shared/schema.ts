@@ -2,6 +2,8 @@ import { EXPRESSIONS, GESTURES, type Gesture } from './gestures';
 import { z } from 'zod';
 import type { Kind, SpriteRef } from './types';
 import type { Structure } from './structure/types';
+import type { Step2 } from './program/schema';
+import type { StepResolutions } from './program/streamed';
 import { CUSTOM_AT, CUSTOM_SHAPES, MAX_CUSTOM_PARTS } from './structure/gen/custom';
 
 /* ----- primitives the model emits ----- */
@@ -250,10 +252,13 @@ export type ResolvedAction = Exclude<Action, SpawnAction | BuildAction | SetActi
 export type ResolvedStep = ResolvedAction | { op: 'par'; do: ResolvedAction[] };
 
 /* ----- stream protocol (server -> client), one JSON object per line ----- */
+/** A step is a v2 step as the server validated it (§6.4), with what it resolved for the client beside it (§3.10);
+ *  a `warn` says what it repaired or left out, an `error` what it dropped. */
 export type StreamEvent =
   | { t: 'meta'; commandId: string; model: string }
-  | { t: 'step'; step: ResolvedStep }
+  | { t: 'step'; step: Step2; res?: StepResolutions }
   | { t: 'error'; msg: string }
+  | { t: 'warn'; msg: string }
   | { t: 'ping' }
   | { t: 'done'; steps: number; reason?: string };
 

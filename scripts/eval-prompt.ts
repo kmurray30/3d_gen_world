@@ -11,7 +11,8 @@ import { CommandValidator } from '../src/server/llm/validate';
 import { Vocab } from '../src/server/vocab';
 import { StructureResolver } from '../src/server/structures';
 import { HeuristicClassifier } from '../src/server/llm/classify';
-import type { CompactWorld, ResolvedStep } from '../src/shared/schema';
+import type { CompactWorld, WordResolution } from '../src/shared/schema';
+import type { Step2 } from '../src/shared/program/schema';
 
 const COMMANDS = [
   'water the flower',
@@ -71,8 +72,9 @@ async function main() {
     let tFirst = 0;
     const parser = new StepStreamParser();
     const validator = new CommandValidator(vocab, context, structures);
-    const steps: ResolvedStep[] = [];
+    const steps: Step2[] = [];
     const errors: string[] = [];
+    const words: Record<string, WordResolution> = {};
     let raw = '';
     try {
       for await (const chunk of provider.stream({ system, user: buildUserPrompt(command, context), command, context, signal: new AbortController().signal })) {
@@ -81,8 +83,9 @@ async function main() {
           if (!tFirst) tFirst = Date.now() - t0;
           try {
             const v = await validator.handle(JSON.parse(text));
-            errors.push(...v.errors);
+            errors.push(...v.errors, ...v.warns);
             if (v.step) steps.push(v.step);
+            Object.assign(words, v.res?.words);
           } catch {
             errors.push('unparseable');
           }
@@ -93,12 +96,14 @@ async function main() {
     }
     const ms = Date.now() - t0;
     const flat = steps.flatMap((s) => (s.op === 'par' ? s.do : [s]));
-    const ph = flat.filter((a) => (a.op === 'spawn' || a.op === 'set') && (a as { res?: { placeholder?: boolean } }).res?.placeholder).map((a) => (a as { word?: string }).word);
+    const ph = Object.entries(words)
+      .filter(([, r]) => r.placeholder)
+      .map(([w]) => w);
     totalSteps += steps.length;
     totalErrors += errors.length;
     placeholders += ph.length;
     console.log(`"${command}" -> ${steps.length} steps, first at ${tFirst}ms, total ${ms}ms${errors.length ? `, skipped: ${errors.join('; ')}` : ''}${ph.length ? `, placeholders: ${ph.join(', ')}` : ''}`);
-    console.log('   ' + flat.map((a) => summarize(a)).join('  >  '));
+    console.log('   ' + flat.map((a) => summarize(a as unknown as Record<string, unknown>, words)).join('  >  '));
     if (record) {
       fs.mkdirSync('tests/fixtures/llm', { recursive: true });
       fs.writeFileSync(path.join('tests/fixtures/llm', `${command.replace(/[^a-z0-9]+/gi, '_').slice(0, 40)}.txt`), raw);
@@ -107,16 +112,16 @@ async function main() {
   console.log(`\nTOTAL: ${totalSteps} steps, ${totalErrors} skipped, ${placeholders} placeholder words`);
 }
 
-function summarize(a: Record<string, unknown>): string {
+function summarize(a: Record<string, unknown>, words: Record<string, WordResolution>): string {
   const op = a.op as string;
   const id = (a.id as string) ?? (a.ref as string) ?? '';
   switch (op) {
     case 'spawn':
-      return `spawn ${a.word}->${(a as { res: { word: string } }).res.word}@${JSON.stringify(a.at)}`;
+      return `spawn ${a.word}->${words[a.word as string]?.word ?? '?'}@${JSON.stringify(a.at)}`;
     case 'move':
       return `move ${id}->${JSON.stringify(a.to)} ${a.style ?? ''}${a.speed ?? ''}`;
     case 'set':
-      return `set ${id} ${JSON.stringify({ word: (a as { res?: { word: string } }).res?.word, scale: a.scale, tilt: a.tilt, state: a.state })}`;
+      return `set ${id} ${JSON.stringify({ word: a.word ? words[a.word as string]?.word : undefined, scale: a.scale, tilt: a.tilt, state: a.state })}`;
     case 'effect':
       return `effect ${a.name}${id ? ' on ' + id : ''}${a.loop ? ' loop' : ''}`;
     case 'say':

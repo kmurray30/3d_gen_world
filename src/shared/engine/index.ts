@@ -20,6 +20,7 @@ import { FallTask, makeTasks, type EmitRecord } from './tasks';
 import { Occupancy } from './occupancy';
 import { ProgramLibrary, bindProgram, type BoundProgram } from '../program/bind';
 import type { Program, Step2 } from '../program/schema';
+import { MAX_ID, eachStep, madeRefs, streamedRoles, type StepResolutions } from '../program/streamed';
 import type { ThingProps } from '../program/rel';
 import { runReach, type ReachArgs, type ReachTask } from './ik';
 import { WorldModel } from './world';
@@ -67,6 +68,7 @@ export type EngineEvent = EngineEventBody & { cause: Cause };
 export const STEP_S = 1 / 30;
 /** The longest a v2 command runs (§3.9). */
 export const MAX_COMMAND_S = 60;
+export { MAX_ID };
 
 /**
  * Headless simulation: world model + scheduler + events. No rendering, no DOM; the client renders `world` every
@@ -122,8 +124,17 @@ export class Engine {
     this.scheduler = new Scheduler((action, script) => {
       // remember what commands touched so idle life leaves it alone for a while (a v2 step names roles: its self)
       if (!script.id.startsWith('idle_') && !script.id.startsWith('rule_')) {
-        const self = script.lang === 2 ? script.lookup('self') : undefined;
-        const target = script.lang === 2 ? (self?.k === 'ent' ? self.ids[0] : undefined) : (action as { id?: string }).id;
+        let target: string | undefined;
+        if (script.lang === 1) target = (action as { id?: string }).id;
+        else if (script.root.streamed) {
+          // a typed command's step names its things by id, or by a name it bound
+          const ref = (action as { id?: string }).id;
+          const b = ref ? script.lookup(ref) : undefined;
+          target = b?.k === 'ent' ? b.ids[0] : ref;
+        } else {
+          const self = script.lookup('self');
+          target = self?.k === 'ent' ? self.ids[0] : undefined;
+        }
         if (target) this.idle.lastScripted.set(target, this.time);
       }
       return makeTasks(action, script, this);
@@ -970,20 +981,66 @@ export class Engine {
 
   /** Streaming entry points: open (a typed command gives its text), append steps as they arrive, seal when the
    *  stream ends. Its cause is `cause` (a typed command is the player's), else the chain it was started from, else
-   *  its own id. */
-  open(id?: string, text?: string, cause?: Cause): Script {
+   *  its own id. A typed command, or a hand-written script, streams v2 steps (§3.10); `lang` 1 is the player's
+   *  driving, whose v1 steps (someone leaping aside) the engine makes itself. */
+  open(id?: string, text?: string, cause?: Cause, lang: 1 | 2 = 2): Script {
     const sid = id ?? `cmd_${this.inputSeq + 1}`;
     this.inputSeq++;
     const s = this.scheduler.start(sid);
     s.cause = this.causeFor(s.id, cause);
+    if (lang === 2) {
+      s.lang = 2;
+      s.streamed = true;
+      s.cls = 'thing';
+      s.verb = 'command';
+      s.t0 = this.time;
+    }
     this.inputs.set(s.id, s);
-    this.record({ type: 'open', id: s.id, ...(text !== undefined ? { text } : {}), ...(cause ? { cause: { ...cause } } : {}) });
+    this.record({ type: 'open', id: s.id, ...(text !== undefined ? { text } : {}), ...(cause ? { cause: { ...cause } } : {}), ...(lang === 1 ? { lang } : {}) });
     return s;
   }
-  append(script: Script, step: ResolvedStep): void {
-    if (this.inputs.get(script.id) === script) this.record({ type: 'step', id: script.id, step: structuredClone(step) });
-    this.scheduler.append(script, step);
+  /**
+   * One step of an open input script, as it arrived. A v2 step is bound as a one-step program whose roles are the
+   * world ids it names (§3.10): the refs of things this command spawns, builds or takes off, and the names the step
+   * binds itself, are names bound when those steps run, and `player` is the player. `res` is what the server
+   * resolved for it (the drawings of the words it spawns, the structures it builds). A step that does not bind is
+   * dropped with a coded warning (thrown under ANCHORS_STRICT).
+   */
+  append(script: Script, step: ResolvedStep | Step2, res?: StepResolutions): void {
+    if (this.inputs.get(script.id) === script) this.record({ type: 'step', id: script.id, step: structuredClone(step), ...(res ? { res: structuredClone(res) } : {}) });
+    if (script.lang === 1) {
+      this.scheduler.append(script, step as ResolvedStep);
+      return;
+    }
+    const st = step as Step2;
+    const made = (this.streamMade.get(script) ?? new Set<string>()) as Set<string>;
+    this.streamMade.set(script, made);
+    const roles: Record<string, string> = {};
+    const needs: Record<string, object> = {};
+    for (const id of streamedRoles(st, made)) {
+      if (!this.world.has(id)) continue;
+      roles[id] = id;
+      needs[id] = {};
+    }
+    for (const r of madeRefs(st)) made.add(r);
+    const bound = this.withCause(script.cause, () =>
+      bindProgram(this, { v: 2, class: 'thing', verb: 'command', roles: needs, steps: [st] }, roles, { streamed: true, names: made, label: `${script.id} step ${script.steps.length + 1}` }),
+    );
+    if (!bound) return;
+    for (const [k, v] of bound.vars) if (!script.vars.has(k)) script.vars.set(k, v);
+    for (const b of bound.steps) {
+      if (res) eachStep(b, (x) => this.streamRes.set(x, res));
+      this.scheduler.append(script, b);
+    }
   }
+  /** What the server resolved for a streamed step (or a step inside one), if anything. */
+  resolvedFor(step: object): StepResolutions | undefined {
+    return this.streamRes.get(step);
+  }
+  /** Each streamed step's resolutions, by the step objects that run. */
+  private readonly streamRes = new WeakMap<object, StepResolutions>();
+  /** Each open input script's refs of things it spawns, builds or takes off so far. */
+  private readonly streamMade = new WeakMap<Script, ReadonlySet<string>>();
   seal(script: Script): void {
     if (this.inputs.get(script.id) === script) {
       this.record({ type: 'seal', id: script.id });
@@ -991,9 +1048,9 @@ export class Engine {
     }
     this.scheduler.seal(script);
   }
-  /** A whole script from outside at once (the player's driving makes someone leap aside): logged like a stream. */
+  /** A whole v1 script from outside at once (the player's driving makes someone leap aside): logged like a stream. */
   runInput(steps: ResolvedStep[], id?: string): Script {
-    const s = this.open(id);
+    const s = this.open(id, undefined, undefined, 1);
     for (const st of steps) this.append(s, st);
     this.seal(s);
     return s;
@@ -1032,15 +1089,17 @@ export class Engine {
     }
   }
 
+  /** A free id like `base`. Ids fit the role grammar's 64 characters (§3.10): a longer stem is cut to fit. */
   uniqueId(base: string): string {
     const taken = (x: string) => this.world.has(x) || this.reserved.has(x);
-    if (!taken(base)) return base;
+    const fit = (stem: string, suffix = '') => stem.slice(0, MAX_ID - suffix.length) + suffix;
+    if (!taken(fit(base))) return fit(base);
     const stem = base.replace(/_\d+$/, '');
     for (let n = 2; n < 10000; n++) {
-      const cand = `${stem}_${n}`;
+      const cand = fit(stem, `_${n}`);
       if (!taken(cand)) return cand;
     }
-    return `${stem}_${++this.idSeq}`;
+    return fit(stem, `_${++this.idSeq}`);
   }
 
   /** Create and place an entity from a resolved spawn action. Returns null when the world is full. */

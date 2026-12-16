@@ -1,17 +1,96 @@
-import type { CompactWorld, Step } from '../../shared/schema';
+import type { CompactWorld } from '../../shared/schema';
+import type { Step2 } from '../../shared/program/schema';
 
-/** Canned scripts for MOCK_LLM=1: pick by command keywords, filling in ids from the world context. */
-export function mockScript(command: string, ctx: CompactWorld): Step[] {
+/**
+ * Canned v2 scripts for MOCK_LLM=1 (§3.10, §6.2): picked by command keywords, with ids filled in from the world
+ * context, written the way the system prompt asks the model to write them. Things are reached through their
+ * anchors: the toaster's free slot and its slider, a door's hinge (a building's door by name), a chair's seat, a
+ * dog's tail by kind. A thing a script needs that is not in the world is spawned first.
+ */
+export function mockScript(command: string, ctx: CompactWorld): Step2[] {
   const c = command.toLowerCase();
   const find = (re: RegExp) => ctx.entities.find((e) => re.test(e.word))?.id;
   const house = find(/house|hut|cabin|castle/);
   const flower = find(/flower|sprout|sapling|plant/);
   const any = ctx.target ?? ctx.entities[0]?.id;
+  /** An id from the world, or a ref spawned near the player first. */
+  const need = (re: RegExp, word: string, ref: string, first: Step2[]): string => {
+    const id = find(re);
+    if (id) return id;
+    first.push({ op: 'spawn', ref, word, at: { rel: 'front', of: 'player', dist: 'near', height: 'ground' } });
+    return ref;
+  };
   if (/disappear|clear|delete everything|remove everything/.test(c)) return [{ op: 'remove', id: 'all', how: 'fade' }];
   if (/\b(night|dark|stars come out)\b/.test(c)) return [{ op: 'sky', time: 'night' }, { op: 'say', text: 'Night falls and the lamps flicker on.' }];
   if (/\b(sunset|dusk|evening)\b/.test(c)) return [{ op: 'sky', time: 'sunset' }];
   if (/\b(dawn|sunrise|morning)\b/.test(c)) return [{ op: 'sky', time: 'dawn' }];
   if (/\b(daytime|noon|make it day)\b/.test(c)) return [{ op: 'sky', time: 'day' }];
+
+  // the toaster: a slice into a free slot, then its lever (the slider) down and up again
+  if (/toaster/.test(c) && /\b(bread|slice|load|put)\b/.test(c)) {
+    const out: Step2[] = [];
+    const toaster = need(/^toaster$/, 'toaster', 'toaster', out);
+    const slice = need(/^slice of bread$/, 'slice of bread', 'slice', out);
+    out.push({
+      op: 'if',
+      cond: { free: `${toaster}@slot` },
+      then: [
+        { op: 'move', id: slice, to: { anchor: `${toaster}@top` }, style: 'hop' },
+        { op: 'attach', id: slice, to: toaster, where: `${toaster}@slot` },
+        { op: 'say', id: toaster, text: 'Ready to toast.', dur: 1.5 },
+      ],
+      else: [{ op: 'say', id: toaster, text: 'Full!', dur: 1.5 }],
+    });
+    return out;
+  }
+  if (/toast|lever/.test(c) && find(/^toaster$/)) {
+    const toaster = find(/^toaster$/)!;
+    return [
+      { op: 'operate', id: toaster, part: `${toaster}@slider`, to: 1 },
+      { op: 'say', id: toaster, text: 'Tick tick tick...', dur: 2.5 },
+      { op: 'wait', dur: 3 },
+      { op: 'set', id: `${toaster}@slot`, word: 'toast' },
+      { op: 'operate', id: toaster, part: `${toaster}@slider`, to: 0 },
+      { op: 'par', do: [{ op: 'anim', id: `${toaster}@slot`, name: 'hop' }, { op: 'say', id: toaster, text: 'Ding!', dur: 1.5 }] },
+    ];
+  }
+
+  // a door: a code-drawn one by its hinge, a building's by the joint's name
+  if (/\b(open|close|shut)\b/.test(c) && /door|gate|fridge|refrigerator/.test(c)) {
+    const to = /\bopen\b/.test(c) ? 1 : 0;
+    const word = /fridge|refrigerator/.test(c) ? /^refrigerator$/ : /gate/.test(c) ? /gate$/ : /^door$/;
+    const out: Step2[] = [];
+    const thing = find(word);
+    if (thing) return [{ op: 'operate', id: thing, part: `${thing}@hinge`, to, dur: 0.6 }, { op: 'say', id: thing, text: to ? 'Creak...' : 'Click.', dur: 1.2 }];
+    if (house) return [{ op: 'operate', id: house, part: `${house}.door`, to: to ? 'open' : 'closed' }];
+    const door = need(/^door$/, 'door', 'door', out);
+    return [...out, { op: 'operate', id: door, part: `${door}@hinge`, to, dur: 0.6 }];
+  }
+
+  // someone sits: the use claims a free seat, the attach seats them on it
+  if (/\b(sit|sits|seat)\b/.test(c)) {
+    const out: Step2[] = [];
+    const who = need(/^(woman|man|girl|boy)$/, 'woman', 'woman', out);
+    const chair = need(/^(chair|stool|bench|sofa)$/, 'chair', 'chair', out);
+    out.push({
+      op: 'use',
+      id: who,
+      at: `${chair}@seat`,
+      as: 's',
+      do: [{ op: 'attach', id: who, to: chair, where: 's' }],
+      else: [{ op: 'say', id: who, text: 'No room.', dur: 1.5 }],
+    });
+    return out;
+  }
+
+  // a dog wags its tail: the tail is reached by kind, swung there and back four times
+  if (/\bwag/.test(c)) {
+    const out: Step2[] = [];
+    const dog = need(/^(dog|puppy)$/, 'dog', 'dog', out);
+    out.push({ op: 'pose', id: dog, part: `${dog}%tail`, rot: [0, 35, 0], times: 4, dur: 0.25 }, { op: 'say', id: dog, text: 'woof!', dur: 1 });
+    return out;
+  }
+
   if (/water/.test(c) && flower)
     return [
       { op: 'spawn', ref: 'can', word: 'watering can', at: { rel: 'above', of: flower, height: 'low' } },

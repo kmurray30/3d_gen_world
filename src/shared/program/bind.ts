@@ -18,8 +18,9 @@ import type { Bound } from '../engine/scheduler';
 import type { WarnCode } from '../engine/codes';
 import { AnchorError, anchorsStrict, isStrictCode, parseAnchorRef, partsOfKind, resolveIn, type AnchorRef, type FieldClass } from '../figure/anchors';
 import { figureOfEntity } from '../engine/transform';
-import { ProgramSchema, STREAMED_ONLY, programHash, type Cond, type Len, type Need, type Place2, type Program, type Rel, type Step2 } from './schema';
-import { anchorSetOf } from './rel';
+import { z } from 'zod';
+import { NeedSchema, ProgramSchema, STREAMED_ONLY, Step2Schema, programHash, type Cond, type Len, type Need, type Op2, type Place2, type Program, type Rel, type Step2 } from './schema';
+import { anchorSetOf, structureNamed } from './rel';
 
 /** The most bound steps one command may run (§3.9). */
 export const MAX_BOUND_STEPS = 200;
@@ -35,7 +36,21 @@ export interface BindOpts {
   hints?: Record<string, string>;
   /** What to call it in messages. */
   label?: string;
+  /** A streamed step bound as a one-step program (§3.10): its roles are entity ids (the id grammar, up to 64
+   *  characters), it needs no `self`, and it may build, change the sky, set a building's params or remove all. */
+  streamed?: boolean;
 }
+
+/** A streamed step's one-step program: a `thing` program whose roles are the entity ids its step names. */
+const StreamedProgramSchema = z
+  .object({
+    v: z.literal(2),
+    class: z.literal('thing'),
+    verb: z.string().regex(/^[a-z][a-z0-9_]{1,31}$/),
+    roles: z.record(z.string().regex(/^[A-Za-z0-9_]{1,64}$/), NeedSchema),
+    steps: z.array(Step2Schema).min(1).max(40),
+  })
+  .strict();
 
 export interface BoundProgram {
   prog: Program;
@@ -82,6 +97,8 @@ interface RefUse {
   cls: RefClass;
   /** Has fallbacks: resolved when its step starts. */
   fallback?: boolean;
+  /** A part field's op: a structure's joints are named for `operate`, its pieces for `detach` and `reattach` (§1.9). */
+  op?: Op2;
 }
 
 function lenRefs(len: Len | undefined, out: RefUse[]): void {
@@ -156,15 +173,15 @@ export function stepRefs(s: Step2): RefUse[] {
       break;
     case 'detach':
       id(s.id);
-      out.push({ ref: s.part, cls: 'part' });
+      out.push({ ref: s.part, cls: 'part', op: s.op });
       break;
     case 'reattach':
       id(s.id);
-      if (s.part) out.push({ ref: s.part, cls: 'part' });
+      if (s.part) out.push({ ref: s.part, cls: 'part', op: s.op });
       break;
     case 'operate':
       id(s.id);
-      for (const p of Array.isArray(s.part) ? s.part : [s.part]) out.push({ ref: p, cls: 'part' });
+      for (const p of Array.isArray(s.part) ? s.part : [s.part]) out.push({ ref: p, cls: 'part', op: s.op });
       break;
     case 'pose':
       id(s.id);
@@ -250,7 +267,7 @@ function childLists(s: Step2): Array<{ key: 'do' | 'then' | 'else'; steps: Step2
 }
 
 /** A guard: a test that, when its branch runs, proves a role has an anchor type, kind or name. */
-interface Guard {
+export interface Guard {
   role: string;
   type?: string;
   side?: string;
@@ -262,7 +279,8 @@ function refGuard(ref: string): Guard[] {
   if (!r) return [];
   return [{ role: r.role, ...(r.type ? { type: r.type } : {}), ...(r.side ? { side: r.side } : {}), ...(r.kind ? { kind: r.kind } : {}), ...(r.name ? { name: r.name } : {}) }];
 }
-function guardsOf(c: Cond, holds: boolean): Guard[] {
+/** The guards a condition gives the branch that runs when it `holds` (or, false, the else branch). */
+export function guardsOf(c: Cond, holds: boolean): Guard[] {
   if ('not' in c) return guardsOf(c.not, !holds);
   if (!holds) return [];
   if ('all' in c) return c.all.flatMap((x) => guardsOf(x, true));
@@ -279,7 +297,8 @@ function guardsOf(c: Cond, holds: boolean): Guard[] {
   if ('free' in c) return refGuard(c.free);
   return [];
 }
-function guarded(r: AnchorRef, guards: Guard[]): boolean {
+/** Whether a reference is in a branch guarded by a test on the same role and type, kind or name. */
+export function guarded(r: AnchorRef, guards: readonly Guard[]): boolean {
   return guards.some(
     (g) =>
       g.role === r.role &&
@@ -331,7 +350,7 @@ export function bindProgram(engine: Engine, raw: unknown, roles: Record<string, 
     engine.warn(code, msg);
     if (strict && isStrictCode(code)) throw new AnchorError(code, msg);
   };
-  const parsed = ProgramSchema.safeParse(raw);
+  const parsed = (opts.streamed ? StreamedProgramSchema : ProgramSchema).safeParse(raw);
   const verb = (raw as { verb?: unknown })?.verb;
   const label = opts.label ?? `program ${typeof verb === 'string' ? verb : '?'}`;
   if (!parsed.success) {
@@ -339,7 +358,7 @@ export function bindProgram(engine: Engine, raw: unknown, roles: Record<string, 
     loud('BIND_FAILED', `${label} does not parse: ${issue?.path.join('.') ?? ''} ${issue?.message ?? 'invalid'}`);
     return null;
   }
-  const prog = parsed.data;
+  const prog = parsed.data as Program;
   try {
     // 1. every role's things meet its needs
     const vars = new Map<string, Bound>();
@@ -383,6 +402,8 @@ export function bindProgram(engine: Engine, raw: unknown, roles: Record<string, 
           throw new BindError('NAME_IN_SHARED', `${what}: names the part "${r.name}"`);
         }
         if (use.cls === 'test' || use.cls === 'set' || use.fallback || guarded(r, guards)) continue;
+        // a building's joints by name for operate, its pieces for detach and reattach (§1.9)
+        if (e?.structure && r.name !== undefined && use.cls === 'part' && structureNamed(e.structure, r.name, use.op).length) continue;
         // a type or kind reference must match something (after the static check, only a broken contract fails)
         if (r.type !== undefined || r.kind !== undefined) {
           const all = resolveIn(got.fig, got.set, use.ref, 'set', { cls: prog.class, strict: false });
@@ -403,7 +424,7 @@ export function bindProgram(engine: Engine, raw: unknown, roles: Record<string, 
       const out: Step2[] = [];
       steps.forEach((s, i) => {
         const where = `${label} ${path}${i} (${s.op})`;
-        if (STREAMED_ONLY.has(s.op) || (s.op === 'set' && s.params) || (s.op === 'remove' && s.id === 'all')) {
+        if (!opts.streamed && (STREAMED_ONLY.has(s.op) || (s.op === 'set' && s.params) || (s.op === 'remove' && s.id === 'all'))) {
           throw new BindError('BIND_FAILED', `${where}: only streamed commands may do this`);
         }
         if (s.op === 'call' && s.verb === prog.verb) throw new BindError('BIND_FAILED', `${where}: calls itself`);

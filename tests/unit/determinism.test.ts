@@ -21,7 +21,8 @@ import { getFigure, withFigures } from '../../src/shared/figure/items';
 import { withProgram } from '../../src/shared/figure/act';
 import { DOOR_V2, LIGHT_SWITCH_V2, TOASTER_V2 } from './programs.fixtures';
 import type { PathSpec } from '../../src/shared/terrain/field';
-import type { ResolvedStep } from '../../src/shared/schema';
+import type { Step2 } from '../../src/shared/program/schema';
+import type { StepResolutions } from '../../src/shared/program/streamed';
 import type { Entity, Vec3, World } from '../../src/shared/types';
 
 const vocab = Vocab.load(path.resolve('assets/manifest.json'));
@@ -50,13 +51,13 @@ function command(tick: number, text: string, target?: string): Act {
     run: async (engine, at) => {
       const context = compactWorld(engine.world, target, 40);
       const validator = new CommandValidator(vocab, context, undefined, text);
-      const steps: ResolvedStep[] = [];
+      const steps: Array<{ step: Step2; res?: StepResolutions }> = [];
       for (const raw of mockScript(text, context)) {
         const v = await validator.handle(raw);
-        if (v.step) steps.push(v.step);
+        if (v.step) steps.push({ step: v.step, res: v.res });
       }
       const script = engine.open(undefined, text);
-      steps.forEach((st, i) => at(tick + 3 * (i + 1), (e) => e.append(script, st)));
+      steps.forEach((st, i) => at(tick + 3 * (i + 1), (e) => e.append(script, st.step, st.res)));
       at(tick + 3 * (steps.length + 1), (e) => e.seal(script));
     },
   };

@@ -1,26 +1,77 @@
-import type { Action, CompactWorld, Place, ResolvedAction, ResolvedStep, Step } from '../../shared/schema';
-import { StepSchema, clampsIn } from '../../shared/schema';
+/**
+ * Validation of streamed commands (design §6.4): each step the command LLM streams is parsed strictly as a v2 step
+ * (`Step2Schema`), its references are mapped and checked, and what the client cannot resolve itself is resolved
+ * here and sent beside it (§3.10). A step that fails is dropped with an `error` event; a `par`'s steps are dropped
+ * one at a time.
+ *
+ * Every `Id`, `Ref`, `Role` and `RoleValue` field is walked, through `par`, `if`, `each`, `use` and conditions
+ * (streamed.ts), and each role part mapped: `player` stays the player (there is no player entity to name), the ref
+ * of a thing the command spawns, builds or takes off becomes its allocated id, a world entity id stays, and so does
+ * a name bound by `pick`, `each` or `use … as` inside its step; anything else drops the step. A `call` is dropped
+ * until the ladder lands (1e). Every anchor and part name is checked as the engine will bind it (bind.ts, rel.ts):
+ * a building's joints and pieces by name (`findMovers`, `findPieceName`), a code-drawn thing's anchors and parts on
+ * its figure. A reference that resolves to nothing is repaired inline, with a `warn` event, only when exactly one
+ * anchor the field can take fits (for `operate`, one on a mover); a part name is never guessed. Otherwise the step
+ * is dropped with an `error` listing the real anchors.
+ */
+import type { CompactWorld, WordResolution } from '../../shared/schema';
+import { Step2Schema, type Step2 } from '../../shared/program/schema';
+import { ACTS_ON_THING, MAX_ID, eachStep, holdsOp, picked, walkStep, withRole, type RefSite, type StepResolutions } from '../../shared/program/streamed';
+import { guarded } from '../../shared/program/bind';
+import { structureNamed } from '../../shared/program/rel';
+import { anchorsOf, parseAnchorRef, resolveIn, type AnchorRef, type AnchorSet, type FigAnchor } from '../../shared/figure/anchors';
+import { figureFor } from '../../shared/figure/items';
+import type { Figure } from '../../shared/figure/types';
+import { structureAnchors } from '../../shared/structure/anchors';
+import { movers, pieceNames } from '../../shared/structure/joints';
+import type { Structure } from '../../shared/structure/types';
 import type { Kind } from '../../shared/types';
 import type { StructureResolver } from '../structures';
 import type { Vocab } from '../vocab';
-import type { Structure } from '../../shared/structure/types';
 
 export interface Validated {
-  step?: ResolvedStep;
+  /** The step to stream, its references mapped (none when it was dropped). */
+  step?: Step2;
+  /** What the client cannot resolve itself (§3.10). */
+  res?: StepResolutions;
+  /** Why steps were dropped (`error` events). */
   errors: string[];
+  /** What was repaired or left out (`warn` events). */
+  warns: string[];
 }
 
-/**
- * Turns raw model steps into engine-ready steps: schema validation, ref -> unique id allocation, rewriting of
- * references, dropping actions that point at unknown entities, and word resolution against the vocabulary.
- * Spawns of building words (and of novel words the classifier calls buildings) become structure builds.
- */
+/** A thing a step may name: a world entity, or one this command makes. */
+interface Known {
+  word: string;
+  kind: Kind;
+  /** A building's generator and params, from the world line (regenerated to check its anchors and joints). */
+  gen?: { gen: string; params: Record<string, unknown> };
+  /** A building this command built. */
+  structure?: Structure;
+  /** The pieces and joints the world line printed for it. */
+  parts?: string[];
+}
+
+type Anchors = { fig: Figure | null; set: AnchorSet; structure?: Structure };
+
+/** Why a step is dropped. */
+class Drop extends Error {}
+
+/** The anchor types `operate` works: those on movers (a grip works its hinge's part, but is not one). */
+const MOVER_TYPES = new Set(['hinge', 'slider', 'spinner', 'light']);
+/** The anchor types a place field (and an occupant reference) can take. */
+const PLACE_TYPES = new Set(['top', 'seat', 'stand', 'slot', 'inside', 'pocket', 'mouth', 'hook']);
+/** How many anchors an error lists. */
+const LIST_MAX = 16;
+
+const fit = (stem: string, suffix = '') => stem.slice(0, MAX_ID - suffix.length) + suffix;
+
 export class CommandValidator {
+  /** Refs of things this command spawned, built or took off, to their allocated ids. */
   private readonly refs = new Map<string, string>();
-  private readonly known = new Set<string>();
-  private readonly kinds = new Map<string, Kind>();
-  private readonly words = new Map<string, string>();
-  private readonly buildings = new Map<string, { gen: string; params: Record<string, unknown> }>();
+  private readonly known = new Map<string, Known>();
+  /** World buildings regenerated from their params (null: they could not be). */
+  private readonly rebuilt = new Map<string, Structure | null>();
 
   constructor(
     private readonly vocab: Vocab,
@@ -29,214 +80,315 @@ export class CommandValidator {
     private readonly command?: string,
   ) {
     for (const e of context.entities) {
-      this.known.add(e.id);
-      this.kinds.set(e.id, e.kind);
-      this.words.set(e.id, e.word);
-      if (e.structure) this.buildings.set(e.id, e.structure);
+      this.known.set(e.id, { word: e.word, kind: e.kind, ...(e.structure ? { gen: e.structure } : {}), ...(e.parts ? { parts: e.parts } : {}) });
     }
   }
 
   async handle(raw: unknown): Promise<Validated> {
-    const parsed = StepSchema.safeParse(raw);
+    const parsed = Step2Schema.safeParse(raw);
     if (!parsed.success) {
       const op = (raw as { op?: unknown })?.op;
-      return { errors: [`invalid step${typeof op === 'string' ? ` (${op})` : ''}: ${parsed.error.issues[0]?.message ?? 'schema'}`] };
+      const issue = parsed.error.issues[0];
+      const path = issue?.path.length ? `${issue.path.join('.')}: ` : '';
+      return { errors: [`invalid step${typeof op === 'string' ? ` (${op})` : ''}: ${path}${issue?.message ?? 'schema'}`], warns: [] };
     }
-    const step: Step = parsed.data;
-    // a number v1 clamped (or a tuple it dropped) is reported, not silent (§3.6)
-    const errors: string[] = clampsIn(raw, parsed.data).map((c) => `CLAMPED: ${step.op} ${c}`);
+    const step = parsed.data;
+    const out: Validated = { errors: [], warns: [] };
+    const res: StepResolutions = {};
     if (step.op === 'par') {
-      const actions: ResolvedAction[] = [];
-      for (const a of step.do) {
-        const r = await this.action(a, errors);
-        if (r) actions.push(r);
+      // a par's steps stand or fall one at a time; a pick's name is there for the ones after it
+      const kept: Step2[] = [];
+      const names: string[] = [];
+      for (const s of step.do) {
+        const r = await this.unit(s, names, out, res);
+        if (!r) continue;
+        kept.push(r);
+        names.push(...picked(r));
       }
-      if (!actions.length) return { errors };
-      return { step: actions.length === 1 ? actions[0] : { op: 'par', do: actions }, errors };
+      if (kept.length) out.step = kept.length === 1 ? kept[0] : { op: 'par', do: kept };
+    } else {
+      const r = await this.unit(step, [], out, res);
+      if (r) out.step = r;
     }
-    const action = await this.action(step, errors);
-    return action ? { step: action, errors } : { errors };
+    if (out.step && (res.words || res.structures)) out.res = res;
+    return out;
   }
 
-  private mapId(id: string): string | null {
-    if (id === 'player') return 'player';
-    const viaRef = this.refs.get(id);
-    if (viaRef) return viaRef;
-    if (this.known.has(id)) return id;
-    return null;
-  }
-
-  private place(p: Place, errors: string[]): Place | null {
-    if (p.of === 'player') return p;
-    const id = this.mapId(p.of);
-    if (!id) {
-      errors.push(`unknown target "${p.of}"`);
+  /** One step that stands or falls as a whole: mapped and checked, or dropped with what it changed undone. */
+  private async unit(step: Step2, names: readonly string[], out: Validated, res: StepResolutions): Promise<Step2 | null> {
+    if (holdsOp(step, 'call')) {
+      let verb = '?';
+      eachStep(step, (s) => s.op === 'call' && (verb = s.verb));
+      out.errors.push(`${step.op === 'call' ? 'call' : `${step.op} holding a call`} ${verb}: shared verbs are not available to typed commands yet; step dropped`);
       return null;
     }
-    return { ...p, of: id };
+    // what spawns become is decided first (the classifier may be asked), in the order the walk meets them
+    const spawns: Array<{ built: { structure: Structure; label: string } | null; res: WordResolution }> = [];
+    const pending: Step2[] = [];
+    eachStep(step, (s) => s.op === 'spawn' && pending.push(s));
+    for (const s of pending) {
+      if (s.op !== 'spawn') continue;
+      const built = this.structures ? await this.structures.forSpawn(s.word, s.alt, this.command).catch(() => null) : null;
+      spawns.push({ built, res: this.vocab.resolve(s.word, s.alt) });
+    }
+    const refs = new Map(this.refs);
+    const known = new Map(this.known);
+    const warns: string[] = [];
+    const words: Record<string, WordResolution> = {};
+    const structures: NonNullable<StepResolutions['structures']> = {};
+    let nth = 0;
+    try {
+      const mapped = walkStep(
+        step,
+        {
+          ref: (ref, site) => this.mapRef(ref, site, warns),
+          done: (s) => {
+            switch (s.op) {
+              case 'spawn': {
+                const plan = spawns[nth++];
+                if (plan.built) {
+                  // a building word builds (v1 did the same)
+                  const id = this.allocate(s.ref, s.word);
+                  this.known.set(id, { word: plan.built.label, kind: 'object', structure: plan.built.structure });
+                  structures[id] = plan.built;
+                  return { op: 'build', ref: id, word: s.word, at: s.at, ...(s.delay !== undefined ? { delay: s.delay } : {}) };
+                }
+                const id = this.allocate(s.ref, s.word);
+                this.known.set(id, { word: plan.res.word, kind: plan.res.kind });
+                words[s.word] = plan.res;
+                return { ...s, ref: id };
+              }
+              case 'build': {
+                const built = this.structures?.forBuild(s.word, s.gen, s.params, s.parts) ?? null;
+                if (!built) throw new Drop(`build ${s.ref}: could not build "${s.word}"`);
+                const id = this.allocate(s.ref, s.word);
+                this.known.set(id, { word: built.label, kind: 'object', structure: built.structure });
+                structures[id] = built;
+                return { op: 'build', ref: id, word: s.word, at: s.at, ...(s.delay !== undefined ? { delay: s.delay } : {}) };
+              }
+              case 'detach':
+                return this.detach(s);
+              case 'set':
+                return this.set(s, words, structures, warns);
+              case 'say':
+                // a say by the player is narration
+                if (s.id === 'player') {
+                  const { id: _id, ...rest } = s;
+                  return rest;
+                }
+                return s;
+              default:
+                return s;
+            }
+          },
+        },
+        names,
+      );
+      out.warns.push(...warns);
+      if (Object.keys(words).length) res.words = { ...res.words, ...words };
+      if (Object.keys(structures).length) res.structures = { ...res.structures, ...structures };
+      return mapped;
+    } catch (err) {
+      if (!(err instanceof Drop)) throw err;
+      // what the step allocated is given back
+      this.refs.clear();
+      for (const [k, v] of refs) this.refs.set(k, v);
+      this.known.clear();
+      for (const [k, v] of known) this.known.set(k, v);
+      out.errors.push(err.message);
+      return null;
+    }
   }
 
-  private face(face: string | undefined): string | undefined {
-    if (!face) return undefined;
-    if (face === 'player') return 'player';
-    return this.mapId(face) ?? undefined;
+  /* ----- references ----- */
+
+  private mapRef(ref: string, site: RefSite, warns: string[]): string {
+    const r = parseAnchorRef(ref);
+    if (!r) throw new Drop(`${site.op} ${site.field}: "${ref}" is not a reference`);
+    if (site.names.has(r.role)) return ref;
+    if (r.role === 'player') {
+      if (ref !== 'player') throw new Drop(`${site.op} ${site.field}: the player has no anchors (${ref})`);
+      if (site.cls === 'occupant' && ACTS_ON_THING.has(site.op)) throw new Drop(`${site.op}: a command cannot ${site.op} the player`);
+      if (site.op === 'attach' && site.field === 'to') throw new Drop('attach: nothing can be attached to the player');
+      return ref;
+    }
+    const id = this.refs.get(r.role) ?? (this.known.has(r.role) ? r.role : null);
+    if (!id) throw new Drop(`${site.op} ${site.field}: unknown id "${r.role}"`);
+    const mapped = id === r.role ? ref : withRole(ref, id);
+    return this.checked(mapped, { ...r, role: id }, site, warns);
   }
 
+  /** A mapped reference checked as the engine will bind it (bind.ts `checkRef`, rel.ts `resolveRef`), repaired, or
+   *  the step dropped. */
+  private checked(ref: string, r: AnchorRef, site: RefSite, warns: string[]): string {
+    if (r.name === undefined && r.type === undefined && r.kind === undefined) return ref;
+    // test and set fields, fallbacks and guarded branches are resolved when their step starts
+    if (site.cls === 'test' || site.cls === 'set' || site.fallback || guarded(r, site.guards)) return ref;
+    const e = this.known.get(r.role)!;
+    const what = `${site.op} ${ref}`;
+    const got = this.anchorsOf(r.role, e);
+    // a building we could not build again: the client checks it
+    if (got === 'unknown') return ref;
+    if (!got) throw new Drop(`${what}: ${e.word} (${r.role}) has no anchors`);
+    const s = got.structure;
+    if (s && r.name !== undefined && site.cls === 'part') {
+      if (structureNamed(s, r.name, site.op).length) return ref;
+      // a building's joints are its parts to operate, its pieces those to take off
+      if (site.op === 'operate' && !got.set.list.some((a) => a.name === r.name)) return this.repair(ref, r, site, got, e, warns, `no joint "${r.name}"`);
+      if ((site.op === 'detach' || site.op === 'reattach') && !got.set.list.some((a) => a.name === r.name)) {
+        throw new Drop(`${what}: ${e.word} (${r.role}) has no piece "${r.name}"; its pieces: ${pieceNames(s).slice(0, LIST_MAX).join(', ') || 'none'}`);
+      }
+    }
+    if (site.cls === 'point' || site.cls === 'part') {
+      const res = resolveIn(got.fig, got.set, ref, site.cls, { cls: 'thing', strict: false });
+      if (res.ok) return ref;
+      if (res.code === 'ANCHOR_MISSING') return this.repair(ref, r, site, got, e, warns, res.msg);
+      throw new Drop(`${what}: ${e.word} (${r.role}): ${res.msg}`);
+    }
+    // place, entity and occupant fields take anchors (a part holds nothing and is no place)
+    const res = resolveIn(got.fig, got.set, ref, 'set', { cls: 'thing', strict: false });
+    let anchors = res.ok ? res.anchors : [];
+    if (r.type === 'top' && site.cls === 'place') anchors = anchors.filter((a) => a.name === 'top');
+    if (anchors.length) return ref;
+    const desc = r.name !== undefined ? (got.fig?.parts.some((p) => p.name === r.name) ? `"${r.name}" is a part, not a place` : `no anchor "${r.name}"`) : `no ${ref.slice(r.role.length)}`;
+    return this.repair(ref, r, site, got, e, warns, desc);
+  }
+
+  /** Replace a reference that names nothing when exactly one anchor the field can take fits; a part is never
+   *  guessed (§6.4). Else the step is dropped, listing the real anchors. */
+  private repair(ref: string, r: AnchorRef, site: RefSite, got: Anchors, e: Known, warns: string[], why: string): string {
+    const cands = r.kind === undefined ? this.candidates(site, got) : [];
+    if (cands.length === 1) {
+      const fixed = `${r.role}.${cands[0]}`;
+      warns.push(`${site.op} ${ref}: ${e.word} has ${why.replace(/^no /, 'no ')}; using ${fixed}`);
+      return fixed;
+    }
+    throw new Drop(`${site.op} ${ref}: ${e.word} (${r.role}): ${why}; its anchors: ${anchorList(got)}`);
+  }
+
+  /** The anchors a field can take, by name: for operate, those on movers (a building's joints); for a place or an
+   *  occupant, the places other than the derived top and base every thing has; for a point, any but those two.
+   *  None for other part fields: a part is never guessed. */
+  private candidates(site: RefSite, got: Anchors): string[] {
+    const list = got.set.list;
+    if (site.cls === 'part') {
+      if (site.op !== 'operate') return [];
+      if (got.structure) return [...new Set(movers(got.structure).map((m) => m.name))];
+      return list.filter((a) => MOVER_TYPES.has(a.type)).map((a) => a.name);
+    }
+    const plain = list.filter((a) => a.name !== 'top' && a.name !== 'base');
+    if (site.cls === 'point') return plain.map((a) => a.name);
+    return plain.filter((a) => PLACE_TYPES.has(a.type)).map((a) => a.name);
+  }
+
+  /** A thing's anchors: a code-drawn figure's, a building's (built again from its params), null for pictures, or
+   *  'unknown' when a building cannot be built again here. */
+  private anchorsOf(id: string, e: Known): Anchors | null | 'unknown' {
+    let s = e.structure;
+    if (!s && e.gen) {
+      if (!this.rebuilt.has(id)) {
+        let made: Structure | null = null;
+        try {
+          made = this.structures?.forBuild(e.word, e.gen.gen, e.gen.params, undefined)?.structure ?? null;
+        } catch {
+          made = null;
+        }
+        this.rebuilt.set(id, made);
+      }
+      s = this.rebuilt.get(id) ?? undefined;
+      if (!s) return 'unknown';
+    }
+    if (s) return { fig: null, set: structureAnchors(s), structure: s };
+    const fig = figureFor(e.word);
+    return fig ? { fig, set: anchorsOf(fig) } : null;
+  }
+
+  /* ----- what steps make ----- */
+
+  /** An id for a spawned or built thing: its ref's stem (or its word's) with the first free number. */
   private allocate(ref: string, word: string): string {
     const stem = (ref || word).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/_\d+$/, '') || 'thing';
     let n = 1;
-    let id = `${stem}_${n}`;
-    while (this.known.has(id)) id = `${stem}_${++n}`;
-    this.known.add(id);
+    let id = fit(stem, `_${n}`);
+    while (this.known.has(id)) id = fit(stem, `_${++n}`);
     this.refs.set(ref, id);
     return id;
   }
 
-  private async action(a: Action, errors: string[]): Promise<ResolvedAction | null> {
-    switch (a.op) {
-      case 'spawn': {
-        const at = this.place(a.at, errors);
-        if (!at) return null;
-        const built = this.structures ? await this.structures.forSpawn(a.word, a.alt, this.command).catch(() => null) : null;
-        if (built) {
-          const id = this.allocate(a.ref, a.word);
-          this.kinds.set(id, 'object');
-          return { op: 'build', ref: a.ref, id, word: a.word, label: built.label, at, delay: a.delay, structure: built.structure };
-        }
-        const res = this.vocab.resolve(a.word, a.alt);
-        const id = this.allocate(a.ref, a.word);
-        this.kinds.set(id, res.kind);
-        return { ...a, at, id, res, face: this.face(a.face) };
-      }
-      case 'build': {
-        const at = this.place(a.at, errors);
-        if (!at) return null;
-        const built = this.structures?.forBuild(a.word, a.gen, a.params, a.parts) ?? null;
-        if (!built) {
-          errors.push(`could not build "${a.word}"`);
-          return null;
-        }
-        const id = this.allocate(a.ref, a.word);
-        this.kinds.set(id, 'object');
-        return { op: 'build', ref: a.ref, id, word: a.word, label: built.label, at, delay: a.delay, structure: built.structure };
-      }
-      case 'move': {
-        const id = this.mapId(a.id);
-        const to = this.place(a.to, errors);
-        if (!id || id === 'player') {
-          errors.push(`unknown id "${a.id}"`);
-          return null;
-        }
-        if (!to) return null;
-        return { ...a, id, to, face: this.face(a.face) };
-      }
-      case 'set': {
-        const id = this.mapId(a.id);
-        if (!id || id === 'player') {
-          errors.push(`unknown id "${a.id}"`);
-          return null;
-        }
-        const res = a.word ? this.vocab.resolve(a.word, a.alt, this.kinds.get(id)) : undefined;
-        if (res) this.kinds.set(id, res.kind);
-        let structure: Structure | undefined;
-        if (a.params) {
-          const info = this.buildings.get(id);
-          if (!info || !this.structures) errors.push(`"${a.id}" is not a building, so params were ignored`);
-          else {
-            const built = this.structures.forBuild(this.words.get(id) ?? 'house', info.gen, { ...info.params, ...a.params }, undefined);
-            if (built) {
-              structure = built.structure;
-              this.buildings.set(id, { gen: built.structure.gen, params: built.structure.params });
-            } else errors.push(`could not rebuild "${a.id}" with those parameters`);
-          }
-        }
-        const { params: _params, ...rest } = a;
-        return { ...rest, id, res, structure, face: this.face(a.face) };
-      }
-      case 'anim':
-      case 'drop': {
-        const id = this.mapId(a.id);
-        if (!id || id === 'player') {
-          errors.push(`unknown id "${a.id}"`);
-          return null;
-        }
-        return { ...a, id };
-      }
-      case 'detach': {
-        // the piece becomes its own thing; later steps can name it by its ref
-        const id = this.mapId(a.id);
-        if (!id || id === 'player') {
-          errors.push(`detach: unknown id "${a.id}"`);
-          return null;
-        }
-        const part = a.part.toLowerCase().replace(/\s+/g, '_');
-        const newId = this.allocate(a.ref ?? `${id}_${part}`, part);
-        this.kinds.set(newId, 'object');
-        this.words.set(newId, part);
-        return { ...a, id, part, newId };
-      }
-      case 'operate': {
-        const id = this.mapId(a.id);
-        if (!id || id === 'player') {
-          errors.push(`operate: unknown id "${a.id}"`);
-          return null;
-        }
-        return { ...a, id };
-      }
-      case 'pose': {
-        const id = this.mapId(a.id);
-        if (!id || id === 'player') {
-          errors.push(`pose: unknown id "${a.id}"`);
-          return null;
-        }
-        return { ...a, id };
-      }
-      case 'reattach': {
-        const id = this.mapId(a.id);
-        if (!id || id === 'player') {
-          errors.push(`reattach: unknown id "${a.id}"`);
-          return null;
-        }
-        return { ...a, id };
-      }
-      case 'attach': {
-        const id = this.mapId(a.id);
-        const to = this.mapId(a.to);
-        if (!id || !to || id === 'player' || to === 'player') {
-          errors.push(`attach: unknown id "${!id ? a.id : a.to}"`);
-          return null;
-        }
-        return { ...a, id, to };
-      }
-      case 'remove': {
-        if (a.id === 'all') return a;
-        const id = this.mapId(a.id);
-        if (!id || id === 'player') {
-          errors.push(`unknown id "${a.id}"`);
-          return null;
-        }
-        return { ...a, id };
-      }
-      case 'say': {
-        if (!a.id) return a;
-        const id = this.mapId(a.id);
-        return { ...a, id: id && id !== 'player' ? id : undefined };
-      }
-      case 'effect': {
-        const id = a.id ? this.mapId(a.id) : undefined;
-        if (a.id && (!id || id === 'player')) {
-          errors.push(`effect: unknown id "${a.id}"`);
-          return null;
-        }
-        const at = a.at ? this.place(a.at, errors) : undefined;
-        if (a.at && !at) return null;
-        return { ...a, id: id ?? undefined, at: at ?? undefined };
-      }
-      case 'wait':
-      case 'sky':
-        return a;
-      default:
-        return null;
-    }
+  /** An id the engine's way (Engine.uniqueId): the base if free, else its stem with the first free number from 2. */
+  private uniqueId(base: string): string {
+    if (!this.known.has(fit(base))) return fit(base);
+    const stem = base.replace(/_\d+$/, '');
+    for (let n = 2; ; n++) if (!this.known.has(fit(stem, `_${n}`))) return fit(stem, `_${n}`);
   }
+
+  /** A detach: the piece becomes a thing of its own, `<owner>_<part>` like the engine names it, so later steps can
+   *  name it by that id or by the step's ref. */
+  private detach(s: Extract<Step2, { op: 'detach' }>): Step2 {
+    const owner = parseAnchorRef(s.id);
+    const e = owner && owner.name === undefined && owner.type === undefined && owner.kind === undefined ? this.known.get(owner.role) : undefined;
+    if (!owner || !e) {
+      // a bound name or an anchor's occupants: one piece per thing, named when it runs
+      if (!s.ref) return s;
+      const id = this.allocate(s.ref, s.ref);
+      this.known.set(id, { word: s.ref, kind: 'object' });
+      return { ...s, ref: id };
+    }
+    const part = this.pieceOf(owner.role, e, s.part) ?? (parseAnchorRef(s.part)?.name ?? 'piece');
+    const id = this.uniqueId(`${owner.role}_${part}`);
+    if (s.ref) this.refs.set(s.ref, id);
+    this.known.set(id, { word: part.replace(/_/g, ' '), kind: 'object' });
+    return { ...s, ref: id };
+  }
+
+  /** The part a detach's part field takes off (as the engine finds it), if it can be told here. */
+  private pieceOf(id: string, e: Known, ref: string): string | undefined {
+    const got = this.anchorsOf(id, e);
+    if (!got || got === 'unknown') return undefined;
+    const r = parseAnchorRef(ref);
+    if (got.structure) return r?.name !== undefined ? structureNamed(got.structure, r.name, 'detach')[0] : undefined;
+    const res = resolveIn(got.fig, got.set, ref, 'part', { cls: 'thing', strict: false });
+    return res.ok ? (res.parts?.[0] ?? res.part) : undefined;
+  }
+
+  /** A set: a new word is resolved against the drawings, new params build the building again. */
+  private set(s: Extract<Step2, { op: 'set' }>, words: Record<string, WordResolution>, structures: NonNullable<StepResolutions['structures']>, warns: string[]): Step2 {
+    const target = parseAnchorRef(s.id);
+    const id = target && target.name === undefined && target.type === undefined && target.kind === undefined && this.known.has(target.role) ? target.role : undefined;
+    const e = id ? this.known.get(id) : undefined;
+    if (s.word) {
+      const res = this.vocab.resolve(s.word, s.alt, e?.kind);
+      words[s.word] = res;
+      if (id && e) this.known.set(id, { ...e, word: res.word, kind: res.kind });
+    }
+    if (!s.params) return s;
+    const { params, ...rest } = s;
+    const gen = e?.structure ? { gen: e.structure.gen, params: e.structure.params as Record<string, unknown> } : e?.gen;
+    if (!id || !e || !gen || !this.structures) {
+      warns.push(`set ${s.id}: not a building, so its params were left out`);
+      return rest;
+    }
+    const built = this.structures.forBuild(e.word, gen.gen, { ...gen.params, ...params }, undefined);
+    if (!built) {
+      warns.push(`set ${s.id}: could not build it again with those params, so they were left out`);
+      return rest;
+    }
+    structures[id] = built;
+    this.known.set(id, { ...e, structure: built.structure });
+    return s;
+  }
+}
+
+/** A thing's anchors as an error lists them, like the world line: `slot(slot), sliderL(slider, lever), base, top`
+ *  (a mover's anchor with its part), then a building's joints. */
+function anchorList(got: Anchors): string {
+  const one = (a: FigAnchor) => {
+    const part = MOVER_TYPES.has(a.type) && a.on ? a.on : '';
+    if (a.name === a.type && !part) return a.name;
+    return `${a.name}(${a.type}${part ? `, ${part}` : ''})`;
+  };
+  const list = got.set.list.slice(0, LIST_MAX).map(one);
+  if (got.set.list.length > LIST_MAX) list.push('…');
+  const joints = got.structure ? [...new Set(movers(got.structure).map((m) => m.name))] : [];
+  return (list.join(', ') || 'none') + (joints.length ? `; its joints: ${joints.slice(0, LIST_MAX).join(', ')}` : '');
 }

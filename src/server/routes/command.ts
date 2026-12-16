@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { stream } from 'hono/streaming';
-import type { ResolvedStep, StreamEvent } from '../../shared/schema';
+import type { StreamEvent } from '../../shared/schema';
 import { CommandRequestSchema, MAX_STEPS, ScriptRequestSchema } from '../../shared/schema';
 import type { LlmProvider } from '../llm/provider';
 import { buildSystemPrompt, buildUserPrompt } from '../llm/prompt';
@@ -66,8 +66,9 @@ export function commandRoutes(deps: CommandDeps): Hono {
             const v = await validator.handle(raw);
             errors.push(...v.errors);
             for (const e of v.errors) await write({ t: 'error', msg: e });
+            for (const w of v.warns) await write({ t: 'warn', msg: w });
             if (v.step) {
-              await write({ t: 'step', step: v.step });
+              await write({ t: 'step', step: v.step, ...(v.res ? { res: v.res } : {}) });
               if (++steps >= MAX_STEPS) {
                 reason = 'max steps';
                 controller.abort();
@@ -87,6 +88,11 @@ export function commandRoutes(deps: CommandDeps): Hono {
         clearInterval(ping);
         clearTimeout(timer);
       }
+      // the output limit (or the timeout) ended the text inside a step: the steps before it stand (§6.2)
+      if (parser.partial && reason !== 'max steps') {
+        errors.push('a step was cut off');
+        await write({ t: 'error', msg: 'the last step was cut off at the output limit, so it was dropped' }).catch(() => undefined);
+      }
       await write({ t: 'done', steps, reason }).catch(() => undefined);
       deps.onCommand?.({ slug, command, steps, ms: Date.now() - started, model: deps.provider.name, errors, raw });
     });
@@ -104,8 +110,9 @@ export function commandRoutes(deps: CommandDeps): Hono {
       for (const raw of body.data.steps) {
         const v = await validator.handle(raw);
         for (const e of v.errors) await write({ t: 'error', msg: e });
+        for (const w of v.warns) await write({ t: 'warn', msg: w });
         if (v.step) {
-          await write({ t: 'step', step: v.step as ResolvedStep });
+          await write({ t: 'step', step: v.step, ...(v.res ? { res: v.res } : {}) });
           steps++;
         }
       }

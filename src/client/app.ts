@@ -4,11 +4,10 @@ import '../shared/figure/catalog/index';
 import type { TimeOfDay, World } from '../shared/types';
 import { TIMES_OF_DAY } from '../shared/types';
 import { Engine } from '../shared/engine/index';
-import { resolveStepsLocally } from '../shared/engine/resolve-local';
 import { DevConsole } from './ui/dev-console';
 import { compactWorld, fetchConfig, streamNdjson, type ClientConfig } from './net/api';
 import { WorldStore, openWorld } from './app/state';
-import type { Step } from '../shared/schema';
+import type { Step2 } from '../shared/program/schema';
 import { starterWorld } from '../shared/engine/presets';
 import { defaultSprite } from '../shared/engine/sizing';
 import { SceneView } from './render/scene';
@@ -295,11 +294,11 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     try {
       await streamNdjson(url, body, (ev) => {
         if (ev.t === 'step') {
-          engine.append(script, ev.step);
+          engine.append(script, ev.step, ev.res);
           count++;
           hud.setStatus(`${label} (${count})`);
-        } else if (ev.t === 'error') {
-          console.warn('[command]', ev.msg);
+        } else if (ev.t === 'error' || ev.t === 'warn') {
+          console.warn(`[command ${ev.t}]`, ev.msg);
         } else if (ev.t === 'done') {
           if (ev.steps === 0) {
             sounds?.ui('error');
@@ -341,9 +340,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     else if (ev.type === 'sky') refreshViewLabels();
   });
   if (new URLSearchParams(location.search).get('dev') === '1') {
-    new DevConsole(hudRoot, (steps: Step[]) =>
-      void runStream(`/api/worlds/${slug}/script`, { steps, context: compactWorld(engine.world, targetId, 40, rigOf) }, 'script...').catch(() => engine.run(resolveStepsLocally(steps))),
-    );
+    new DevConsole(hudRoot, (steps: Step2[]) => void runStream(`/api/worlds/${slug}/script`, { steps, context: compactWorld(engine.world, targetId, 40, rigOf) }, 'script...'));
   }
 
   /** A point of the window in normalised device coords. */
