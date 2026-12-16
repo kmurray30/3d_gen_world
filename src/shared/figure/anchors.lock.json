@@ -55,12 +55,12 @@
       {"name":"spinner","type":"spinner","on":"propeller","u":[0,0,0],"n":[0,0,1],"ax":"z","side":"c","kind":"propeller","src":"derived"},
       {"name":"wheel2","type":"wheel","on":"wheelL","u":[0,0,0],"n":[1,0,0],"ax":"x","side":"c","m":{"r":0.32},"kind":"wheel","src":"derived"}
     ]},
-    "blacksmith": {"hash":"e43558f76728950d","sig":"base:r:-,chest:c:torso,face:c:head,face:c:head,face:c:head,face:l:head,face:r:head,foot:l:foot,foot:r:foot,grip:r:held_item,grip:r:held_item,hand:l:hand,hand:r:hand,head:c:head,hip:c:pelvis,light:r:lamp,mouth:c:head,tip:r:held_item,tip:r:held_item,top:c:hair,top:r:-", "anchors": [
+    "blacksmith": {"hash":"f8553b12595264ff","sig":"base:r:-,chest:c:torso,face:c:head,face:c:head,face:c:head,face:l:head,face:r:head,foot:l:foot,foot:r:foot,grip:r:held_item,grip:r:held_item,hand:l:hand,hand:r:hand,head:c:head,hip:c:pelvis,light:r:lamp,mouth:c:head,tip:r:held_item,tip:r:held_item,top:c:hair,top:r:-", "anchors": [
       {"name":"lightR","type":"light","on":"hot","u":[0,0,0],"n":[0,1,0],"side":"r","kind":"lamp","src":"derived"},
       {"name":"topR2","type":"top","on":"anvil","u":[0,0.5021,0],"ext":[0.3,0.3,0],"side":"r","src":"author","sock":"topR2"},
-      {"name":"tipR","type":"tip","on":"held_hammer_3","u":[-0.5291,-0.0837,0],"n":[-0.995,-0.105,0],"side":"r","kind":"held_item","src":"derived"},
+      {"name":"tipR","type":"tip","on":"held_hammer_3","u":[-0.5052,-0.0784,0],"n":[-0.995,-0.105,0],"side":"r","kind":"held_item","src":"derived"},
       {"name":"gripR","type":"grip","on":"held_hammer_3","u":[0,0,0],"n":[0,0,1],"side":"r","kind":"held_item","src":"derived"},
-      {"name":"tipR2","type":"tip","on":"held_hammer_2","u":[0.4736,-0.4947,0],"n":[0.105,-0.995,0],"side":"r","kind":"held_item","src":"derived"},
+      {"name":"tipR2","type":"tip","on":"held_hammer_2","u":[0.1478,-0.4827,0],"n":[0.105,-0.995,0],"side":"r","kind":"held_item","src":"derived"},
       {"name":"gripR2","type":"grip","on":"held_hammer_2","u":[0,0,0],"n":[0,0,1],"side":"r","kind":"held_item","src":"derived"},
       {"name":"handR","type":"hand","on":"handR","u":[0,-0.2885,0.5],"n":[0,0,1],"side":"r","m":{"reach":0.453},"kind":"hand","src":"author","sock":"hand"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"r","src":"derived"},
