@@ -22,6 +22,7 @@ import { crownHeight } from '../../../shared/engine/sizing';
 import { rotPlacement } from '../../../shared/props/units';
 import type { Transient } from '../../../shared/engine/world';
 import { addWheelTurns } from '../../../shared/engine/wheels';
+import { StateLook } from '../looks';
 
 export type FigureStyle = 'paper' | 'origami' | 'toon' | 'cel';
 const DEG = Math.PI / 180;
@@ -133,6 +134,8 @@ export class FigureView {
   still = false;
   /** The oval shadow sits in this holder, which tilts with the ground's slope. */
   private readonly shadowTilt = new THREE.Group();
+  /** Toast, char, wet, frost and melt, as uniforms on every material it draws with (design §2.5). */
+  readonly looks = new StateLook();
 
   constructor(
     readonly id: string,
@@ -171,6 +174,8 @@ export class FigureView {
       this.inner.add(this.toon.group);
     }
     this.pivot.add(this.inner);
+    for (const look of [this.paper, this.paper2]) if (look) this.looks.add(look.materials());
+    if (this.toon) this.looks.add(this.toon.materials);
     // the cel look's shadow is a flat, hard-edged pool, the others' a soft blur
     this.shadow = new THREE.Mesh(SHADOW, new THREE.MeshBasicMaterial({ map: style === 'cel' ? celShadowTexture() : shadowTex, transparent: true, depthWrite: false, opacity: 0.9, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
     this.shadow.renderOrder = -1;
@@ -281,6 +286,7 @@ export class FigureView {
     }
     const expr = this.animator.expression();
     const s = this.scaleOf(e);
+    this.looks.update(e, pos, this.fig.heightM * s, dt);
     const alpha = e.alpha ?? 1;
     if (alpha !== this.alpha) {
       this.alpha = alpha;
@@ -333,6 +339,7 @@ export class FigureView {
             this.inner.remove(this.toon.group);
             this.toon.dispose();
             this.toon = next;
+            this.looks.add(next.materials);
             this.inner.add(next.group);
             if (this.alpha !== 1) this.toon.setOpacity(this.alpha);
             this.celPending = false;

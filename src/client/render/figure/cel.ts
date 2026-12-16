@@ -679,6 +679,11 @@ export class CelFigure {
     }
   }
 
+  /** Every material it draws with (lights' lit and unlit ones both). */
+  get materials(): readonly THREE.Material[] {
+    return this.mats;
+  }
+
   get pickables(): THREE.Object3D[] {
     return [this.pick];
   }

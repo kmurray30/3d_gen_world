@@ -7,6 +7,7 @@ import { LIGHT, tinted } from './tint';
 import type { RigStore, PuppetAsset } from './rig-cut';
 import { Puppet } from './puppet';
 import { PuppetMotion, wholeCardGesture } from './puppet-motion';
+import { StateLook } from './looks';
 
 const PLANE = new THREE.PlaneGeometry(1, 1);
 const SHADOW = new THREE.CircleGeometry(0.5, 28).rotateX(-Math.PI / 2);
@@ -70,6 +71,8 @@ export class SpriteView {
   private puppetFor = '';
   private lastPos: Vec3 | null = null;
   private speed = 0;
+  /** Toast, char, wet, frost and melt, as uniforms on the card's materials (design §2.5). */
+  readonly looks = new StateLook();
 
   constructor(
     public readonly id: string,
@@ -86,6 +89,7 @@ export class SpriteView {
       }),
     );
     this.body = new THREE.Mesh(PLANE, mat);
+    this.looks.add([mat]);
     this.body.userData.entityId = id;
     this.pivot.add(this.body);
     this.shadow = new THREE.Mesh(
@@ -112,9 +116,11 @@ export class SpriteView {
     const ws = w * (1 + (1 - sq) * 0.6);
     const mat = this.body.material;
     mat.opacity = e.alpha ?? 1;
+    this.looks.update(e, pos, h, life?.dt ?? 0);
     if (origami) {
       this.setOrigami(origami, e);
       this.origami!.setColors(this.origamiColors);
+      this.looks.add(this.origami!.materials);
       this.origami!.layout(ws, hs, 1, mat.opacity);
     } else {
       this.setOrigami(null, e);
@@ -239,6 +245,7 @@ export class SpriteView {
     this.puppetFor = key;
     if (!asset) return;
     this.puppet = new Puppet(asset, this.id, only);
+    this.looks.add(this.puppet.materials);
     this.motion = only ? null : new PuppetMotion(asset.rig);
     if (only) this.motion = new PuppetMotion({ ...asset.rig, pieces: asset.rig.pieces.filter((p) => this.puppet!.pieces.includes(p)) });
     this.holder.add(this.puppet.root);

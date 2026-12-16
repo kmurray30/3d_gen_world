@@ -1,0 +1,22 @@
+{
+  "before": {
+    "calls": 19,
+    "particlesVisible": false
+  },
+  "withParticles": 900,
+  "without": 899,
+  "particleCalls": 1,
+  "meshesNamedParticles": 1,
+  "visibleSprites": 1,
+  "instancesDrawn": 10337,
+  "emitters": 400,
+  "live": 1969,
+  "share": 1,
+  "burning": 200,
+  "updateMs": {
+    "frames": 70,
+    "median": 0.30000000074505806,
+    "p95": 1,
+    "max": 7.400000000372529
+  }
+}
