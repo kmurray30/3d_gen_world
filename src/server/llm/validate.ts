@@ -7,15 +7,18 @@
  * Every `Id`, `Ref`, `Role` and `RoleValue` field is walked, through `par`, `if`, `each`, `use` and conditions
  * (streamed.ts), and each role part mapped: `player` stays the player (there is no player entity to name), the ref
  * of a thing the command spawns, builds or takes off becomes its allocated id, a world entity id stays, and so does
- * a name bound by `pick`, `each` or `use … as` inside its step; anything else drops the step. A `call` runs a verb
- * of the shared library; one to a verb the library lacks is dropped until the ladder lands (1e). Every anchor and part name is checked as the engine will bind it (bind.ts, rel.ts):
+ * a name bound by `pick`, `each` or `use … as` inside its step; anything else drops the step. A `call` resolves
+ * through the ladder (gen/ladder.ts, §4.1) when the validator has one: a library verb whose needs are met stays as
+ * it is; any other verb gets the program the ladder finds or writes, pinned by hash (`prog`) and sent ahead of the
+ * step (`programs`, §4.8), after a dry bind on the request's world; one the ladder cannot resolve becomes a `say`
+ * with an `error`. Without a ladder a call runs a library verb only, and one to any other verb is dropped. Every anchor and part name is checked as the engine will bind it (bind.ts, rel.ts):
  * a building's joints and pieces by name (`findMovers`, `findPieceName`), a code-drawn thing's anchors and parts on
  * its figure. A reference that resolves to nothing is repaired inline, with a `warn` event, only when exactly one
  * anchor the field can take fits (for `operate`, one on a mover); a part name is never guessed. Otherwise the step
  * is dropped with an `error` listing the real anchors.
  */
-import type { CompactWorld, WordResolution } from '../../shared/schema';
-import { Step2Schema, type Step2 } from '../../shared/program/schema';
+import type { CompactWorld, StreamEvent, WordResolution } from '../../shared/schema';
+import { Step2Schema, type Program, type Step2, type StepOf } from '../../shared/program/schema';
 import { LIBRARY } from '../../shared/program/library';
 import { ACTS_ON_THING, MAX_ID, eachStep, holdsOp, picked, walkStep, withRole, type RefSite, type StepResolutions } from '../../shared/program/streamed';
 import { guarded } from '../../shared/program/bind';
@@ -29,6 +32,9 @@ import type { Structure } from '../../shared/structure/types';
 import type { Kind } from '../../shared/types';
 import type { StructureResolver } from '../structures';
 import type { Vocab } from '../vocab';
+import { isLibraryVerb, phraseOf, type Ladder, type Rung } from '../gen/ladder';
+import { factsOf, requestEngine, type Fact } from '../gen/world';
+import type { Engine } from '../../shared/engine/index';
 
 export interface Validated {
   /** The step to stream, its references mapped (none when it was dropped). */
@@ -39,6 +45,17 @@ export interface Validated {
   errors: string[];
   /** What was repaired or left out (`warn` events). */
   warns: string[];
+  /** Programs the ladder chose for this step's calls, to send before it (§4.8), callees first. */
+  programs?: Array<{ hash: string; body: Program }>;
+  /** How each call in it was resolved. */
+  calls?: Array<{ verb: string; rung?: Rung; ms: number; ok: boolean }>;
+}
+
+/** What resolves calls (§4.1): the ladder, and how to stream what the actor does while a program is written. */
+export interface CallHooks {
+  ladder: Ladder;
+  /** Streams a step at once (the actor thinking while a rung-4 job runs). */
+  emit?: (ev: StreamEvent) => Promise<void>;
 }
 
 /** A thing a step may name: a world entity, or one this command makes. */
@@ -157,11 +174,17 @@ export class CommandValidator {
   /** World buildings regenerated from their params (null: they could not be). */
   private readonly rebuilt = new Map<string, Structure | null>();
 
+  /** Programs sent ahead of calls in this command so far (each goes once). */
+  private readonly sent = new Set<string>();
+  /** The request's world for dry binds, and the `known` it was made from. */
+  private dry: { engine: Engine; size: number } | null = null;
+
   constructor(
     private readonly vocab: Vocab,
-    context: CompactWorld,
+    private readonly context: CompactWorld,
     private readonly structures?: StructureResolver,
     private readonly command?: string,
+    private readonly hooks?: CallHooks,
   ) {
     for (const e of context.entities) {
       this.known.set(e.id, { word: e.word, kind: e.kind, ...(e.structure ? { gen: e.structure } : {}), ...(e.parts ? { parts: e.parts } : {}) });
@@ -198,7 +221,77 @@ export class CommandValidator {
       if (r) out.step = r;
     }
     if (out.step && (res.words || res.structures)) out.res = res;
+    if (out.step && this.hooks && holdsOp(out.step, 'call')) await this.resolveCalls(out);
     return out;
+  }
+
+  /* ----- calls through the ladder (§4.1, §4.8) ----- */
+
+  /** The request's world as a headless engine: the world line's things and those this command made so far. */
+  private dryEngine(): Engine {
+    if (this.dry && this.dry.size === this.known.size) return this.dry.engine;
+    const facts: Fact[] = factsOf(this.context);
+    const listed = new Set(facts.map((f) => f.id));
+    for (const f of facts) {
+      const k = this.known.get(f.id);
+      const got = k?.gen ? this.anchorsOf(f.id, k) : null;
+      if (got && got !== 'unknown' && got.structure) f.structure = got.structure;
+    }
+    for (const [id, k] of this.known) if (!listed.has(id)) facts.push({ id, word: k.word, kind: k.kind, ...(k.structure ? { structure: k.structure } : {}) });
+    const engine = requestEngine(facts, this.context.player.pos);
+    this.dry = { engine, size: this.known.size };
+    return engine;
+  }
+
+  /** Resolve every call in a validated step through the ladder: pin and send what it chose, or say why not. */
+  private async resolveCalls(out: Validated): Promise<void> {
+    const calls: Array<StepOf<'call'>> = [];
+    eachStep(out.step!, (s) => s.op === 'call' && calls.push(s));
+    for (const c of calls) {
+      const lib = isLibraryVerb(c.verb);
+      const phrase = phraseOf(c.verb);
+      const ids = Object.values(c.roles).map((v) => v.split('.')[0]);
+      // a role named by a name bound at run time (pick, each, use ... as): only the receiving engine can choose
+      if (ids.some((id) => id !== 'player' && !this.known.has(id))) {
+        if (!lib) this.cannot(c, out, `call ${c.verb}: a verb the library lacks must name its things by id`);
+        continue;
+      }
+      const self = c.roles.self?.split('.')[0];
+      const res = await this.hooks!.ladder.resolve(
+        { verb: c.verb, roles: { ...c.roles }, phrase, engine: this.dryEngine() },
+        {
+          onJob: async () => {
+            if (!this.hooks?.emit || !self || self === 'player') return;
+            // the actor thinks while the program is written (§4.1)
+            const think: Step2 = { op: 'par', do: [{ op: 'anim', id: self, name: 'think' }, { op: 'say', id: self, text: `Hmm... ${phrase}?`, dur: 2 }] };
+            await this.hooks.emit({ t: 'step', step: think });
+          },
+        },
+      );
+      (out.calls ??= []).push({ verb: c.verb, ...(res.rung !== undefined ? { rung: res.rung } : {}), ms: Math.round(res.ms * 10) / 10, ok: res.ok });
+      if (!res.ok) {
+        this.cannot(c, out, `call ${c.verb}: ${res.error ?? 'no program'}`);
+        continue;
+      }
+      if (res.library || !res.program || !res.hash) continue;
+      c.verb = res.verb;
+      c.prog = res.hash;
+      for (const p of [...(res.deps ?? []), { hash: res.hash, body: res.program }]) {
+        if (this.sent.has(p.hash)) continue;
+        this.sent.add(p.hash);
+        (out.programs ??= []).push(p);
+      }
+    }
+  }
+
+  /** A call nothing resolves becomes its actor saying so, with an `error`. */
+  private cannot(c: StepOf<'call'>, out: Validated, why: string): void {
+    out.errors.push(why);
+    const self = c.roles.self?.split('.')[0];
+    const say: Step2 = { op: 'say', ...(self && self !== 'player' ? { id: self } : {}), text: `I don't know how to ${phraseOf(c.verb)}.`.slice(0, 120), dur: 2 };
+    const o = c as unknown as Record<string, unknown>;
+    for (const k of Object.keys(o)) delete o[k];
+    Object.assign(o, say);
   }
 
   /** One step that stands or falls as a whole: mapped and checked, or dropped with what it changed undone. */
@@ -210,6 +303,8 @@ export class CommandValidator {
       eachStep(step, (s) => {
         if (s.op !== 'call' || bad) return;
         const roles = LIBRARY_ROLES.get(s.verb);
+        // with the ladder, a verb the library lacks is resolved (or written) once the step is mapped
+        if (!roles && this.hooks && 'self' in s.roles) return;
         if (!roles) bad = `call ${s.verb}: no shared verb "${s.verb}" (there are ${[...LIBRARY_ROLES.keys()].join(', ')}); step dropped`;
         else if (!('self' in s.roles)) bad = `call ${s.verb}: it needs a self role; step dropped`;
         else {

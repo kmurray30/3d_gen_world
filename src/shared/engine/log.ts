@@ -7,7 +7,7 @@
  * view, a driven vehicle's pose, and the time of day. Inputs on local things (traffic) are never logged.
  */
 import type { ResolvedStep } from '../schema';
-import type { Step2 } from '../program/schema';
+import type { Program, Step2 } from '../program/schema';
 import type { StepResolutions } from '../program/streamed';
 import type { TimeOfDay, Vec3, World } from '../types';
 import type { Bump } from './collide';
@@ -32,7 +32,9 @@ export type LogInput =
    *  into the step). */
   | { type: 'vehicle'; id: string; pos: Vec3; yaw: number }
   /** The time of day was changed by hand. */
-  | { type: 'sky'; time: TimeOfDay };
+  | { type: 'sky'; time: TimeOfDay }
+  /** A program the server sent for a later `call` to pin (§4.8): learnt into the engine's library. */
+  | { type: 'program'; body: Program };
 
 export type LogEntry = LogInput & { tick: number };
 
@@ -99,6 +101,9 @@ export function applyInput(engine: Engine, input: LogInput): void {
       return;
     case 'sky':
       engine.setSky(input.time);
+      return;
+    case 'program':
+      engine.learnProgram(input.body);
       return;
   }
 }

@@ -1,7 +1,8 @@
 import OpenAI from 'openai';
 import type { CompactWorld } from '../../shared/schema';
 import type { Step2 } from '../../shared/program/schema';
-import { mockScript } from './mock-scripts';
+import { mockJob, mockScript } from './mock-scripts';
+import { estimateTokens, type Usage } from './usage';
 
 export interface LlmRequest {
   system: string;
@@ -10,11 +11,40 @@ export interface LlmRequest {
   command: string;
   context: CompactWorld;
   signal: AbortSignal;
+  /** Called once with the tokens the stream used, when the provider reports them (§4.3). */
+  onUsage?: (u: Usage) => void;
+}
+
+/** What a generation job is, for providers that do not read the prompt (the mock). */
+export interface JobMeta {
+  job: 'program';
+  verb: string;
+  phrase: string;
+  /** 1 for the first answer, 2 for the repair turn. */
+  attempt: number;
+}
+
+/** One job call (§4.7): a JSON object written in one go, not streamed. */
+export interface JobRequest {
+  system: string;
+  /** The conversation so far: the job's user message, then for a repair turn the answer and the report. */
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  maxTokens: number;
+  temperature: number;
+  signal: AbortSignal;
+  meta: JobMeta;
+}
+
+export interface JobResult {
+  text: string;
+  usage: Usage;
 }
 
 export interface LlmProvider {
   readonly name: string;
   stream(req: LlmRequest): AsyncIterable<string>;
+  /** A job call (program and model jobs, §4.7); a provider without it writes no programs (rung 4 is skipped). */
+  complete?(req: JobRequest): Promise<JobResult>;
 }
 
 /** Plays canned scripts chunk by chunk so the whole streaming path is exercised without an API key. */
@@ -29,6 +59,13 @@ export class MockProvider implements LlmProvider {
       yield text.slice(i, i + 24);
       if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
     }
+    // the mock reports what a real model would have used, about, so cost rows are written on the mock too
+    req.onUsage?.({ tokensIn: estimateTokens(req.system + req.user), tokensOut: estimateTokens(text) });
+  }
+  async complete(req: JobRequest): Promise<JobResult> {
+    if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
+    const text = JSON.stringify(mockJob(req.meta, req.messages));
+    return { text, usage: { tokensIn: estimateTokens(req.system + req.messages.map((m) => m.content).join('')), tokensOut: estimateTokens(text) } };
   }
 }
 
@@ -56,13 +93,29 @@ export class OpenAICompatProvider implements LlmProvider {
         temperature: this.temperature,
         max_tokens: 2000,
         stream: true,
+        // the last chunk carries the tokens used (§4.3)
+        stream_options: { include_usage: true },
         response_format: { type: 'json_object' },
       },
       { signal: req.signal },
     );
     for await (const chunk of completion) {
+      if (chunk.usage) req.onUsage?.({ tokensIn: chunk.usage.prompt_tokens ?? 0, tokensOut: chunk.usage.completion_tokens ?? 0 });
       const delta = chunk.choices?.[0]?.delta?.content;
       if (delta) yield delta;
     }
+  }
+  async complete(req: JobRequest): Promise<JobResult> {
+    const res = await this.client.chat.completions.create(
+      {
+        model: this.model,
+        messages: [{ role: 'system', content: req.system }, ...req.messages],
+        temperature: req.temperature,
+        max_tokens: req.maxTokens,
+        response_format: { type: 'json_object' },
+      },
+      { signal: req.signal },
+    );
+    return { text: res.choices?.[0]?.message?.content ?? '', usage: { tokensIn: res.usage?.prompt_tokens ?? 0, tokensOut: res.usage?.completion_tokens ?? 0 } };
   }
 }

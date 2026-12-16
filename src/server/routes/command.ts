@@ -5,16 +5,40 @@ import { CommandRequestSchema, MAX_STEPS, ScriptRequestSchema } from '../../shar
 import type { LlmProvider } from '../llm/provider';
 import { buildSystemPrompt, buildUserPrompt } from '../llm/prompt';
 import { StepStreamParser } from '../llm/stream-parser';
-import { CommandValidator } from '../llm/validate';
+import { CommandValidator, type Validated } from '../llm/validate';
 import type { StructureResolver } from '../structures';
 import type { Vocab } from '../vocab';
+import type { Ladder } from '../gen/ladder';
+import type { Router } from '../gen/router';
+import type { Usage } from '../llm/usage';
+import { CONTRACT } from '../../shared/program/schema';
+
+export interface CommandInfo {
+  slug: string;
+  command: string;
+  steps: number;
+  ms: number;
+  model: string;
+  errors: string[];
+  raw: string;
+  /** Tokens the command LLM used (none for the router). */
+  usage?: Usage;
+  /** Milliseconds to the first step streamed. */
+  firstStepMs?: number;
+  /** How each call was resolved (§4.1). */
+  calls?: NonNullable<Validated['calls']>;
+}
 
 export interface CommandDeps {
   vocab: Vocab;
   provider: LlmProvider;
   structures?: StructureResolver;
   timeoutMs?: number;
-  onCommand?: (info: { slug: string; command: string; steps: number; ms: number; model: string; errors: string[]; raw: string }) => void;
+  /** The program ladder: calls resolve through it (§4.1). Without it a call runs a library verb only. */
+  ladder?: Ladder;
+  /** The command router (§4.1, decision 14): "subject verb object" without the LLM. */
+  router?: Router;
+  onCommand?: (info: CommandInfo) => void;
 }
 
 const PING_MS = 15000;
@@ -38,46 +62,83 @@ export function commandRoutes(deps: CommandDeps): Hono {
     ndjsonHeaders(c);
     return stream(c, async (s) => {
       const started = Date.now();
+      const t0 = performance.now();
+      let firstStepMs: number | undefined;
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? 30000);
       s.onAbort(() => controller.abort());
-      const write = (ev: StreamEvent) => s.write(JSON.stringify(ev) + '\n');
+      const write = (ev: StreamEvent) => {
+        if (ev.t === 'step' && firstStepMs === undefined) firstStepMs = performance.now() - t0;
+        return s.write(JSON.stringify(ev) + '\n');
+      };
       const ping = setInterval(() => void write({ t: 'ping' }), PING_MS);
-      const validator = new CommandValidator(deps.vocab, context, deps.structures, command);
-      const parser = new StepStreamParser();
       let steps = 0;
       const errors: string[] = [];
+      const calls: NonNullable<Validated['calls']> = [];
       let reason: string | undefined;
       let raw = '';
+      let usage: Usage | undefined;
+      let model = deps.provider.name;
+      // a client on another contract reloads (§4.8)
+      if (body.data.contract !== undefined && body.data.contract !== CONTRACT) {
+        clearInterval(ping);
+        clearTimeout(timer);
+        await write({ t: 'meta', commandId: `${started.toString(36)}`, model, contract: CONTRACT });
+        await write({ t: 'error', msg: 'reload' });
+        await write({ t: 'done', steps: 0, reason: 'contract' });
+        return;
+      }
+      /** Stream a validated step: the programs it pins first, then it. */
+      const emit = async (v: Validated): Promise<boolean> => {
+        errors.push(...v.errors);
+        if (v.calls) calls.push(...v.calls);
+        for (const e of v.errors) await write({ t: 'error', msg: e });
+        for (const w of v.warns) await write({ t: 'warn', msg: w });
+        if (!v.step) return false;
+        for (const p of v.programs ?? []) await write({ t: 'program', hash: p.hash, body: p.body });
+        await write({ t: 'step', step: v.step, ...(v.res ? { res: v.res } : {}) });
+        return ++steps >= MAX_STEPS;
+      };
       try {
-        await write({ t: 'meta', commandId: `${started.toString(36)}`, model: deps.provider.name });
-        const req = { system: systemPrompt, user: buildUserPrompt(command, context), command, context, signal: controller.signal };
-        outer: for await (const chunk of deps.provider.stream(req)) {
-          raw += chunk;
-          for (const text of parser.push(chunk)) {
-            let raw: unknown;
-            try {
-              raw = JSON.parse(text);
-            } catch {
-              errors.push('unparseable step');
-              await write({ t: 'error', msg: 'skipped an unreadable step' });
-              continue;
-            }
-            const v = await validator.handle(raw);
-            errors.push(...v.errors);
-            for (const e of v.errors) await write({ t: 'error', msg: e });
-            for (const w of v.warns) await write({ t: 'warn', msg: w });
-            if (v.step) {
-              await write({ t: 'step', step: v.step, ...(v.res ? { res: v.res } : {}) });
-              if (++steps >= MAX_STEPS) {
+        // the router first: "subject verb object" with a library or cached verb needs no LLM (decision 14)
+        const routed = deps.router?.route(command, context) ?? null;
+        if (routed) {
+          model = 'router';
+          await write({ t: 'meta', commandId: `${started.toString(36)}`, model, contract: CONTRACT });
+          await emit({ step: routed.step, errors: [], warns: [], programs: routed.programs, calls: [{ verb: routed.resolution.verb, rung: routed.resolution.rung, ms: Math.round(routed.ms * 10) / 10, ok: true }] });
+        } else {
+          await write({ t: 'meta', commandId: `${started.toString(36)}`, model, contract: CONTRACT });
+          const validator = new CommandValidator(deps.vocab, context, deps.structures, command, deps.ladder ? { ladder: deps.ladder, emit: async (ev) => {
+            if (ev.t === 'step') steps++;
+            await write(ev);
+          } } : undefined);
+          const parser = new StepStreamParser();
+          const req = { system: systemPrompt, user: buildUserPrompt(command, context), command, context, signal: controller.signal, onUsage: (u: Usage) => (usage = u) };
+          outer: for await (const chunk of deps.provider.stream(req)) {
+            raw += chunk;
+            for (const text of parser.push(chunk)) {
+              let rawStep: unknown;
+              try {
+                rawStep = JSON.parse(text);
+              } catch {
+                errors.push('unparseable step');
+                await write({ t: 'error', msg: 'skipped an unreadable step' });
+                continue;
+              }
+              if (await emit(await validator.handle(rawStep))) {
                 reason = 'max steps';
                 controller.abort();
                 break outer;
               }
             }
           }
+          if (!parser.sawJson) reason = 'no json';
+          // the output limit (or the timeout) ended the text inside a step: the steps before it stand (§6.2)
+          if (parser.partial && reason !== 'max steps') {
+            errors.push('a step was cut off');
+            await write({ t: 'error', msg: 'the last step was cut off at the output limit, so it was dropped' }).catch(() => undefined);
+          }
         }
-        if (!parser.sawJson) reason = 'no json';
       } catch (err) {
         if (controller.signal.aborted && !reason) reason = 'timeout';
         else if (!controller.signal.aborted) {
@@ -88,13 +149,8 @@ export function commandRoutes(deps: CommandDeps): Hono {
         clearInterval(ping);
         clearTimeout(timer);
       }
-      // the output limit (or the timeout) ended the text inside a step: the steps before it stand (§6.2)
-      if (parser.partial && reason !== 'max steps') {
-        errors.push('a step was cut off');
-        await write({ t: 'error', msg: 'the last step was cut off at the output limit, so it was dropped' }).catch(() => undefined);
-      }
       await write({ t: 'done', steps, reason }).catch(() => undefined);
-      deps.onCommand?.({ slug, command, steps, ms: Date.now() - started, model: deps.provider.name, errors, raw });
+      deps.onCommand?.({ slug, command, steps, ms: Date.now() - started, model, errors, raw, ...(usage ? { usage } : {}), ...(firstStepMs !== undefined ? { firstStepMs } : {}), ...(calls.length ? { calls } : {}) });
     });
   });
 
@@ -104,14 +160,18 @@ export function commandRoutes(deps: CommandDeps): Hono {
     ndjsonHeaders(c);
     return stream(c, async (s) => {
       const write = (ev: StreamEvent) => s.write(JSON.stringify(ev) + '\n');
-      const validator = new CommandValidator(deps.vocab, body.data.context, deps.structures);
       let steps = 0;
-      await write({ t: 'meta', commandId: 'script', model: 'script' });
+      const validator = new CommandValidator(deps.vocab, body.data.context, deps.structures, undefined, deps.ladder ? { ladder: deps.ladder, emit: async (ev) => {
+        if (ev.t === 'step') steps++;
+        await write(ev);
+      } } : undefined);
+      await write({ t: 'meta', commandId: 'script', model: 'script', contract: CONTRACT });
       for (const raw of body.data.steps) {
         const v = await validator.handle(raw);
         for (const e of v.errors) await write({ t: 'error', msg: e });
         for (const w of v.warns) await write({ t: 'warn', msg: w });
         if (v.step) {
+          for (const p of v.programs ?? []) await write({ t: 'program', hash: p.hash, body: p.body });
           await write({ t: 'step', step: v.step, ...(v.res ? { res: v.res } : {}) });
           steps++;
         }

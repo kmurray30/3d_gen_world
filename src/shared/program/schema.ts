@@ -15,6 +15,14 @@ import { ANCHOR_REF, sha256, canonicalJson } from '../figure/anchors';
 import { CUSTOM_AT, CUSTOM_SHAPES, MAX_CUSTOM_PARTS } from '../structure/gen/custom';
 import { EVENTS, FLAGS, MATERIALS } from '../props/schema';
 
+/**
+ * The contract version (design §4.3, §4.8): bumped when part kinds, anchor meanings, props or this schema change
+ * meaning. Every cached program, validation and generated model is stored under the contract it was validated
+ * under; at start the server drops those under an older one (builtins are re-inserted from source), and a client
+ * on another contract is told to reload.
+ */
+export const CONTRACT = 1;
+
 /* ----- props vocabulary (§2.1): props/schema.ts owns the lists ----- */
 export { EVENTS, FLAGS, MATERIALS };
 /** Per-entity simulation meters (§2.3). */

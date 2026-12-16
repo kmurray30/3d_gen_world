@@ -2,7 +2,7 @@ import { EXPRESSIONS, GESTURES, type Gesture } from './gestures';
 import { z } from 'zod';
 import type { Kind, SpriteRef } from './types';
 import type { Structure } from './structure/types';
-import type { Step2 } from './program/schema';
+import type { Program, Step2 } from './program/schema';
 import type { StepResolutions } from './program/streamed';
 import { CUSTOM_AT, CUSTOM_SHAPES, MAX_CUSTOM_PARTS } from './structure/gen/custom';
 
@@ -257,7 +257,10 @@ export type ResolvedStep = ResolvedAction | { op: 'par'; do: ResolvedAction[] };
 /** A step is a v2 step as the server validated it (§6.4), with what it resolved for the client beside it (§3.10);
  *  a `warn` says what it repaired or left out, an `error` what it dropped. */
 export type StreamEvent =
-  | { t: 'meta'; commandId: string; model: string }
+  | { t: 'meta'; commandId: string; model: string; contract?: number }
+  /** A program the ladder chose (§4.1, §4.8), sent once before the first `call` that pins it: the client adds it
+   *  to its engine's library before it binds that call. */
+  | { t: 'program'; hash: string; body: Program }
   | { t: 'step'; step: Step2; res?: StepResolutions }
   | { t: 'error'; msg: string }
   | { t: 'warn'; msg: string }
@@ -300,6 +303,8 @@ export type CompactWorld = z.infer<typeof CompactWorldSchema>;
 export const CommandRequestSchema = z.object({
   command: z.string().trim().min(1).max(200),
   context: CompactWorldSchema,
+  /** The client's contract (§4.8): on a mismatch the server answers `reload`. */
+  contract: z.number().int().optional(),
 });
 export type CommandRequest = z.infer<typeof CommandRequestSchema>;
 
