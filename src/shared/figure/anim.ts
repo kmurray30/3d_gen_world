@@ -1,10 +1,17 @@
 /**
  * Animation for figures, shared by the paper and 3D renderers. A clip is a function of time that returns joint
  * rotations (degrees, added to the rest pose), joint nudges, a root offset and an expression. The Animator blends
- * a locomotion loop (idle, walk, run, picked from speed) with one-shot reactions (a click makes a person wave,
- * shrug, point, cheer...), and adds blinking and talking on top.
+ * a locomotion loop (idle, walk, run, hopping...: the engine's clip for a move, else picked from speed) with
+ * one-shot reactions (a click makes a person wave, shrug, point, cheer...), and adds blinking and talking on top.
+ * Walk and run come from the figure's body plan (gaits.ts); the rig lists below keep the rest.
  */
 import type { Figure, Rig, Vec3 } from './types';
+import { anchorPosed, anchorsOf } from './anchors';
+import { restGeometry, type PartKind } from './kinds';
+import { apply, solve } from './math';
+import { gaitOf, hasWings, legLength, planClips, turnAbout } from './gaits';
+import { hash32 } from '../engine/math';
+import { wheelsOf } from '../engine/wheels';
 
 export type Expr = 'neutral' | 'happy' | 'laugh' | 'surprised' | 'angry' | 'sad' | 'scared' | 'sleepy' | 'wink' | 'thinking' | 'determined' | 'love' | 'blink' | 'talk';
 export const EXPRESSIONS: Expr[] = ['neutral', 'happy', 'laugh', 'surprised', 'angry', 'sad', 'scared', 'sleepy', 'wink', 'thinking', 'determined', 'love'];
@@ -81,29 +88,7 @@ const BIPED: Clip[] = [
       return { j: { armL: [-55 * e, 0, 18 * e], armR: [-55 * e, 0, -18 * e], foreL: [-95 * e, 0, -25 * e], foreR: [-95 * e, 0, 25 * e], head: [14 * e + 4 * sob * e, 0, 0], torso: [8 * e + 2 * sob * e, 0, 0] } };
     },
   },
-  {
-    name: 'walk', dur: 1 / 1.7, loop: true,
-    fn: (t, k) => {
-      const f = t * PI2 * 1.7;
-      const s = S(f);
-      return {
-        j: { legL: [-26 * s, 0, 0], legR: [26 * s, 0, 0], shinL: [32 * pos(-s), 0, 0], shinR: [32 * pos(s), 0, 0], footL: [-10 * s, 0, 0], footR: [10 * s, 0, 0], armL: [22 * s, 0, 4], armR: [-22 * s, 0, -4], foreL: [-14, 0, 0], foreR: [-14, 0, 0], torso: [2, 4 * s, 0], head: [-2, -3 * s, 0] },
-        root: [0, k.H * 0.018 * Math.abs(Math.cos(f)), 0],
-      };
-    },
-  },
-  {
-    name: 'run', dur: 1 / 2.6, loop: true, expr: ['determined'],
-    fn: (t, k) => {
-      const f = t * PI2 * 2.6;
-      const s = S(f);
-      return {
-        j: { legL: [-48 * s - 6, 0, 0], legR: [48 * s - 6, 0, 0], shinL: [20 + 70 * pos(-s), 0, 0], shinR: [20 + 70 * pos(s), 0, 0], armL: [45 * s, 0, 8], armR: [-45 * s, 0, -8], foreL: [-85, 0, 0], foreR: [-85, 0, 0], torso: [12, 8 * s, 0], head: [-8, -6 * s, 0] },
-        root: [0, k.H * 0.045 * Math.abs(Math.cos(f)), 0],
-        expr: 'determined',
-      };
-    },
-  },
+  // walk and run come from the figure's body plan (gaits.ts): a linear stance, the knee bent only in swing
   {
     name: 'wave', dur: 2.2, expr: ['happy', 'laugh', 'wink'],
     fn: (t) => {
@@ -505,11 +490,9 @@ const SNAKE: Clip[] = [
 const sway = (t: number, amp: number): Record<string, Vec3> => ({ top: [0, 0, amp * S(t * 0.9)], head: [0, 0, amp * 1.5 * S(t * 1.3)], stem: [0, 0, amp * 0.8 * S(t * 1.1)] });
 
 const PROP: Clip[] = [
-  // plants sway; parts named rotor (spins flat: helicopter, ceiling fan) and fan (spins facing you: windmill,
-  // propeller, pinwheel) always turn
-  { name: 'idle', dur: 1, loop: true, fn: (t, k) => ({ j: { ...(k.key === 'tree' || k.key === 'pine tree' || k.key === 'bush' || k.key === 'flower' ? sway(t, 1.5) : { top: [0, 0, 1.2 * S(t * 0.9)] }), rotor: [0, t * 420, 0], fan: [0, 0, t * 300] } }) },
-  { name: 'walk', dur: 1, loop: true, fn: (t) => ({ j: { wheel: [t * 360, 0, 0] } }) },
-  { name: 'run', dur: 1, loop: true, fn: (t) => ({ j: { wheel: [t * 900, 0, 0] } }) },
+  // plants sway (rotors, fans and propellers turn by their spinner anchors, and wheels by the distance travelled:
+  // see samplePose)
+  { name: 'idle', dur: 1, loop: true, fn: (t, k) => ({ j: { ...(k.key === 'tree' || k.key === 'pine tree' || k.key === 'bush' || k.key === 'flower' ? sway(t, 1.5) : { top: [0, 0, 1.2 * S(t * 0.9)] }) } }) },
   {
     name: 'jiggle', dur: 1.2,
     fn: (t) => {
@@ -581,37 +564,201 @@ export function clipNames(rig: Rig): string[] {
   return CLIPS[rig].map((c) => c.name);
 }
 
-function findClip(rig: Rig, name: string): Clip | undefined {
-  return CLIPS[rig].find((c) => c.name === name);
+/** One-shot and looping wing clips a rig of its own keeps (a bird's flap, a dragon's hover); the body plan's fill
+ *  in for every other winged figure. */
+const WING_CLIPS = new Set(['flap', 'hover', 'fly']);
+const clipMemo = new WeakMap<Figure, Map<string, Clip>>();
+
+/** A wingless person's flap: arms out like wings (or a penguin's flippers), beating, a little bounce on each beat. */
+const ARM_FLAP: Clip = {
+  name: 'flap', dur: 1.6, expr: ['happy', 'laugh'],
+  fn: (t, k) => {
+    const e = env(t, 1.6, 0.2);
+    const beat = S(t * PI2 * 2.5);
+    const a = (60 + 30 * beat) * e;
+    return { j: { armL: [0, 0, a], armR: [0, 0, -a], foreL: [0, 0, -14 * beat * e], foreR: [0, 0, 14 * beat * e], head: [-8 * e, 0, 0] }, root: [0, k.H * 0.02 * pos(beat) * e, 0] };
+  },
+};
+
+/** Every clip a figure can play, by name: its rig's, with the body plan's locomotion (walk, run, hopping) over
+ *  them and the plan's wing clips where the rig has none (gaits.ts); a wingless person flaps their arms. */
+export function clipsOf(fig: Figure): Map<string, Clip> {
+  let m = clipMemo.get(fig);
+  if (m) return m;
+  m = new Map(CLIPS[fig.rig].map((c) => [c.name, c]));
+  for (const [name, c] of planClips(fig)) if (!(WING_CLIPS.has(name) && m.has(name))) m.set(name, c);
+  if (fig.rig === 'biped' && !m.has('flap')) m.set('flap', ARM_FLAP);
+  clipMemo.set(fig, m);
+  return m;
+}
+
+export function clipNamesOf(fig: Figure): string[] {
+  return [...clipsOf(fig).keys()];
+}
+
+function findClip(fig: Figure, name: string): Clip | undefined {
+  return clipsOf(fig).get(name);
 }
 
 export function samplePose(fig: Figure, name: string, t: number): Pose {
-  const clip = findClip(fig.rig, name) ?? CLIPS[fig.rig][0];
+  const clip = findClip(fig, name) ?? CLIPS[fig.rig][0];
   // loops run on continuous time (wrapping would jump any sine that is not a whole number of cycles per loop)
   const time = clip.loop ? t : Math.min(t, clip.dur);
   const p = clip.fn(time, { H: fig.heightM, key: fig.key });
   const j = p.j ?? {};
-  // every wheel turns, not just the one named "wheel" (wheelL, wheel2, wheel_fr...); same for rotors and fans
-  for (const [base, names] of spinners(fig)) {
-    const r = j[base];
-    if (r) for (const n of names) j[n] ??= r;
+  // a clip's "wheel" (a prop's roll) turns every wheel, each about its own axle
+  const w = j.wheel;
+  if (w && !fig.parts.some((q) => q.name === 'wheel')) {
+    delete j.wheel;
+    for (const s of wheelsOf(fig)) {
+      const v: Vec3 = j[s.on] ? [...j[s.on]] : [0, 0, 0];
+      v[s.i] += s.sign * w[0];
+      j[s.on] = v;
+    }
   }
+  // standing about, rotors, fans and propellers with no switch of their own keep turning
+  if (clip.name === 'idle')
+    for (const s of idleSpinners(fig)) {
+      const v: Vec3 = j[s.on] ? [...j[s.on]] : [0, 0, 0];
+      v[s.i] += s.sign * s.rate * t;
+      j[s.on] = v;
+    }
   return { j, t: p.t, sc: p.sc, root: p.root ?? [0, 0, 0], rootRot: p.rootRot ?? [0, 0, 0], expr: p.expr };
 }
 
-const SPINNER = /^(wheel|rotor|fan)([A-Z0-9_].*)$/;
-const spinnerCache = new WeakMap<Figure, Map<string, string[]>>();
-function spinners(fig: Figure): Map<string, string[]> {
-  let m = spinnerCache.get(fig);
-  if (!m) {
-    m = new Map();
-    for (const p of fig.parts) {
-      const hit = SPINNER.exec(p.name);
-      if (hit) m.set(hit[1], [...(m.get(hit[1]) ?? []), p.name]);
-    }
-    spinnerCache.set(fig, m);
+/** The pose of an engine clip (`Transient.clip`) at its phase: what a view or `poseOf` shows of a move. */
+export function clipPose(fig: Figure, clip: { name: string; phase: number }): Pose {
+  const c = findClip(fig, clip.name);
+  return samplePose(fig, clip.name, c?.loop ? clip.phase * c.dur : 0);
+}
+
+/** Degrees a second an idle spinner turns, by its host's kind: a rotor spins flat and fast (a helicopter's, a
+ *  ceiling fan's), a fan or propeller facing you a little slower (a windmill, a pinwheel). */
+const SPIN_RATE: Partial<Record<PartKind, number>> = { rotor: 420, fan: 300, propeller: 300 };
+const spinMemo = new WeakMap<Figure, Array<{ on: string; i: 0 | 1 | 2; sign: 1 | -1; rate: number }>>();
+function idleSpinners(fig: Figure): Array<{ on: string; i: 0 | 1 | 2; sign: 1 | -1; rate: number }> {
+  let list = spinMemo.get(fig);
+  if (list) return list;
+  list = [];
+  const g = restGeometry(fig);
+  for (const a of anchorsOf(fig).list) {
+    if (a.type !== 'spinner' || !a.on || !a.n) continue;
+    const part = fig.parts.find((p) => p.name === a.on);
+    const rate = a.kind ? SPIN_RATE[a.kind] : undefined;
+    if (!part || part.mover || !rate) continue;
+    const f = g.frames.get(a.on)!;
+    const t = turnAbout(fig, a.on, apply(f.R, a.n));
+    list.push({ on: a.on, i: t.i, sign: t.sign, rate });
   }
-  return m;
+  spinMemo.set(fig, list);
+  return list;
+}
+
+/* ----- strides and the choice of gait ----- */
+
+/** A man's leg (hip to sole, his hip anchor's len), metres: Froude speeds are scaled from his (§7.5; the design's
+ *  0.648 m was measured before the anchors were, which round his to 0.646). */
+export const MAN_LEG = 0.646;
+/** Walking never drops below this (decision 4(b)); a walker stepping faster than CADENCE_MAX cycles a second hops,
+ *  or flutters if it has wings. */
+export const WALK_FLOOR = 0.6;
+export const CADENCE_MAX = 4;
+const G = 9.81;
+
+const strideByShape = new Map<string, number>();
+const strideByFig = new WeakMap<Figure, Map<string, number>>();
+
+/** A hash of a figure's proportions: parts, joints, sizes and turns (strides are shared by figures that match). */
+function shapeHash(fig: Figure): number {
+  const r = (v: number) => Math.round(v * 1e4);
+  return hash32(...fig.parts.flatMap((p) => [p.name, p.parent ?? '', ...p.at.map(r), ...p.size.map(r), ...(p.rot ?? [0, 0, 0]).map(r), ...(p.off ?? [0, 0, 0]).map(r), p.shape]));
+}
+
+/**
+ * How far a figure travels in one cycle of a legged clip at scale 1, sampled through `solve()` (§7.5, never a
+ * formula): over 64 steps of the cycle, the median backward step of the feet while they are down (within 1% of a
+ * leg of their lowest), times the steps in a cycle. Cached by rig, clip and proportions. 0 when the clip has no
+ * feet to measure.
+ */
+export function strideOf(fig: Figure, name: string): number {
+  let mine = strideByFig.get(fig);
+  const hit = mine?.get(name);
+  if (hit !== undefined) return hit;
+  const key = `${fig.rig}|${name}|${shapeHash(fig)}`;
+  let v = strideByShape.get(key);
+  if (v === undefined) {
+    v = sampleStride(fig, name);
+    strideByShape.set(key, v);
+  }
+  if (!mine) strideByFig.set(fig, (mine = new Map()));
+  mine.set(name, v);
+  return v;
+}
+
+function sampleStride(fig: Figure, name: string): number {
+  const clip = findClip(fig, name);
+  const feet = anchorsOf(fig).list.filter((a) => a.type === 'foot');
+  if (!clip?.loop || !feet.length) return 0;
+  const N = 64;
+  const ys: number[][] = feet.map(() => []);
+  const zs: number[][] = feet.map(() => []);
+  // only the feet and what they hang from need solving
+  const byName = new Map(fig.parts.map((p) => [p.name, p]));
+  const need = new Set<string>();
+  for (const a of feet) for (let n: string | undefined = a.on; n && !need.has(n); n = byName.get(n)?.parent) need.add(n);
+  const legs: Figure = { ...fig, parts: fig.parts.filter((p) => need.has(p.name)) };
+  for (let k = 0; k < N; k++) {
+    const frames = solve(legs, samplePose(fig, name, (k / N) * clip.dur));
+    feet.forEach((a, i) => {
+      const at = anchorPosed(fig, a, frames).at;
+      ys[i].push(at[1]);
+      zs[i].push(at[2]);
+    });
+  }
+  const tol = 0.01 * legLength(fig);
+  const steps: number[] = [];
+  feet.forEach((_, i) => {
+    const low = Math.min(...ys[i]);
+    for (let k = 0; k < N; k++) {
+      const k2 = (k + 1) % N;
+      if (ys[i][k] <= low + tol && ys[i][k2] <= low + tol) steps.push(zs[i][k] - zs[i][k2]);
+    }
+  });
+  if (!steps.length) return 0;
+  steps.sort((a, b) => a - b);
+  return Math.max(0, steps[steps.length >> 1] * N);
+}
+
+/** Metres a figure travels per cycle of a locomotion clip at `scale` and speed `v`; 0 for clips that keep time
+ *  rather than distance (idle, hover, fly). Fish swim 0.7 and snakes slither 0.5 body lengths a cycle. */
+export function cycleLength(fig: Figure, name: string, scale: number, v: number): number {
+  if (name === 'hopping' || name === 'fluttering') return Math.max(strideOf(fig, 'walk') * scale, v / CADENCE_MAX);
+  if (name !== 'walk' && name !== 'run') return 0;
+  const g = gaitOf(fig);
+  if (g?.plan === 'fish') return 0.7 * g.body * scale;
+  if (g?.plan === 'snake') return 0.5 * g.body * scale;
+  return strideOf(fig, name) * scale;
+}
+
+export type Locomotion = 'idle' | 'walk' | 'run' | 'hover' | 'fly' | 'hopping' | 'fluttering';
+
+/**
+ * The locomotion for a figure at `scale` moving at `v` m/s (§7.5): idle when still; hover and fly in the air for
+ * anything with wings; else walk, or run past Froude number 0.5 (0.55 from a walk, back below 0.45 from a run). A
+ * legged walker whose cadence would pass 4 cycles a second hops instead (birds too), or flutters with wings. Plans
+ * of more than four legs with no wings scurry at any cadence (a spider keeps its wave gait).
+ */
+export function chooseLocomotion(fig: Figure, scale: number, v: number, prev?: string, air = false): Locomotion {
+  const wings = hasWings(fig);
+  if (air && wings) return v < 0.5 ? 'hover' : 'fly';
+  if (v < 0.1) return 'idle';
+  const fr = (v * v) / (G * legLength(fig) * Math.max(1e-3, scale));
+  const name: Locomotion = fr > (prev === 'run' ? 0.45 : prev === 'walk' ? 0.55 : 0.5) ? 'run' : 'walk';
+  const g = gaitOf(fig);
+  if (!g || g.legs.length < 2 || (g.legs.length > 4 && !wings)) return name;
+  const stride = strideOf(fig, name) * scale;
+  if (stride > 0 && v / stride > CADENCE_MAX) return wings && g.plan !== 'bird' ? 'fluttering' : 'hopping';
+  return name;
 }
 
 function blend(a: Pose, b: Pose, w: number): Pose {
@@ -643,13 +790,13 @@ function blend(a: Pose, b: Pose, w: number): Pose {
   return { j, t, sc, root: lerp3(a.root, b.root), rootRot: lerp3(wrap(a.rootRot), wrap(b.rootRot)), expr: w > 0.5 ? b.expr : a.expr };
 }
 
-export type Locomotion = 'idle' | 'walk' | 'run' | 'hover' | 'fly';
-
-/** Drives one figure: a looping locomotion clip, cross-faded when it changes, plus one-shot reactions. */
+/** Drives one figure: a looping locomotion clip, cross-faded when it changes, plus one-shot reactions. A move the
+ *  engine is making drives the locomotion clip and its phase (`follow`); otherwise the animator picks one from the
+ *  speed it is given and advances it by the distance that speed covers. */
 export class Animator {
-  private base: Locomotion = 'idle';
+  private base: string = 'idle';
   private baseT: number;
-  private prev: Locomotion | null = null;
+  private prev: string | null = null;
   private prevT = 0;
   private fade = 1;
   private react: { name: string; t: number; dur: number; expr: Expr } | null = null;
@@ -659,6 +806,9 @@ export class Animator {
   private clock = 0;
   private air = false;
   private speedNow = 0;
+  private scale = 1;
+  /** Following an engine clip: its phase sets the time, nothing here advances it. */
+  private driven = false;
   /** Resting expression when nothing else is going on. */
   mood: Expr = 'neutral';
   /** Joints an act or a script is holding this frame (a part pose): a gesture leaves their stance alone. */
@@ -689,32 +839,69 @@ export class Animator {
     return this.react?.name ?? null;
   }
 
-  /** Off the ground: figures that can fly (a 'hover' clip) hover and fly instead of standing and walking. */
+  /** The locomotion clip playing now. */
+  get locomotion(): string {
+    return this.base;
+  }
+
+  /** Off the ground: figures with wings hover and fly instead of standing and walking. */
   setAirborne(air: boolean): void {
     if (air === this.air) return;
     this.air = air;
-    this.setSpeed(this.speedNow);
+    this.setSpeed(this.speedNow, this.scale);
   }
 
-  /** Pick idle / walk / run (or hover / fly in the air) from speed in m/s (scaled for small things). */
-  setSpeed(speed: number): void {
+  /** Pick the locomotion from speed in m/s at the figure's drawn scale (Froude, decision 4: chooseLocomotion).
+   *  While following an engine clip, only remembers them. */
+  setSpeed(speed: number, scale = this.scale): void {
     this.speedNow = speed;
-    const rel = speed / Math.max(0.35, Math.min(1.8, this.fig.heightM));
-    const flies = this.air && !!findClip(this.fig.rig, 'hover');
-    const next: Locomotion = flies ? (speed < 0.6 ? 'hover' : 'fly') : speed < 0.12 ? 'idle' : rel > 1.7 || speed > 3.2 ? 'run' : 'walk';
+    this.scale = scale;
+    if (this.driven) return;
+    this.switchTo(chooseLocomotion(this.fig, scale, speed, this.base, this.air));
+  }
+
+  /** Follow the engine's clip for a move (Transient.clip): its name, and its phase as the time. Without one (or
+   *  one this figure cannot play) the animator goes back to choosing by speed; returns whether it follows. */
+  follow(c: { name: string; phase: number } | null | undefined): boolean {
+    const clip = c ? findClip(this.fig, c.name) : undefined;
+    if (!c || !clip) {
+      if (this.driven) {
+        this.driven = false;
+        this.setSpeed(this.speedNow, this.scale);
+      }
+      return false;
+    }
+    this.driven = true;
+    this.switchTo(c.name);
+    this.baseT = clip.loop ? c.phase * clip.dur : 0;
+    return true;
+  }
+
+  private switchTo(next: string): void {
     if (next === this.base) return;
     this.prev = this.base;
     this.prevT = this.baseT;
     this.base = next;
-    this.baseT = 0;
+    // a gait keeps its place in the step (walk to run, run to walk); anything else starts from its beginning
+    const was = findClip(this.fig, this.prev);
+    const now = findClip(this.fig, next);
+    this.baseT = was?.loop && now?.loop && GAITS.has(this.prev) && GAITS.has(next) ? (this.prevT / was.dur) * now.dur : 0;
     this.fade = 0;
+  }
+
+  /** Seconds of clip time per second for a clip nobody drives: a gait runs at the speed over its cycle length. */
+  private clipRate(name: string): number {
+    if (!GAITS.has(name)) return 1;
+    const len = cycleLength(this.fig, name, this.scale, this.speedNow);
+    const clip = findClip(this.fig, name);
+    return len > 0 && clip ? (this.speedNow / len) * clip.dur : 1;
   }
 
   /** Play a reaction: a named clip, or a random one that suits this figure. */
   play(name?: string, expr?: Expr): string {
     const options = reactionsFor(this.fig);
-    const pick = name && findClip(this.fig.rig, name) ? name : options[Math.floor(this.rng() * options.length)];
-    const clip = findClip(this.fig.rig, pick)!;
+    const pick = name && findClip(this.fig, name) ? name : options[Math.floor(this.rng() * options.length)];
+    const clip = findClip(this.fig, pick)!;
     const suits = clip.expr ?? ['happy'];
     const e = expr ?? (this.rng() < 0.8 ? suits[Math.floor(this.rng() * suits.length)] : EXPRESSIONS[Math.floor(this.rng() * EXPRESSIONS.length)]);
     this.react = { name: pick, t: 0, dur: clip.dur, expr: e };
@@ -727,8 +914,8 @@ export class Animator {
 
   update(dt: number): void {
     this.clock += dt;
-    this.baseT += dt;
-    if (this.prev) this.prevT += dt;
+    if (!this.driven) this.baseT += dt * this.clipRate(this.base);
+    if (this.prev) this.prevT += dt * (GAITS.has(this.prev) ? this.clipRate(this.prev) : 1);
     this.fade = Math.min(1, this.fade + dt / 0.25);
     if (this.fade >= 1) this.prev = null;
     if (this.react) {
@@ -780,6 +967,8 @@ export class Animator {
   }
 }
 
+/** Clips whose time is a place in a step, advanced by distance. */
+const GAITS = new Set(['walk', 'run', 'hopping', 'fluttering']);
 
 /**
  * Words a figure says when it plays a reaction, so the line fits what it does (a wave says hello, a shrug says it
@@ -855,7 +1044,7 @@ export function clipForGesture(fig: Figure, name: string): string | null {
   // a whole-body spin is the engine's (one clean turn); a clip spinning on top would tumble it on two axes
   if (name === 'spin') return null;
   const want = MAP[name] ?? name;
-  const have = new Set(clipNames(fig.rig));
+  const have = clipsOf(fig);
   if (have.has(want)) return want;
   if (name === 'look_around' && have.has('think')) return 'think';
   return null;
