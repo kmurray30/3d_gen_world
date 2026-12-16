@@ -29,7 +29,9 @@ function entries(word: string): { gen?: Props; over?: PropsOverride } {
   let hit = parsed.get(word);
   if (hit) return hit;
   hit = {};
-  if (word in GEN) {
+  const model = MODEL_PROPS.get(word);
+  if (model) hit.gen = model;
+  else if (word in GEN) {
     const r = PropsSchema.safeParse(GEN[word]);
     if (r.success) hit.gen = r.data;
     else report(`props.gen.json: "${word}" does not parse: ${r.error.issues[0]?.message}`);
@@ -46,6 +48,24 @@ function report(msg: string): void {
   if (reported.has(msg)) return;
   reported.add(msg);
   console.warn(msg);
+}
+
+/** Generated models' props (§4.6), by word: whole answers, like the batch's (the size class still comes from the
+ *  shape). Registered with the model (figure/model.ts compileModel). */
+const MODEL_PROPS = new Map<string, Props>();
+
+/**
+ * Give a generated word its stated props (null takes them away); returns the ones it had. Memos of the word are
+ * dropped, so the next look sees the new props (a figure registered after this derives its anchors with them).
+ */
+export function registerModelProps(word: string, props: Omit<Props, 'size'> | null): Omit<Props, 'size'> | null {
+  const prev = MODEL_PROPS.get(word) ?? null;
+  // the size class is the shape's (merge replaces it); 'medium' only fills the field
+  if (props) MODEL_PROPS.set(word, { ...props, size: 'medium' } as Props);
+  else MODEL_PROPS.delete(word);
+  parsed.delete(word);
+  byWord.delete(word);
+  return prev;
 }
 
 /** The words the batch answered and the words with hand edits. */

@@ -825,6 +825,16 @@ export const ModelSchema = z.object({ v: z.literal(1), word: z.string(), h: z.nu
 
 **Delivery.** The command stream sends `{t: 'model', word, hash, body, anchors}` before the first step that uses the word. Other clients fetch `GET /api/models/:word` (latest live, or trial for its requester), and a world's load prefetches every generated word it contains. Who sees a `trial` model is decision 3 (§13); the others see the placeholder card (vocab.ts:141-150) until it is live.
 
+**As built (1e models).** `ModelSchema`, `buildModel`, `compileModel`, `checkModel` and `receiveModel` are `src/shared/figure/model.ts`; the job is `src/server/gen/models.ts` (`ModelService`), its prompt `src/server/llm/model-prompt.ts`, its engine run `src/server/gen/model-lab.ts`, the route `src/server/routes/models.ts`. Changes from the schema above, each because the code needed it:
+
+- `kit` stays a record of scalars, parsed per rig by `BipedKitSchema` (person() options) or `QuadKitSchema` (quadruped() options with its vectors spelled as scalars, `bodyLen`, `headH`, `snoutW`..., in units of h).
+- Declared anchors are author sockets, so their `type` is one of the socket kinds (slot, inside, top, seat, hand, hook, mouth) and `ext` becomes the socket's one `size`; `n` is dropped (sockets carry none; openings derive theirs). A stand, hinge or wheel comes from a part's kind or mover.
+- `props` is `PropsSchema` without `size` (always the shape's) and `conf`. A slide mover's `amount` is in units of h, not a fraction of the housing (the figure's slide is in metres).
+- `rig` is checked against the kit names: an extra cannot reuse a kit joint's name, and its `parent` is a part named before it or a kit joint.
+- The checks report in the model's terms (part names, units of h) for the repair turn. "Pivots on edges" means the pivot lies on both faces across the swing axis, within 0.02 h or a fifth of the part's extent there. The engine run binds and runs, for a person, every verb the offers list and the verbs its flags promise (ride, sit, open, pick_up), and its own clicks, and fails on any warning §4.4 forbids; the per-verb postconditions and fuzz variants wait for the ladder's harness. The `gen_models.contract` column holds `MODEL_VERSION` until the shared `CONTRACT` lands.
+- Decision 3 (b): there are no accounts, so the requester is the world the model was asked for in (`world:<slug>`): every client of that world sees the trial, others get the card and start no job of their own until it is live. A fuzzy vocabulary hit counts as unknown unless it looks like a typo (one letter more or less), standing in for Jev's answer (§2.7), so a jackalope is not a jackal. The server registers each word's current model (newest live, else newest trial) at start and when a job passes.
+- The mock (`MOCK_LLM=1`) writes a segway (a deck of kind stand between two spinning wheels, a handlebar column) and a jackalope (the quad kit as a hare with antlers); pictures in docs/review/1e-models.
+
 ### 4.7 Models used
 
 - **Program and model writing:** the command model, `grok-4-1-fast-non-reasoning` through the OpenAI SDK, `response_format: json_object` (provider.ts:58); `max_tokens` 3,000 for program jobs and 4,000 for model jobs (commands keep 2,000, provider.ts:56); temperature 0.2 for jobs (commands keep 0.4, provider.ts:42); usage reported on every call (§4.3).

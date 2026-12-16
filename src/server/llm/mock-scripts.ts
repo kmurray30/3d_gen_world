@@ -177,3 +177,58 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
     { op: 'anim', id: word, name: 'bounce' },
   ];
 }
+
+/* ----- mock model jobs (design §4.6): the model a canned LLM writes for an unknown word ----- */
+
+/**
+ * The model JSON the mock writes for a word (MOCK_LLM=1), or null for words it has none for (the job then fails
+ * and the word keeps its placeholder card). A segway is a prop: a deck to stand on between two wheels that spin,
+ * and a handlebar column. A jackalope is a creature: the quadruped kit as a hare, with antlers as extras.
+ */
+export function mockModel(word: string): Record<string, unknown> | null {
+  const w = word.toLowerCase().trim().replace(/^(a|an|the)\s+/, '');
+  if (w === 'segway') return SEGWAY;
+  if (w === 'jackalope') return JACKALOPE;
+  return null;
+}
+
+const SEGWAY = {
+  v: 1,
+  word: 'segway',
+  h: 1.2,
+  rig: 'prop',
+  parts: [
+    { name: 'deck', shape: 'box', size: [0.38, 0.05, 0.22], at: [0, 0.18, 0], color: 'darkgray', kind: 'stand' },
+    { name: 'mat', shape: 'box', size: [0.32, 0.012, 0.17], at: [0, 0.211, 0], parent: 'deck', color: 'black' },
+    { name: 'wheelL', shape: 'cyl', size: [0.4, 0.08, 0.4], at: [0.24, 0.2, 0], rot: [0, 0, 90], parent: 'deck', color: 'rubber', kind: 'wheel', mover: { kind: 'spin', axis: 'x', amount: 360 } },
+    { name: 'hubL', shape: 'cyl', size: [0.16, 0.02, 0.16], at: [0.29, 0.2, 0], rot: [0, 0, 90], parent: 'wheelL', color: 'silver' },
+    { name: 'wheelR', shape: 'cyl', size: [0.4, 0.08, 0.4], at: [-0.24, 0.2, 0], rot: [0, 0, 90], parent: 'deck', color: 'rubber', kind: 'wheel', mover: { kind: 'spin', axis: 'x', amount: 360 } },
+    { name: 'hubR', shape: 'cyl', size: [0.16, 0.02, 0.16], at: [-0.29, 0.2, 0], rot: [0, 0, 90], parent: 'wheelR', color: 'silver' },
+    { name: 'column', shape: 'cyl', size: [0.05, 0.75, 0.05], at: [0, 0.58, 0.04], parent: 'deck', color: 'silver', kind: 'post' },
+    { name: 'bar', shape: 'capsule', size: [0.04, 0.45, 0.04], at: [0, 0.965, 0.04], rot: [0, 0, 90], parent: 'column', color: 'black', kind: 'handle' },
+    { name: 'light', shape: 'ball', size: [0.05, 0.05, 0.03], at: [0, 0.88, 0.07], parent: 'column', color: 'white', kind: 'lamp', mover: { kind: 'light' } },
+  ],
+  props: { mat: 'metal', parts: { wheelL: 'rubber', wheelR: 'rubber', mat: 'rubber', bar: 'rubber' }, flags: ['conductive', 'rideable', 'electric'] },
+};
+
+const ANTLER = '#e3d3b0';
+const JACKALOPE = {
+  v: 1,
+  word: 'jackalope',
+  h: 0.5,
+  rig: 'quad',
+  kit: {
+    color: '#a87b52', belly: '#ecdcc2', bodyLen: 0.64, bodyH: 0.34, bodyW: 0.32, bodyShape: 'ball', legL: 0.14, legW: 0.09,
+    neckL: 0.06, neckLean: 40, headLen: 0.26, headH: 0.22, headW: 0.2, snoutLen: 0.08, snoutH: 0.1, snoutW: 0.12, nose: '#d98a8a',
+    ears: 'long', earSize: 0.22, tail: 'fluffy', tailColor: '#f4efe6',
+  },
+  parts: [
+    { name: 'antlerL', shape: 'capsule', size: [0.04, 0.42, 0.04], at: [0.09, 0.7, 0.3], rot: [0, 0, -15], parent: 'head', color: ANTLER, kind: 'horn' },
+    { name: 'tineL', shape: 'capsule', size: [0.03, 0.18, 0.03], at: [0.16, 0.76, 0.3], rot: [0, 0, -55], parent: 'antlerL', color: ANTLER, kind: 'horn' },
+    { name: 'browTineL', shape: 'capsule', size: [0.03, 0.16, 0.03], at: [0.1, 0.83, 0.35], rot: [40, 0, 0], parent: 'antlerL', color: ANTLER, kind: 'horn' },
+    { name: 'antlerR', shape: 'capsule', size: [0.04, 0.42, 0.04], at: [-0.09, 0.7, 0.3], rot: [0, 0, 15], parent: 'head', color: ANTLER, kind: 'horn' },
+    { name: 'tineR', shape: 'capsule', size: [0.03, 0.18, 0.03], at: [-0.16, 0.76, 0.3], rot: [0, 0, 55], parent: 'antlerR', color: ANTLER, kind: 'horn' },
+    { name: 'browTineR', shape: 'capsule', size: [0.03, 0.16, 0.03], at: [-0.1, 0.83, 0.35], rot: [40, 0, 0], parent: 'antlerR', color: ANTLER, kind: 'horn' },
+  ],
+  props: { mat: 'flesh', flags: ['alive', 'soft'] },
+};
