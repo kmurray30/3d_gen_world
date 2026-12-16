@@ -23,6 +23,7 @@ import { MaterialTiles } from './materials';
 import { applyCrayon } from './crayon';
 import type { TextureStore } from './textures';
 import { LIGHT, tinted } from './tint';
+import { StateLook } from './looks';
 
 const INK = '#2b2b2b';
 const INK_WIDTH_M = 0.045;
@@ -114,6 +115,8 @@ interface WindowView {
 
 export class StructureView {
   readonly root = new THREE.Group();
+  /** Char (a burning house blackens), wet, frost and the rest, as uniforms on every material it builds (§2.5). */
+  readonly looks = new StateLook();
   private readonly pieces: Piece[] = [];
   private readonly lineSets: LineSegments2[] = [];
   private lineMat: LineMaterial | null = null;
@@ -235,6 +238,7 @@ export class StructureView {
   /** A material for a mesh group: a tinted crayon tile, or a decal's sprite (a window's frame when it is cut). */
   private material(g: MeshGroup, glowLevel?: { value: number }, frame = false): THREE.MeshBasicMaterial {
     const mat = tinted(new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.FrontSide }), !!g.glow, glowLevel);
+    this.looks.add([mat]);
     if (g.decal) {
       mat.transparent = true;
       mat.alphaTest = 0.4;
@@ -357,6 +361,7 @@ export class StructureView {
     if (!hole) {
       // nothing cut behind this one (a window on something solid): a dark room painted behind the sashes
       const roomMat = tinted(new THREE.MeshBasicMaterial({ color: ROOM, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }), true);
+      this.looks.add([roomMat]);
       add(new THREE.Mesh(quad(SASH.x0, SASH.x1, new THREE.Vector3(), 0.005), roomMat), roomMat, this.root, new THREE.Vector3());
     }
     const sashes: WindowView['sashes'] = [];
@@ -428,6 +433,7 @@ export class StructureView {
       }
     }
     const sc = Math.max(0.001, e.scale);
+    this.looks.update(e, pos, (this.built?.bounds.h ?? 3) * sc, dt);
     const at = this.placed;
     const yaw = e.yaw ?? 0;
     if (at[0] !== pos[0] || at[1] !== pos[1] || at[2] !== pos[2] || at[3] !== yaw || at[4] !== sc || this.rebuilt) {

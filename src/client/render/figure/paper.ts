@@ -271,7 +271,8 @@ export class PaperFigure {
     return [...this.lights.keys()];
   }
 
-  private materials(): Set<THREE.MeshBasicMaterial> {
+  /** Every material it draws with (lights' lit and unlit ones both). */
+  materials(): Set<THREE.MeshBasicMaterial> {
     const out = new Set(this.pieces.map((p) => p.mesh.material));
     for (const l of this.lights.values()) out.add(l.on).add(l.off);
     return out;

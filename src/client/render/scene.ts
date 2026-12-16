@@ -18,6 +18,7 @@ import { BubbleLayer, NameTags } from './labels';
 import { TERRAIN_CEL, TerrainView } from './terrain';
 import { SkyView, haloTexture } from './sky';
 import { tinted } from './tint';
+import { LOOK_TIME, setLooksEnabled } from './looks';
 import type { TerrainField } from '../../shared/terrain/field';
 import type { CameraPose } from '../app/camera';
 import { FigureView, coarseFrom, figureSize, setLodScale } from './figure/view';
@@ -162,7 +163,8 @@ export class SceneView {
     this.scene.add(fill, sun);
     // the first-person arms get the same two lights (a directional light shines the same way wherever it is)
     this.arms = new FirstPersonArms(this.camera, this.shadowTex, [fill.clone(), sun.clone()]);
-    this.effects = new ParticleSystem(this.scene);
+    // particles land on the terrain where there is one
+    this.effects = new ParticleSystem(this.scene, (x, z) => this.groundView?.height(x, z) ?? 0);
     this.bubbles = new BubbleLayer(hudRoot ?? document.body);
 
     this.resize();
@@ -284,6 +286,9 @@ export class SceneView {
   sync(model: WorldModel, dt = 0, cam: CameraPose = this.lastCam): void {
     this.clock += dt;
     this.labelModel = model;
+    // state looks (toast, char, wet, frost, melt) follow the kernel's switch for this world
+    setLooksEnabled(model.rules.kernel !== false);
+    LOOK_TIME.value = this.clock;
     // the cel look's ground is shaded in flat tones like its figures
     TERRAIN_CEL.value = this.look === 'cel' ? 1 : 0;
     this.lastCam = cam;
@@ -458,7 +463,7 @@ export class SceneView {
     this.hiddenIndoors = hiddenIndoors;
     this.terrain?.update(dt);
     this.effects.syncPersistent(model);
-    this.effects.update(dt, (id) => shapeOfEntity(model, id), this.camera);
+    this.effects.update(dt, (id) => shapeOfEntity(model, id));
     for (const [id, view] of this.views) {
       if (!seen.has(id)) {
         this.scene.remove(view.root);

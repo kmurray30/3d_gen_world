@@ -249,6 +249,11 @@ export class OrigamiPlant {
     return this.pieces;
   }
 
+  /** Its pieces' materials (rebuilt when its colours change). */
+  get materials(): THREE.Material[] {
+    return this.pieces.map((p) => p.material);
+  }
+
   dispose(): void {
     for (const p of this.pieces) p.material.dispose();
     this.pieces = [];

@@ -296,6 +296,11 @@ export class Puppet {
     return [...this.joints.values()].filter((j) => j.group.visible).map((j) => j.mesh);
   }
 
+  /** The two materials every piece draws with: the cut-up drawing and the face ink. */
+  get materials(): THREE.Material[] {
+    return [this.mat, this.inkMat];
+  }
+
   dispose(): void {
     for (const j of this.joints.values()) j.mesh.geometry.dispose();
     for (const m of [this.mouth, ...this.brows, ...this.lids]) m?.mesh.geometry.dispose();

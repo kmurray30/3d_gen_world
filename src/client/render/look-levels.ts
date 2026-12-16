@@ -1,0 +1,70 @@
+/**
+ * How strongly each state look shows on a thing (design §2.5): browning, char, wetness, frost and melt, 0..1, read
+ * from the kernel's meters on the entity, with its mirrored states as a floor (a thing a verb or a command made wet
+ * without the kernel still looks wet). Pure, so it is tested without a renderer; looks.ts turns these into
+ * shader uniforms.
+ */
+import type { Entity } from '../../shared/types';
+
+export interface LookLevels {
+  brown: number;
+  char: number;
+  wet: number;
+  frost: number;
+  melt: number;
+  /** Embers glowing in the char, while it burns. */
+  ember: number;
+}
+
+export const LOOK_KEYS = ['brown', 'char', 'wet', 'frost', 'melt', 'ember'] as const;
+
+export function noLook(): LookLevels {
+  return { brown: 0, char: 0, wet: 0, frost: 0, melt: 0, ember: 0 };
+}
+
+const clamp01 = (v: number | undefined): number => (typeof v === 'number' && v > 0 ? Math.min(1, v) : 0);
+
+/**
+ * What the thing should look like now. `enabled` is the world's kernel switch (rules.kernel): off, every look is
+ * nothing. Writes into `out` (no allocation in the frame loop) and returns it.
+ */
+export function lookLevels(e: Pick<Entity, 'sim' | 'state'>, enabled: boolean, out: LookLevels = noLook()): LookLevels {
+  if (!enabled) {
+    out.brown = out.char = out.wet = out.frost = out.melt = out.ember = 0;
+    return out;
+  }
+  const m = e.sim;
+  const st = e.state;
+  out.brown = Math.max(clamp01(m?.brown), st.toasted === true ? 0.5 : 0);
+  // (burnt has no floor: burnt toast is browned, not charred, and a charred thing carries its char meter)
+  out.char = clamp01(m?.char);
+  out.wet = Math.max(clamp01(m?.wet), st.wet === true ? 0.6 : 0);
+  out.frost = Math.max(clamp01(m?.frost), st.frozen === true ? 1 : 0);
+  out.melt = Math.max(clamp01(m?.melt), st.melted === true ? 1 : 0);
+  // embers glow in the char only while it burns; burnt out, it is plain coal
+  out.ember = out.char > 0 && st.on_fire === true ? 1 : 0;
+  return out;
+}
+
+/** Whether every look is nothing. */
+export function isBare(l: LookLevels): boolean {
+  return !l.brown && !l.char && !l.wet && !l.frost && !l.melt && !l.ember;
+}
+
+/**
+ * Move the shown levels toward the wanted ones. The kernel steps its meters 10 times a second; easing over about
+ * a tenth of a second hides the steps (a melt would otherwise sag in jerks). Returns whether anything changed.
+ */
+export function easeLevels(shown: LookLevels, want: LookLevels, dt: number): boolean {
+  const k = dt > 0 ? Math.min(1, dt * 10) : 1;
+  let changed = false;
+  for (const key of LOOK_KEYS) {
+    const a = shown[key];
+    const b = want[key];
+    if (a === b) continue;
+    const next = Math.abs(b - a) < 0.002 ? b : a + (b - a) * k;
+    shown[key] = next;
+    changed = true;
+  }
+  return changed;
+}
