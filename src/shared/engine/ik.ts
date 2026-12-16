@@ -548,7 +548,8 @@ function personPath(body: Body, base: BodyPose, s: number): Lowered {
   const u = Math.max(0, s - 1);
   const torso = 15 * lean + 65 * u;
   add(body.torso, torso);
-  add(body.head, 25 * lean);
+  // the head nods with the lean, then lifts as the body goes down, so the face looks ahead of the feet
+  add(body.head, 25 * lean - 40 * u);
   if (u <= 0 || !body.legs.length) return { pose: p, knee: 180, torso, drop: 0 };
   // knees from straight to 45° inside; the hips drop as far as that brings them to the planted ankles
   const fold = 135 * u * DEG;
@@ -566,6 +567,15 @@ function personPath(body: Body, base: BodyPose, s: number): Lowered {
     Object.assign(p.j, twoBone(fig, l, p, ankle, [0, 0.2, 1]).j);
   }
   for (const l of body.legs) p.j[l.end] = deltaFor(fig, p, l.end, restWorld(fig, l.end));
+  // a hand the reach does not use rests on top of its thigh by the knee (the reaching ones are solved after)
+  for (const [side, arm] of [[1, body.arms.L], [-1, body.arms.R]] as const) {
+    const l = body.legs.find((x) => x.side === side);
+    if (!arm || !l) continue;
+    const th = partMap(fig).get(l.upper)!;
+    const f = frameOf(fig, p, l.upper);
+    const T = v3add(f.T, apply(f.R, [0, -0.8 * Math.hypot(...partMap(fig).get(l.mid)!.at), Math.min(th.size[0], th.size[2]) / 2]));
+    Object.assign(p.j, twoBone(fig, arm, p, T, elbowPole(arm, upperJoint(fig, arm, p), T)).j);
+  }
   return { pose: p, knee: 180 - 135 * u, torso, drop: drop };
 }
 
