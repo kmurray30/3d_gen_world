@@ -58,10 +58,10 @@ export class StructureResolver {
     const norm = candidates[0] ?? Vocab.normalize(word);
     // a real drawing wins over a guess; only tail/fuzzy matches count as "novel"
     const how = this.vocab.matchKind(norm);
-    if (how === 'exact' || how === 'alias') return null;
+    if (how === 'exact' || how === 'unit' || how === 'alias') return null;
     for (const alt of candidates.slice(1)) {
       const h = this.vocab.matchKind(alt);
-      if (h === 'exact' || h === 'alias') return null;
+      if (h === 'exact' || h === 'unit' || h === 'alias') return null;
     }
     const verdict = await this.classifier.isStructure(norm, command);
     if (!verdict) return null;

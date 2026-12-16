@@ -1,0 +1,11 @@
+{
+  "rock": { "add": ["sittable"], "note": "the set's sittable top (appendix A); the batch passes split on it" },
+  "pool table": { "drop": ["sittable"], "note": "its rim is a false seat (design 1.3)" },
+  "dresser": { "drop": ["container"], "note": "its drawers hold things, but drawers have no inside anchor yet, and a container needs one or a rim (1.4)" },
+  "piggy bank": { "drop": ["container"], "note": "coins go in through its slot, which is not an inside or a rim (1.4): a failed fit, not a container, until slots count" },
+  "photo booth": { "drop": ["container"], "note": "people go in through its curtain, which has no inside anchor yet; a container needs one or a rim (1.4)" },
+  "lantern": { "drop": ["container"], "note": "its candle is inside for good; nothing goes in through a rim on its cap" },
+  "bottle": { "drop": ["openable"], "note": "its cork has no mover, so nothing opens (the openable contract needs a hinge or slider)" },
+  "puddle": { "drop": ["floats"], "becomes": {}, "note": "the batch had it melt into itself; a puddle freezes in place (state frozen)" },
+  "refrigerator": { "emits": [{ "event": "cold", "at": "@inside", "temp": 4, "power": 1 }], "note": "the batch's 'when: on' names no state; a fridge is cold inside all the time" }
+}

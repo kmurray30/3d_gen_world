@@ -4,6 +4,7 @@ import type { Anchor, PartPose } from '../types';
 import { figureOfEntity, isSolidFigure, topPoint } from './transform';
 import { AnchorError, anchorsStrict, parseAnchorRef, resolveAnchor, v1AnchorName, type AnchorType, type FigAnchor } from '../figure/anchors';
 import { findPart, restFacing } from '../figure/pose';
+import { principalExtents } from '../props/units';
 import { GESTURE_SECONDS, isGesture } from '../gestures';
 import { DEG, clamp, dir2, easeIn, easeInOut, easeOut, easeOutBack, lerp } from './math';
 import { bodyHeight, footprintRadius, renderHeight, massClassFor } from './sizing';
@@ -937,7 +938,8 @@ function anchorFor(engine: Engine, id: string, to: string, where: string | undef
   const used = (a: FigAnchor) => usedOf(engine, id, to, a);
   const child = engine.world.get(id);
   const cf = child ? figureOfEntity(child) : null;
-  const item: Vec3 | undefined = child && cf ? [cf.halfW * 2 * child.scale, cf.heightM * child.scale, cf.halfD * 2 * child.scale] : undefined;
+  // what fits is measured on the principal box (a sheet drawn turned is no wider for it, design §2.7)
+  const item: Vec3 | undefined = child && cf ? principalExtents(cf, child.scale) : undefined;
   let first: FigAnchor | undefined;
   for (const type of types) {
     const res = resolveAnchor(fig, `t@${type}`, 'place', { strict: false, free: (a) => used(a) < (a.slots ?? 1), ...(item ? { item } : {}), scale: t.scale });

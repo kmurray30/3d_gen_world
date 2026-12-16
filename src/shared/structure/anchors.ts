@@ -14,6 +14,8 @@
  *  - every structure: `base` at its footprint centre on the ground and one `top`, the upper face of its highest
  *    broad part (a quarter of the footprint or more: the store's roof slab, not its parapet), else the top centre
  *    of its bounds; a flat roof is a `stand` too.
+ *
+ * Structures get props here too (thingProps): from their parts' crayon materials.
  */
 import type { Vec3 } from '../types';
 import { DEG, rotateY } from '../engine/math';
@@ -22,7 +24,8 @@ import { canonicalCompare, sideOf } from '../figure/kinds';
 import { partSpan } from './collide';
 import { doorMover, doorParts, windowParts } from './joints';
 import { WINDOW_SASH } from './openings';
-import type { DecalPart, Joint, Part, Structure } from './types';
+import type { DecalPart, Joint, MaterialName, Part, Structure } from './types';
+import { DENSITY, sizeClass, sortFlags, type Flag, type Material, type Props } from '../props/schema';
 
 /** How far a door opens, radians (the renderer swings it this far). */
 export const DOOR_OPEN = 1.8;
@@ -321,4 +324,95 @@ export function checkStructureContract(s: Structure): string[] {
   for (const m of list.filter((a) => a.type === 'hinge' || a.type === 'slider'))
     if (!list.some((a) => a.type === 'grip' && a.on === m.on)) miss.push(`a grip on ${m.name}`);
   return miss;
+}
+
+/* ----- props (§1.9) ----- */
+
+/** What a structure's crayon materials are made of; `flat` (plain paint on trim, posts and signs) is the main one. */
+const STRUCT_MAT: Record<Exclude<MaterialName, 'flat'>, Material> = {
+  plank: 'wood',
+  thatch: 'wood',
+  shingle: 'wood',
+  gingerbread: 'food',
+  icing: 'food',
+  stripe: 'food',
+  brick: 'stone',
+  stone: 'stone',
+  concrete: 'stone',
+  plaster: 'stone',
+  glass: 'glass',
+  metal: 'metal',
+  water: 'liquid',
+};
+
+/** A part's solid volume, m³ (decals and ribbons have none). */
+function partVolume(p: Part): number {
+  switch (p.t) {
+    case 'box':
+    case 'wall':
+      return p.w * p.h * p.d;
+    case 'roof':
+      return (p.w * p.d * p.h) / 2;
+    case 'stairs':
+      return (p.w * p.h * p.d) / 2;
+    case 'prism': {
+      const rz = p.rz ?? p.r;
+      const t = p.rTop !== undefined ? p.rTop / Math.max(p.r, 1e-9) : 1;
+      const hole = p.hole ? (p.hole / Math.max(p.r, 1e-9)) ** 2 : 0;
+      const area = Math.PI * p.r * rz * (1 - hole) * (p.lie && p.half ? 0.5 : 1);
+      return area * p.h * ((1 + t + t * t) / 3);
+    }
+    default:
+      return 0;
+  }
+}
+
+const propsMemo = new WeakMap<Structure, Props>();
+/**
+ * A structure's props (thingProps, §1.9): its material is the one most of its part volume is made of (plank,
+ * thatch and shingle are wood; gingerbread, icing and the peppermint stripe food; brick, stone, concrete and
+ * plaster stone; flat paint takes the main material), each named part's own material goes in `parts`, and flags
+ * follow from the material: a plank house is flammable, a gingerbread one edible. Buildings (walls and a roof)
+ * are hollow: 0.3 of their solid volume counts towards the mass.
+ */
+export function thingProps(s: Structure): Props {
+  const hit = propsMemo.get(s);
+  if (hit) return hit;
+  const vol = new Map<Material, number>();
+  for (const p of s.parts) if (p.mat !== 'flat' && !p.ghost) vol.set(STRUCT_MAT[p.mat], (vol.get(STRUCT_MAT[p.mat]) ?? 0) + partVolume(p));
+  let mat: Material = 'wood';
+  let most = -1;
+  for (const [m, v] of [...vol.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)))
+    if (v > most + 1e-12) {
+      most = v;
+      mat = m;
+    }
+  const matOf = (p: Part): Material => (p.mat === 'flat' ? mat : STRUCT_MAT[p.mat]);
+  const parts: Record<string, Material> = {};
+  for (const p of s.parts) if (p.name && matOf(p) !== mat && !(p.name in parts)) parts[p.name] = matOf(p);
+  const building = s.parts.some((p) => p.t === 'roof' || p.t === 'wall');
+  const fill = building ? 0.3 : 1;
+  let mass = 0;
+  for (const p of s.parts) if (!p.ghost) mass += DENSITY[matOf(p)] * partVolume(p) * fill;
+  const flags = new Set<Flag>();
+  if (mat === 'wood') flags.add('flammable');
+  if (mat === 'food') flags.add('edible');
+  if (mat === 'glass') flags.add('breakable');
+  if (mat === 'metal') flags.add('conductive');
+  if (mat === 'liquid') {
+    flags.add('liquid');
+    flags.add('pourable');
+  }
+  if (structureAnchors(s).list.some((a) => a.type === 'inside')) flags.add('container');
+  if ((s.joints ?? []).some((j) => j.kind === 'hinge' || j.kind === 'slide') || structureAnchors(s).list.some((a) => a.type === 'hinge')) flags.add('openable');
+  if ((s.joints ?? []).some((j) => j.kind === 'light')) flags.add('electric');
+  const props: Props = {
+    mat,
+    ...(Object.keys(parts).length ? { parts } : {}),
+    flags: sortFlags(flags),
+    size: sizeClass(Math.max(s.bounds.w, s.bounds.h, s.bounds.d)),
+    mass: Math.max(1e-4, Math.round(mass * 100) / 100),
+  };
+  propsMemo.set(s, props);
+  return props;
 }

@@ -50,6 +50,10 @@ export interface Entity {
   heightM: number;
   /** Rotation about the sprite centre in degrees (pouring, bowing, falling over). */
   tilt: number;
+  /** A turn to fit an opening (design §2.7): degrees, Euler XYZ in the thing's own frame, applied inside yaw and
+   *  tilt about its principal box's centre. Set when it is attached at a slot, inside or pocket it does not fit as
+   *  it stands (a sheet of paper goes into a toaster slot on edge); cleared when it is detached. */
+  rot?: Vec3;
   /** 0..1 opacity, used for fades. Undefined = 1. */
   alpha?: number;
   hidden?: boolean;

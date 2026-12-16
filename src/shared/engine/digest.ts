@@ -3,7 +3,8 @@
  * whether two runs reached the same world: position to 1 mm, yaw, tilt and part-pose angles to 0.01°, part-pose
  * offsets to 1 mm, scale and opacity to 1e-4, then the word, state, effects, attachment and the rest of what
  * a player could see differ. Digests are only compared on one engine build (any clip or rule change rightly
- * changes them), so the build's id leads the digest. Meters, `rot` and occupancy join when they exist.
+ * changes them), so the build's id leads the digest. A turn to fit an opening (`rot`) counts to 0.01°; meters
+ * and occupancy join when they exist.
  */
 import type { Entity, World } from '../types';
 import type { WorldModel } from './world';
@@ -40,6 +41,8 @@ function entity(f: Fnv, e: Entity): void {
   f.str(e.flip ? 'f' : '-');
   f.num(e.scale, FINE);
   f.num(e.tilt, CENTIDEG);
+  if (e.rot) for (const v of e.rot) f.num(v, CENTIDEG);
+  else f.str('~');
   f.num(e.alpha, FINE);
   f.str(e.hidden ? 'h' : '-');
   f.str(e.parent ?? '~');

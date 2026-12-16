@@ -1,6 +1,8 @@
 import type { Entity, PlayerState, TimeOfDay, Vec3, World } from '../types';
 import { MAX_ENTITIES, WORLD_RADIUS, worldRadius } from '../types';
-import { worldPos } from './transform';
+import { figureOfEntity, parentAnchor, worldPos } from './transform';
+import { authorSocket } from '../figure/anchors';
+import { openingRot } from '../props/units';
 import { terrainField, type TerrainField, type TerrainSpec } from '../terrain/field';
 
 export const ATTACH_MAX_DEPTH = 4;
@@ -189,16 +191,30 @@ export class WorldModel {
     child.parent = parentId;
     child.anchor = anchor;
     child.pos = [0, 0, 0];
+    this.orient(child);
     return true;
   }
 
-  /** Detach, keeping the current world position. */
+  /** Turn an attached thing to fit the opening it is in (design §2.7), or leave it unturned. */
+  orient(child: Entity): void {
+    delete child.rot;
+    const parent = child.parent ? this.entities.get(child.parent) : undefined;
+    if (!parent || !child.anchor?.startsWith('@')) return;
+    const hit = parentAnchor(parent, child.anchor.slice(1));
+    const fig = figureOfEntity(child);
+    if (!hit || !fig) return;
+    const rot = openingRot(fig, child.scale, hit.fig, parent.scale, hit.a, authorSocket(hit.fig, child.anchor.slice(1))?.yaw ?? 0);
+    if (rot) child.rot = rot;
+  }
+
+  /** Detach, keeping the current world position (and dropping a turn to fit an opening). */
   detach(id: string): void {
     const e = this.entities.get(id);
     if (!e?.parent) return;
     e.pos = this.worldPos(e);
     delete e.parent;
     delete e.anchor;
+    delete e.rot;
   }
 
   private subtreeDepth(id: string): number {
@@ -247,5 +263,5 @@ function byId(list: Entity[]): Entity[] {
 
 export function cloneEntity(e: Entity): Entity {
   // part poses change in place as they tween, so a snapshot (undo, save) gets its own copy
-  return { ...e, pos: [...e.pos], sprite: { ...e.sprite }, state: { ...e.state }, effects: [...e.effects], ...(e.pose ? { pose: structuredClone(e.pose) } : {}) };
+  return { ...e, pos: [...e.pos], sprite: { ...e.sprite }, state: { ...e.state }, effects: [...e.effects], ...(e.pose ? { pose: structuredClone(e.pose) } : {}), ...(e.rot ? { rot: [...e.rot] as Vec3 } : {}) };
 }

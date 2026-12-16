@@ -6,6 +6,7 @@ import { findPart, pieceFigure, restFacing } from '../figure/pose';
 import { reactionFor } from '../figure/anim';
 import type { Figure } from '../figure/types';
 import { v1AnchorName } from '../figure/anchors';
+import { resolveFigureWord, unitLabel } from '../props/units';
 import { apply as applyM, solve as solveFigure } from '../figure/math';
 import { hash32, makeRng } from './math';
 import type { CommandLog, LogInput } from './log';
@@ -935,7 +936,7 @@ export class Engine {
     const e: Entity = {
       id,
       word: res.word,
-      label: res.placeholder ? action.word : res.word,
+      label: res.placeholder ? action.word : unitLabel(res.word),
       sprite: { ...res.sprite },
       pos: placement.pos,
       flip: false,
@@ -959,6 +960,7 @@ export class Engine {
       this.warn('WORLD_FULL', `world is full (${this.world.size})`);
       return null;
     }
+    if (e.parent) this.world.orient(e);
     if (action.face) this.faceOnce(e, action.face, true);
     this.emit({ type: 'spawn', id: e.id });
     return e;
@@ -1048,10 +1050,8 @@ export { WorldModel } from './world';
 export type { Script } from './scheduler';
 export type { Bump } from './collide';
 
-/** A word's look and size from its code-drawn figure (for things an act spawns). */
+/** A word's look and size from its code-drawn figure (for things an act spawns): the exact figure key, then the
+ *  unit rung ("slice of cheese" is `cheese#slice`), the order the server shares (design §2.7). */
 export function resolveFromFigure(word: string): WordResolution | null {
-  const fig = getFigure(word);
-  if (!fig) return null;
-  const kind = fig.rig === 'biped' ? (fig.group === 'fantasy' ? 'humanoid' : 'human') : fig.rig === 'prop' ? 'object' : 'animal';
-  return { word, sprite: { file: null, w: 1, h: 1 }, kind, heightM: fig.heightM, solid: kind !== 'object' || fig.heightM > 0.9, huge: fig.heightM >= 12, placeholder: false };
+  return resolveFigureWord(word);
 }

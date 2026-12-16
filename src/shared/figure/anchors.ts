@@ -65,7 +65,7 @@ export interface AnchorSet {
   hash: string;
 }
 /** Bumped whenever derivation changes what it finds: cached sets with another version are stale. */
-export const ANCHORS_VERSION = 1;
+export const ANCHORS_VERSION = 2;
 
 /* ----- traits: the props (§2) a few rules depend on, supplied from outside ----- */
 
@@ -216,6 +216,8 @@ function faceCentre(b: Box, n: Vec3): Vec3 {
 }
 
 const NOT_FACE: ReadonlySet<PartKind> = new Set<PartKind>(['wing', 'fin', 'tail', 'antenna', 'sail', 'flame', 'drip']);
+/** A container's handle is what carries it, never where things are set (a bucket's top is its rim, not its bail). */
+const CARRY: ReadonlySet<PartKind> = new Set<PartKind>(['handle']);
 
 function deriveTop(c: Ctx): Draft {
   const { g } = c;
@@ -226,8 +228,10 @@ function deriveTop(c: Ctx): Draft {
   // its body, a quarter-size toaster's too)
   const tol = 0.05 * Math.max(fs[1], 1e-6);
   // wings, fins, tails, feelers, sails and flames (and the spots painted on them) are never what things are set on
+  const skip = (p: FigPart) =>
+    NOT_FACE.has(c.kind(p.name)!) || ancestorOfKind(c, p.name, NOT_FACE) || (!!c.traits.container && (CARRY.has(c.kind(p.name)!) || ancestorOfKind(c, p.name, CARRY)));
   const parts = c.fig.parts
-    .filter((p) => shown(p) && !NOT_FACE.has(c.kind(p.name)!) && !ancestorOfKind(c, p.name, NOT_FACE))
+    .filter((p) => shown(p) && !skip(p))
     .map((p) => {
       const b = g.world.get(p.name)!;
       const s = boxSize(b);
@@ -430,6 +434,44 @@ function openingDrafts(c: Ctx, socks: Draft[]): Draft[] {
   return out;
 }
 
+/**
+ * A container's rim (a `mouth` anchor), when it has no inside or slot to be filled through and nothing that opens
+ * to its inside from the side (a dresser's drawers, a cupboard's doors, a booth's curtain): on the broadest vessel part at the top of
+ * the vessel, over its middle, as wide as that part and as deep as the vessel. The vessel is the figure without its
+ * handles, lids and the like, wings and flames, held things and contents (a cup's coffee).
+ */
+const SIDE_OPENERS: ReadonlySet<PartKind> = new Set<PartKind>(['door', 'drawer', 'hatch', 'gate', 'curtain']);
+const NOT_VESSEL: ReadonlySet<PartKind> = new Set<PartKind>([...NOT_FACE, 'handle', 'held_item', 'food', 'liquid', 'cargo', 'piece', 'subject']);
+function rimDraft(c: Ctx, socks: Draft[], openings: Draft[]): Draft | null {
+  if (!c.traits.container) return null;
+  if ([...socks, ...openings].some((d) => d.type === 'inside' || d.type === 'slot' || d.type === 'mouth')) return null;
+  if (c.fig.parts.some((p) => SIDE_OPENERS.has(c.kind(p.name)!))) return null;
+  const out = (p: FigPart) => {
+    const k = c.kind(p.name);
+    return !!k && (NOT_VESSEL.has(k) || familyOf(k) === 'opener');
+  };
+  const vessel = c.fig.parts.filter((p) => shown(p) && !out(p) && !c.fig.parts.some((q) => out(q) && subtreeNames(c, q.name).includes(p.name) && q !== p));
+  if (!vessel.length) return null;
+  let vb = c.g.world.get(vessel[0].name)!;
+  for (const p of vessel.slice(1)) vb = union(vb, c.g.world.get(p.name)!);
+  const ctr = boxCentre(vb);
+  const over = (b: Box) => ctr[0] >= b.min[0] - 1e-3 && ctr[0] <= b.max[0] + 1e-3 && ctr[2] >= b.min[2] - 1e-3 && ctr[2] <= b.max[2] + 1e-3;
+  const cover = vessel.map((p) => ({ p, b: c.g.world.get(p.name)! })).filter((q) => over(q.b));
+  if (!cover.length) return null;
+  const rimY = Math.max(...cover.map((q) => q.b.max[1]));
+  const tol = 0.05 * Math.max(boxSize(vb)[1], 1e-6);
+  // the broadest solid part at the rim (a bucket's wall, not the ring rolled round its lip), else the ring
+  const near = cover.filter((q) => q.b.max[1] >= rimY - tol);
+  const solid = near.filter((q) => q.p.shape !== 'torus' && q.p.shape !== 'arc');
+  const pick = (l: typeof near) => l.reduce((a, b) => (boxSize(b.b)[0] * boxSize(b.b)[2] > boxSize(a.b)[0] * boxSize(a.b)[2] + 1e-12 ? b : a));
+  const host = pick(solid.length ? solid : near);
+  const s = boxSize(host.b);
+  const y = host.b.max[1];
+  const hc = boxCentre(host.b);
+  const across = [s[0], s[2]].sort((a, b) => a - b);
+  return { type: 'mouth', P: [hc[0], y, hc[2]], host: host.p.name, n: [0, 1, 0], ext: [across[0], across[1], y - vb.min[1]], src: 'derived' };
+}
+
 function seatDrafts(c: Ctx, top: Draft): Draft[] {
   const out: Draft[] = [];
   for (const p of topOfKinds(c, K('seat'))) {
@@ -439,8 +481,10 @@ function seatDrafts(c: Ctx, top: Draft): Draft[] {
     const slots = Math.max(1, Math.floor(s[0] / 0.45));
     out.push({ type: 'seat', P: [ctr[0], b.max[1], ctr[2]], host: p.name, n: [0, 0, 1], ext: [s[0], s[2], 0], src: 'derived', ...(slots > 1 ? { slots } : {}) });
   }
-  // a sittable thing's top is a seat when it is at a quarter of its height or more (a rock's is all of it)
-  if (c.traits.sittable && top.P[1] >= 0.25 * c.fig.heightM) {
+  // a sittable thing with no seat of its own: its top is one when it is at a quarter of its height or more (a rock's
+  // is all of it); a thing with a seat (a chair, a photo booth's stool) is sat on there
+  const ownSeat = out.length > 0 || (c.fig.sockets ?? []).some((s) => s.kind === 'seat');
+  if (c.traits.sittable && !ownSeat && top.P[1] >= 0.25 * c.fig.heightM) {
     const slots = Math.max(1, Math.floor((top.ext?.[0] ?? 0) / 0.45));
     out.push({ type: 'seat', P: top.P, host: top.host, n: [0, 0, 1], ext: top.ext, src: 'derived', ...(slots > 1 ? { slots } : {}) });
   }
@@ -949,7 +993,9 @@ export function deriveAnchors(fig: Figure, traits: AnchorTraits = traitsOf(fig))
   const c: Ctx = { fig, g, kind: (n) => tags.get(n)?.kind, part, kids, drafts: [], traits };
   const top = deriveTop(c);
   const socks = socketDrafts(c);
-  const derived: Draft[] = [deriveBase(c), top, ...openingDrafts(c, socks), ...seatDrafts(c, top), ...standDrafts(c), ...mechanismDrafts(c), ...bodyDrafts(c)];
+  const openings = openingDrafts(c, socks);
+  const rim = rimDraft(c, socks, openings);
+  const derived: Draft[] = [deriveBase(c), top, ...openings, ...(rim ? [rim] : []), ...seatDrafts(c, top), ...standDrafts(c), ...mechanismDrafts(c), ...bodyDrafts(c)];
   const merged = merge(c, socks, derived);
   const list = nameAll(c, merged)
     .map((d) => toAnchor(c, d))
