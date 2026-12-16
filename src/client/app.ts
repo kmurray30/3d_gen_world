@@ -344,15 +344,20 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     );
   }
 
+  /** A point of the window in normalised device coords. */
+  const ndc = (x: number, y: number): [number, number] => [(x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1];
   const desktop = new DesktopInput(canvas);
   desktop.onLockedClick = () => {
+    // the crosshair, in the middle of the view, is never on your own hands (their stance keeps the middle clear), so
+    // neither this nor the crosshair's target, every frame, spends the milliseconds looking for them
     const hit = scene.pickPart(0, 0);
     if (hit) engine.poke(hit.id, hit.piece);
   };
   desktop.onFreeClick = (x, y) => {
-    // poke whatever was clicked (the piece of it, on a paper puppet), then lock the pointer so the click also
-    // starts looking around
-    const hit = scene.pickPart((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
+    // poke whatever was clicked (the piece of it, on a paper puppet; nothing on your own hands in first person, drawn
+    // over what they hide), then lock the pointer so the click also starts looking around
+    const [nx, ny] = ndc(x, y);
+    const hit = scene.handsCover(nx, ny) ? null : scene.pickPart(nx, ny);
     if (hit) engine.poke(hit.id, hit.piece);
     return false;
   };
@@ -407,7 +412,11 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
 
   if (touch) {
     touch.onTap = (x, y) => {
-      const hit = scene.pickPart((x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1);
+      const [nx, ny] = ndc(x, y);
+      // a tap on your own hands (first person, drawn over what they hide) is on them: nothing is poked, and the
+      // target stays what it was
+      if (scene.handsCover(nx, ny)) return;
+      const hit = scene.pickPart(nx, ny);
       const id = hit?.id ?? null;
       if (hit) engine.poke(hit.id, hit.piece);
       const e = id ? engine.world.get(id) : undefined;
