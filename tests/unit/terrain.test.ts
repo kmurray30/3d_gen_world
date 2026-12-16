@@ -126,7 +126,8 @@ describe('village generator', () => {
 describe('engine on terrain', () => {
   it('spawns and walks things on the ground, keeps them out of the water and lands drops on the slope', () => {
     const world = villageWorld('t', resolve, noDecals, 42, 0);
-    const engine = new Engine(world, 3);
+    const engine = new Engine(world);
+    engine.fixedStep = true;
     const w = engine.world;
     w.player.pos = [0, w.ground(0, 0), 0];
     engine.run([spawn('dog_9', 'dog', { rel: 'far' }, {}, 'animal', 0.6)]);

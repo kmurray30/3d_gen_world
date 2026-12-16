@@ -6,6 +6,9 @@
  *
  * The cars stay round the player: one that falls far behind (well out of sight) is moved to a lane ahead of you,
  * also out of sight, so the streets near you are always busy. Headless (no DOM): tests step it directly.
+ *
+ * Cars and their riders are one client's own (`local`): they live in the engine's world so commands and clicks can
+ * reach them here, but they stay out of the world digest, placement, idle life's shared turns and the log.
  */
 import type { Engine } from '../shared/engine/index';
 import type { Entity, Kind, SpriteRef, Vec3 } from '../shared/types';
@@ -1134,9 +1137,11 @@ export class Traffic {
     this.engine.run([{ op: 'say', id: c.id, text, dur: 1.2 }], `traffic_say_${this.engine.nextKey()}`);
   }
 
-  /** Someone standing in the road steps off it, to the kerb on the car's right. */
+  /** Someone of traffic's own standing in the road steps off it, to the kerb on the car's right. The world's own
+   *  people and animals are not moved by a client's traffic (that would make worlds differ by client): the car
+   *  honks and waits for them. */
   private stepAside(c: TrafficCar, p: Entity): void {
-    if (this.engine.scheduler.isClaimed(p.id, 'xz') || !this.grounded(p)) return;
+    if (!p.local || this.engine.scheduler.isClaimed(p.id, 'xz') || !this.grounded(p)) return;
     const hx = Math.sin(c.heading),
       hz = Math.cos(c.heading);
     const lane = c.route.find(isLane);
@@ -1226,6 +1231,7 @@ export class Traffic {
     const id = eng.uniqueId(`traffic_${this.serial++}`);
     const e = makeEntity({ id, word, kind: 'object', heightM: fig.heightM, pos: [0, 0, 0] }, (w, k) => this.sprite(w, k) ?? defaultSprite(k), eng.time);
     e.state = { traffic: true, stay: true };
+    e.local = true;
     const c = this.newCar(e, fig);
     const vd = this.viewDistance(e);
     const spot = start ? (this.findSpot(c, 8, vd + 100) ?? this.findSpot(c, 0, Infinity)) : this.findSpot(c, vd + 10, vd + 110);
@@ -1298,6 +1304,7 @@ export class Traffic {
       const re = makeEntity({ id: rid, word, kind: 'human', heightM: f.heightM * fit, pos: [0, 0, 0] }, (w, kd) => this.sprite(w, kd) ?? defaultSprite(kd), eng.time);
       re.scale = Math.round(fit * 100) / 100;
       re.state = { traffic: true, stay: true };
+      re.local = true;
       if (!eng.world.add(re)) break;
       eng.world.attach(rid, c.id, `@${seats[k].socket}`);
       c.riders.push({
@@ -1667,18 +1674,25 @@ export function seatSpots(fig: Figure): Array<{ socket: string; delta: Vec3 }> {
   return out.map(({ socket, delta }) => ({ socket, delta }));
 }
 
+/** Whether this client draws the pictures look, where a car's seats are not drawn. */
+let picturesLook = false;
+export function setTrafficLook(pictures: boolean): void {
+  picturesLook = pictures;
+}
+
 /**
  * Riders in made-up seats (the back row) turn with their vehicle: their offset from the real seat is turned the way
- * it faces. In the sprites look a seat is not drawn (they would stand on the roof), so they hide.
+ * it faces. In the pictures look a seat is not drawn (they would sit inside the car's picture), so traffic's own
+ * riders hide.
  */
 export function placeRiders(engine: Engine, e: Entity, fig: Figure, riders: Rider[]): void {
-  const drawn = figureOfEntity(e) !== null;
+  const drawn = figureOfEntity(e) !== null && !picturesLook;
   const a = (restFacing(e, fig) * Math.PI) / 180;
   const k = e.scale;
   for (const r of riders) {
     const re = engine.world.get(r.id);
     if (!re || re.parent !== e.id) continue;
-    re.hidden = !drawn;
+    if (re.local) re.hidden = !drawn;
     if (r.delta[0] || r.delta[1] || r.delta[2])
       re.pos = [(r.delta[0] * Math.cos(a) + r.delta[2] * Math.sin(a)) * k, r.delta[1] * k, (-r.delta[0] * Math.sin(a) + r.delta[2] * Math.cos(a)) * k];
   }

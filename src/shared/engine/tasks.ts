@@ -192,7 +192,7 @@ class MoveTask extends BaseTask {
       this.attachOnArrive = to.rel === 'on';
       this.dest = this.chaseDest();
     } else {
-      const p = resolvePlace(to, this.engine.world, { id: e.id, radius: footprintRadius(e), heightM: renderHeight(e) }, this.engine.rng);
+      const p = resolvePlace(to, this.engine.world, { id: e.id, radius: footprintRadius(e), heightM: renderHeight(e) }, this.engine.rngFor('move', e.id));
       this.dest = p.pos;
       if (to.of === 'player' && to.rel === 'at') {
         this.dest = stopAtEdge(e.pos, [this.engine.world.player.pos[0], 0, this.engine.world.player.pos[2]], 0.35, footprintRadius(e), 0.3);
@@ -288,7 +288,7 @@ class MoveTask extends BaseTask {
       w.attach(e.id, this.chase.id, 'top');
     } else if (w.heightAboveGround(e) <= 0.05) {
       e.pos[1] = w.ground(e.pos[0], e.pos[2]);
-      resolveOverlap(w, e, this.engine.rng);
+      resolveOverlap(w, e, this.engine.rngFor('overlap', e.id));
     }
     delete tr.walk;
     if (this.action.face) this.engine.faceOnce(e, this.action.face);
@@ -386,7 +386,7 @@ export class FallTask extends BaseTask {
     e.pos[2] += this.vz * dt;
     const exclude = new Set([e.id, ...this.engine.descendants(e.id)]);
     if (this.popFrom) exclude.add(this.popFrom);
-    const support = supportAt(w, e.pos[0], e.pos[2], exclude);
+    const support = supportAt(w, e.pos[0], e.pos[2], exclude, Infinity, e.local);
     if (e.pos[1] <= support.y) {
       e.pos[1] = support.y;
       this.vy = this.vx = this.vz = 0;
@@ -396,7 +396,7 @@ export class FallTask extends BaseTask {
         const rel: Vec3 = [e.pos[0] - parent.pos[0], 0, e.pos[2] - parent.pos[2]];
         if (w.attach(e.id, parent.id, 'top')) e.pos = rel;
       } else {
-        resolveOverlap(w, e, this.engine.rng);
+        resolveOverlap(w, e, this.engine.rngFor('overlap', e.id));
       }
       this.engine.emit({ type: 'land', id: e.id, on: support.id, height: support.y });
     }
@@ -912,7 +912,7 @@ function effectTask(action: EffectAction, engine: Engine): Task {
           if (!e.effects.includes(action.name)) e.effects.push(action.name);
         }
       } else {
-        const p = action.at ? resolvePlace(action.at, w, { radius: 0.3, heightM: 1 }, engine.rng) : null;
+        const p = action.at ? resolvePlace(action.at, w, { radius: 0.3, heightM: 1 }, engine.rngFor('effect')) : null;
         pos = p ? p.pos : [w.player.pos[0] - Math.sin(w.player.yaw) * 3, 0, w.player.pos[2] - Math.cos(w.player.yaw) * 3];
       }
       engine.emit({ type: 'effect', key, name: action.name, id: action.id, pos, dur: action.loop ? undefined : dur, loop: action.loop });

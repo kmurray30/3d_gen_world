@@ -75,6 +75,9 @@ export interface Entity {
   look?: 'sprite' | 'paper' | 'origami' | 'toon' | 'cel';
   /** Code-drawn things: parts moved away from their rest pose (a door left open, a propeller spinning). */
   pose?: Record<string, PartPose>;
+  /** One client's own thing (traffic and its riders, you at the wheel): never shared, so it stays out of the world
+   *  digest, placement, idle life and the world's cap, and inputs on it are not logged. */
+  local?: boolean;
 }
 
 export interface PlayerState {
@@ -96,7 +99,8 @@ export interface World {
   createdAt: number;
   /** Which starter layout this world began as (reset restores it); undefined = the meadow. */
   preset?: string;
-  /** Seed the preset was generated from, so reset rebuilds the same village. */
+  /** Seed the preset was generated from, so reset rebuilds the same village. It also seeds every random stream
+   *  of the engine (else `hash32(slug)` does), so replaying a command log on this world draws the same numbers. */
   seed?: number;
   /** Hills, water, roads; undefined = the flat meadow. */
   terrain?: TerrainSpec;

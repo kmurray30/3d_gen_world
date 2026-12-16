@@ -6,8 +6,6 @@ import { Engine, type EngineEvent } from '../../src/shared/engine/index';
 import { getFigure, registerFigure } from '../../src/shared/figure/items';
 import { partOverrides, restFacing, socketOffset, subtree } from '../../src/shared/figure/pose';
 import { A, withAct } from '../../src/shared/figure/act';
-import { setFiguresDrawn } from '../../src/shared/engine/transform';
-import { visibility } from '../../src/shared/engine/facing';
 import { who } from '../../src/shared/figure/accessories';
 import { Animator } from '../../src/shared/figure/anim';
 import type { Entity, World } from '../../src/shared/types';
@@ -24,7 +22,8 @@ function thing(id: string, word: string, pos: [number, number, number], yaw = 0)
 
 function world(...entities: Entity[]): Engine {
   const w: World = { slug: 't', rev: 1, player: { pos: [0, 0, 6], yaw: 0, pitch: 0 }, entities, createdAt: 0 };
-  const e = new Engine(w, 3);
+  const e = new Engine(w);
+  e.fixedStep = true;
   e.idle.enabled = false;
   return e;
 }
@@ -237,18 +236,5 @@ describe('acts, movers, sockets and pieces', () => {
     const m = e.world.get('m')!;
     expect(m.word).toBe('bus');
     expect(Math.round(restFacing(m, getFigure('bus')!) - before) % 360).toBe(0);
-  });
-
-  it('switching to a flat look stands each cutout so the player can see it', () => {
-    // a bus that drove straight away from the player in cel: its plane points at the player, edge-on
-    const e = world({ ...thing('b', 'bus', [0, 0, -12], 270) });
-    expect(visibility(e.world.get('b')!.yaw!, e.world.get('b')!.pos, e.world.player.pos)).toBeLessThan(0.1);
-    setFiguresDrawn(true, false);
-    try {
-      e.flattenFacings();
-    } finally {
-      setFiguresDrawn(true, true);
-    }
-    expect(visibility(e.world.get('b')!.yaw!, e.world.get('b')!.pos, e.world.player.pos)).toBeGreaterThan(0.55);
   });
 });

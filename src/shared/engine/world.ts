@@ -47,7 +47,7 @@ export class WorldModel {
     this.rev = world.rev;
     this.createdAt = world.createdAt;
     this.player = { pos: [...world.player.pos], yaw: world.player.yaw, pitch: world.player.pitch };
-    for (const e of world.entities) this.entities.set(e.id, cloneEntity(e));
+    for (const e of byId(world.entities)) this.entities.set(e.id, cloneEntity(e));
     // a made world bigger than the cap (the town) still has room for what its things make (toast, a dropped slice)
     this.cap = world.entities.length > MAX_ENTITIES ? world.entities.length + 400 : MAX_ENTITIES;
     this.preset = world.preset;
@@ -110,8 +110,16 @@ export class WorldModel {
     return this.entities.size;
   }
 
+  /** How many shared (not local) things there are. */
+  sharedSize(): number {
+    let n = 0;
+    for (const e of this.entities.values()) if (!e.local) n++;
+    return n;
+  }
+
+  /** Add a thing (false when its id is taken or the world is full; one client's own things don't fill it). */
   add(e: Entity): boolean {
-    if (this.entities.has(e.id) || this.entities.size >= this.cap) return false;
+    if (this.entities.has(e.id) || (!e.local && this.sharedSize() >= this.cap)) return false;
     this.entities.set(e.id, e);
     return true;
   }
@@ -217,7 +225,7 @@ export class WorldModel {
     this.loads++;
     this.entities.clear();
     this.transient.clear();
-    for (const e of world.entities) this.entities.set(e.id, cloneEntity(e));
+    for (const e of byId(world.entities)) this.entities.set(e.id, cloneEntity(e));
     this.player.pos = [...world.player.pos];
     this.player.yaw = world.player.yaw;
     this.player.pitch = world.player.pitch;
@@ -228,6 +236,12 @@ export class WorldModel {
     if (JSON.stringify(world.terrain ?? null) !== JSON.stringify(this.terrainSpec ?? null)) this.setTerrain(world.terrain);
     this.ensureYaw();
   }
+}
+
+/** A world's things in id order: the order the model keeps them in, so iterating them never depends on the order a
+ *  save listed them in (later additions follow in the order they happen, the same in every replay). */
+function byId(list: Entity[]): Entity[] {
+  return [...list].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 export function cloneEntity(e: Entity): Entity {

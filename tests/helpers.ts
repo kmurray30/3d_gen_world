@@ -24,14 +24,15 @@ export function meadowWorld(): World {
   return starterWorld('t', (_w, kind) => defaultSprite(kind), 0);
 }
 
-/** An engine with idle life off, so long ticks in tests stay deterministic; idle tests switch it on. */
+/** An engine on the fixed logic step, with idle life off so long ticks stay simple; idle tests switch it on. */
 export function makeEngine(world: World = emptyWorld(), idle = false): Engine {
-  const engine = new Engine(world, 7);
+  const engine = new Engine(world);
+  engine.fixedStep = true;
   engine.idle.enabled = idle;
   return engine;
 }
 
-/** Advance the engine in fixed steps. */
+/** Let `seconds` of frames of `step` seconds pass (the engine runs its fixed steps in them). */
 export function tick(engine: Engine, seconds: number, step = 1 / 60): void {
   const n = Math.ceil(seconds / step);
   for (let i = 0; i < n; i++) engine.update(step);

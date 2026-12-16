@@ -8,6 +8,7 @@
  */
 import type { Engine } from '../shared/engine/index';
 import type { Entity, Kind, SpriteRef, Vec3 } from '../shared/types';
+import type { ResolvedStep } from '../shared/schema';
 import { PLAYER_RADIUS } from '../shared/types';
 import type { Figure } from '../shared/figure/types';
 import type { CameraPose } from './app/camera';
@@ -227,6 +228,8 @@ export class DriveController {
       const you = makeEntity({ id: this.engine.uniqueId('driving_you'), word, kind: 'human', heightM: yf.heightM, pos: [0, 0, 0] }, (wd, k) => this.opts.sprite?.(wd, k) ?? defaultSprite(k), this.engine.time);
       you.label = 'you';
       you.state = { stay: true, you: true };
+      // you at the wheel are this client's own (the shared player is where the log says)
+      you.local = true;
       if (w.add(you) && w.attach(you.id, id, `@${seat}`)) car.you = you.id;
       else w.remove(you.id);
     }
@@ -317,8 +320,10 @@ export class DriveController {
     // made smaller to fit under the roof: their own size again
     if (p.state.traffic === true) standUp(p);
     const spot = this.besideSpot(car, fig, seat, p, true);
+    // (the world's own driver getting out is the player's doing, so it is logged; traffic's own is this client's)
+    const run = (steps: ResolvedStep[], id: string) => (p.local ? this.engine.run(steps, id) : this.engine.runInput(steps));
     if (!spot) {
-      this.engine.run([{ op: 'par', do: [{ op: 'effect', name: 'sparkle', id: p.id, dur: 0.8 }, { op: 'remove', id: p.id, how: 'pop' }] }], `drive_pop_${this.engine.nextKey()}`);
+      run([{ op: 'par', do: [{ op: 'effect', name: 'sparkle', id: p.id, dur: 0.8 }, { op: 'remove', id: p.id, how: 'pop' }] }], `drive_pop_${this.engine.nextKey()}`);
       return;
     }
     p.pos = [spot[0], w.ground(spot[0], spot[2]), spot[2]];
@@ -326,7 +331,7 @@ export class DriveController {
     p.yaw = Math.round((Math.atan2(spot[0] - car.pos[0], spot[2] - car.pos[2]) * 180) / Math.PI);
     p.state = { ...p.state, wander: true, stay: true };
     delete p.state.traffic;
-    this.engine.run([{ op: 'par', do: [{ op: 'anim', id: p.id, name: 'hop', times: 1 }, { op: 'say', id: p.id, text: 'Hey! My car!', dur: 1.6 }] }], `drive_out_${this.engine.nextKey()}`);
+    run([{ op: 'par', do: [{ op: 'anim', id: p.id, name: 'hop', times: 1 }, { op: 'say', id: p.id, text: 'Hey! My car!', dur: 1.6 }] }], `drive_out_${this.engine.nextKey()}`);
   }
 
   /** Someone the car runs into leaps aside, off its path, to whichever side they are on. */
@@ -338,10 +343,10 @@ export class DriveController {
     const tx = o.pos[0] - hz * k + hx * 1.5, tz = o.pos[2] + hx * k + hz * 1.5;
     const w = this.engine.world;
     const human = o.kind !== 'animal';
-    this.engine.run(
-      [{ op: 'par', do: [{ op: 'move', id: o.id, to: { rel: 'near', of: 'player', height: 'ground' }, speed: 'run', style: 'hop', dest: [tx, w.ground(tx, tz), tz] }, { op: 'say', id: o.id, text: human ? 'Whoa!' : '!!', dur: 1 }] }],
-      `drive_dodge_${this.engine.nextKey()}`,
-    );
+    const steps: ResolvedStep[] = [{ op: 'par', do: [{ op: 'move', id: o.id, to: { rel: 'near', of: 'player', height: 'ground' }, speed: 'run', style: 'hop', dest: [tx, w.ground(tx, tz), tz] }, { op: 'say', id: o.id, text: human ? 'Whoa!' : '!!', dur: 1 }] }];
+    // the player's driving made the world's own people leap: logged, like any of the player's doing
+    if (o.local) this.engine.run(steps, `drive_dodge_${this.engine.nextKey()}`);
+    else this.engine.runInput(steps);
   }
 
   /** Things within r of a point (for collisions), leaving some out. */
@@ -479,7 +484,7 @@ export class DriveController {
         const o = w.get(b.id);
         if (o && !b.blocked && (o.kind === 'human' || o.kind === 'humanoid' || o.kind === 'animal')) this.dodge(o, x, z, hx, hz, c.hw);
       }
-      this.engine.rules.bumps(bumps.filter((b) => b.blocked));
+      this.engine.bump(bumps.filter((b) => b.blocked));
     }
     // on the ground (up kerbs and onto patios at once, down off them falling)
     let y = e.pos[1];
@@ -491,9 +496,8 @@ export class DriveController {
       c.vy = 0;
     }
     c.v = v;
-    e.pos = [x, y, z];
-    e.yaw = (c.heading * 180) / Math.PI + (c.fig.view === 'side' ? 90 : 0);
-    e.flip = false;
+    // where driving put it: an input, like the player's own position
+    this.engine.vehicle(e.id, [x, y, z], (c.heading * 180) / Math.PI + (c.fig.view === 'side' ? 90 : 0));
     placeRiders(this.engine, e, c.fig, c.riders);
     // you ride along
     const p = w.player;

@@ -14,7 +14,6 @@ import * as THREE from 'three';
 import '../../shared/figure/catalog/index';
 import type { Entity, Vec3, World } from '../../shared/types';
 import { Engine, resolveFromFigure, type EngineEvent } from '../../shared/engine/index';
-import { setFiguresDrawn } from '../../shared/engine/transform';
 import { massClassFor } from '../../shared/engine/sizing';
 import { getFigure } from '../../shared/figure/items';
 import type { Figure } from '../../shared/figure/types';
@@ -45,8 +44,6 @@ export async function startAnimViewer(canvas: HTMLCanvasElement, hudRoot: HTMLEl
   document.title = 'Animations - Paper World';
   const config = await fetchConfig().catch(() => null);
   if (config?.needsPasscode && !config.authed) await askPasscode(hudRoot);
-  // every thing here is a code-drawn model, solid (it faces the way its yaw says)
-  setFiguresDrawn(true, true);
   const words = new WordIndex();
   // a rating of a click past the end of a word's act (the act has since lost entries) is left out everywhere
   const ratings = new RatingStore((w) => words.clicks(w));
@@ -326,7 +323,7 @@ export class AnimViewer {
       };
       world.entities.push(e);
     }
-    const engine = new Engine(world, 1);
+    const engine = new Engine(world);
     engine.idle.enabled = false;
     engine.on((ev) => this.onEvent(ev, gen));
     this.engine = engine;

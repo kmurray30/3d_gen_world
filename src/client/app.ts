@@ -4,7 +4,6 @@ import '../shared/figure/catalog/index';
 import type { TimeOfDay, World } from '../shared/types';
 import { TIMES_OF_DAY } from '../shared/types';
 import { Engine } from '../shared/engine/index';
-import { setFiguresDrawn } from '../shared/engine/transform';
 import { resolveStepsLocally } from '../shared/engine/resolve-local';
 import { DevConsole } from './ui/dev-console';
 import { compactWorld, fetchConfig, streamNdjson, type ClientConfig } from './net/api';
@@ -25,7 +24,7 @@ import { WorldsPanel } from './ui/worlds-panel';
 import { createWorld, displayName, goToWorld, lastWorld, listWorlds, presetWorldSlug, recordVisit, rememberPresetWorld, takeFreshFlag } from './app/worlds';
 import { GameSounds } from './audio/sounds';
 import { SOUND_MODES } from './audio/mixer';
-import { Traffic } from './traffic';
+import { Traffic, setTrafficLook } from './traffic';
 import { DriveButton, DriveController, drawDistance, driveInput, townSprites } from './drive';
 
 declare global {
@@ -119,7 +118,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   const slug = world.slug;
   let targetId: string | undefined;
   let busy = false;
-  const engine = new Engine(world, Date.now() & 0xffff);
+  // seeded by the world (its seed, else its slug), so every client of a world draws the same random numbers
+  const engine = new Engine(world);
   sounds = new GameSounds(engine);
   const store = new WorldStore(engine, world, {
     onSaved: () => (atlas ? undefined : recordVisit(slug, engine.world.size)),
@@ -190,10 +190,9 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   rig.setMode(settings.mode, engine.world.player);
   scene.fadeWalls = settings.fade;
   scene.look = atlas && settings.look === 'sprites' ? 'cel' : settings.look;
-  const solidLook = () => scene.look !== 'sprites' && scene.look !== 'paper';
-  setFiguresDrawn(scene.look !== 'sprites', solidLook());
-  // opened in a flat look: stand every cutout so it reads from here (a world saved in cel faces where things walked)
-  if (!solidLook()) engine.flattenFacings();
+  // the look is drawing only: the engine simulates the same models in every look (riders in a car's seats hide
+  // in the pictures look, which draws no seats)
+  setTrafficLook(scene.look === 'sprites');
   const LOOK_NAMES = { sprites: 'sprites', paper: 'paper', origami: 'origami', toon: '3D', cel: 'cel' } as const;
   const refreshViewLabels = () => {
     const sound = sounds!.mixer.soundMode;
@@ -201,10 +200,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     saveViewSettings({ mode: rig.mode, angle: rig.angle, fade: scene.fadeWalls, look: scene.look });
   };
   const cycleLook = () => {
-    const wasSolid = solidLook();
     scene.look = LOOKS[(LOOKS.indexOf(scene.look) + 1) % LOOKS.length];
-    setFiguresDrawn(scene.look !== 'sprites', solidLook());
-    if (wasSolid && !solidLook()) engine.flattenFacings();
+    setTrafficLook(scene.look === 'sprites');
     hud.toast(
       scene.look === 'sprites'
         ? 'Look: the original sprites.'
@@ -224,7 +221,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   const cycleTime = () => {
     const order: TimeOfDay[] = ['day', 'sunset', 'night', 'dawn'];
     const next = order[(order.indexOf(engine.world.sky) + 1) % order.length];
-    engine.world.sky = next;
+    engine.setSky(next);
     store.markDirty();
     hud.toast(next === 'night' ? 'Night falls. Lamps and windows light up.' : `It is ${next === 'day' ? 'daytime' : next}.`, 'info', 1800);
     refreshViewLabels();
@@ -259,7 +256,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   const onCommand = (text: string) => {
     store.pushUndo();
     sounds?.ui('send');
-    return runStream(`/api/worlds/${slug}/command`, { command: text, context: compactWorld(engine.world, targetId, 40, rigOf) }, 'thinking...');
+    return runStream(`/api/worlds/${slug}/command`, { command: text, context: compactWorld(engine.world, targetId, 40, rigOf) }, 'thinking...', text);
   };
   const onUndo = async () => {
     if (busy) {
@@ -281,7 +278,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       hud.toast(location.href, 'info', 6000);
     }
   };
-  const runStream = async (url: string, body: unknown, label: string) => {
+  /** A command's (or a hand-written script's) stream: its steps go into one script as they arrive. */
+  const runStream = async (url: string, body: unknown, label: string, text?: string) => {
     if (busy) {
       hud.toast('Still working on the last one...', 'info', 1500);
       return;
@@ -289,7 +287,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     busy = true;
     hud.setBusy(true);
     hud.setStatus(label);
-    const script = engine.open();
+    const script = engine.open(undefined, text);
     let count = 0;
     try {
       await streamNdjson(url, body, (ev) => {

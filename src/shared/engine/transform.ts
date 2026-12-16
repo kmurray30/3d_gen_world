@@ -5,29 +5,21 @@ import { figureFor } from '../figure/items';
 import { socketOffset } from '../figure/pose';
 import type { Figure } from '../figure/types';
 
-/** The code-drawn figure an entity shows as (null for buildings, forced sprites and words without one). */
-let figuresDrawn = true;
-let figuresSolid = true;
 /**
- * The client says whether code-drawn models are shown, and whether they are solid (3D, cel and origami) or
- * flat (paper cutouts). In the sprites Look things are pictures: a model's acts, part poses and sockets would not show, so the
- * engine treats them as the drawings they are. Flat things turn their plane to stay readable; solid models just
- * face where they go.
+ * A thing the engine simulates as a solid model: its yaw is simply the way it faces (no turning its face to the
+ * viewer). The viewer's Look is drawing only (decision 12): every client simulates the same models, and the paper
+ * look turns its cutouts to read from the camera as it draws them. Only a look of the thing's own (the visuals
+ * demo's rows, shared like the rest of it) makes a flat cutout of it here.
  */
-export function setFiguresDrawn(on: boolean, solid = on): void {
-  figuresDrawn = on;
-  figuresSolid = on && solid;
-}
-
-/** A thing drawn as a solid model: its yaw is simply the way it faces (no turning its face to the viewer). */
 export function isSolidFigure(e: Entity): boolean {
   if (!figureOfEntity(e)) return false;
-  // a thing with a look of its own (the visuals demo's rows) goes by that
-  return e.look ? e.look !== 'paper' : figuresSolid;
+  return e.look !== 'paper';
 }
 
+/** The code-drawn figure an entity is simulated as (null for buildings, things forced to be pictures and words
+ *  without one), whatever Look a client draws it in. */
 export function figureOfEntity(e: Entity): Figure | null {
-  if (e.structure || e.look === 'sprite' || (!figuresDrawn && !e.look)) return null;
+  if (e.structure || e.look === 'sprite') return null;
   // the same lookup the client draws with (a "pony" is drawn as the horse, so it moves as the horse)
   return figureFor(e.word);
 }

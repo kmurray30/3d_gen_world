@@ -10,13 +10,14 @@ import * as THREE from 'three';
 import type { Entity, Vec3 } from '../../../shared/types';
 import type { Figure } from '../../../shared/figure/types';
 import { Animator, type Expr, type Pose } from '../../../shared/figure/anim';
-import { flipFor, lerpAngle, yawAlong } from '../../../shared/engine/facing';
+import { faceViewer, flipFor, lerpAngle, visibleYaw, yawAlong } from '../../../shared/engine/facing';
+import { hash32, makeRng } from '../../../shared/engine/math';
 import { PaperFigure } from './paper';
 import type { GroundView } from '../sprites';
 import { ToonFigure } from './toon';
 import { CelFigure, sculptFor, unwantSculpt } from './cel';
 import { celShadowTexture } from '../textures';
-import { applyOverrides, partOverrides } from '../../../shared/figure/pose';
+import { applyOverrides, partOverrides, restFacing } from '../../../shared/figure/pose';
 
 export type FigureStyle = 'paper' | 'origami' | 'toon' | 'cel';
 const DEG = Math.PI / 180;
@@ -78,6 +79,11 @@ export class FigureView {
   seated = false;
   /** The engine is walking it: 'face' turns the model to where it goes, 'keep' holds its facing (a step aside). */
   walk: 'face' | 'keep' | undefined = undefined;
+  /** Set by the scene each frame for a thing the engine simulates as a solid model but the paper look draws: where
+   *  the camera is, so its cutout can turn to read from there (null: stand in the entity's own plane). */
+  camPos: Vec3 | null = null;
+  /** The paper look: the plane a solid-simulated thing's cutout stands in, and the yaw it was worked out for. */
+  private plane: { yaw: number; flip: boolean; from: number | undefined; fromFlip: boolean } | null = null;
   private hipDrop: number | null = null;
   private wasTurned = false;
 
@@ -120,7 +126,8 @@ export class FigureView {
     /** Its outlines' thickness, times this (the first-person arms, a hand's breadth from the eye, draw them thin). */
     readonly inkScale = 1,
   ) {
-    this.animator = new Animator(fig);
+    // its idle loop and blinks start where its id says: the same on every screen
+    this.animator = new Animator(fig, makeRng(hash32(id, 'animator')));
     if (style === 'paper') {
       this.paper = new PaperFigure(fig, id);
       this.inner.add(this.paper.group);
@@ -179,6 +186,27 @@ export class FigureView {
       pose.j[`shin${s}`] = [shin[0] + 88, shin[1], shin[2]];
     }
     pose.root = [pose.root[0], pose.root[1] - this.hipDrop, pose.root[2]];
+  }
+
+  /**
+   * The paper look draws a thing the engine simulates as a solid model (its yaw is the way it faces) as a cutout
+   * that reads from the camera: walking, its plane holds the way it goes, turned just enough to be seen and
+   * mirrored to face ahead; otherwise it stands across the way it faces, turned just enough to be seen, and keeps
+   * that plane until the engine turns it (so you can walk round a cutout and see its edge).
+   */
+  private flatPlane(e: Entity, pos: Vec3, cam: Vec3, dt: number): [number, boolean] {
+    if (this.walk === 'face' && this.speed > 0.15 && this.dir) {
+      const l = Math.hypot(this.dir[0], this.dir[1]);
+      const dx = this.dir[0] / l, dz = this.dir[1] / l;
+      const want = faceViewer(visibleYaw(yawAlong(dx, dz), pos, cam, 0.6), pos, cam);
+      const yaw = this.plane ? lerpAngle(this.plane.yaw, want, Math.min(1, dt * 8)) : want;
+      this.plane = { yaw, flip: flipFor(yaw, dx, dz), from: e.yaw, fromFlip: e.flip };
+    } else if (!this.plane || this.plane.from !== e.yaw || this.plane.fromFlip !== e.flip) {
+      const f = restFacing(e, this.fig);
+      const yaw = faceViewer(visibleYaw(this.fig.view === 'side' ? f + 90 : f, pos, cam, 0.6), pos, cam);
+      this.plane = { yaw, flip: this.fig.view === 'side' ? flipFor(yaw, Math.sin(f * DEG), Math.cos(f * DEG)) : e.flip, from: e.yaw, fromFlip: e.flip };
+    }
+    return [this.plane.yaw, this.plane.flip];
   }
 
   private scaleOf(e: Entity): number {
@@ -244,7 +272,7 @@ export class FigureView {
       // on paper the cutout stands along its flight path, mirrored to face the way it flies
       yawDeg = yawAlong(flyDir[0], flyDir[1]);
       flip = flipFor(yawDeg, flyDir[0], flyDir[1]);
-    }
+    } else if (this.paper && this.camPos) [yawDeg, flip] = this.flatPlane(e, pos, this.camPos, dt);
     // bank into turns: lean toward the centre of the circle
     this.bank += ((orbit ? -18 : 0) - this.bank) * Math.min(1, dt * 3);
     if (this.paper) {

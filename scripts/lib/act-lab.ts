@@ -74,7 +74,9 @@ export interface ActRun {
 export function runAct(fig: Figure, perClick = 0, frame?: (engine: Engine, label: string) => void): ActRun {
   registerFigure(fig);
   const world: World = { slug: 'lab', rev: 1, player: { pos: [0, 0, Math.max(4, fig.halfD * 3 + 3)], yaw: 0, pitch: 0 }, entities: [entityFor(fig)], createdAt: 0 };
-  const engine = new Engine(world, 7);
+  const engine = new Engine(world);
+  // the validation harness runs the fixed logic step, as the server does
+  engine.fixedStep = true;
   engine.idle.enabled = false;
   const events: string[] = [];
   engine.on((ev) => {

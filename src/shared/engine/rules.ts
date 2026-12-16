@@ -45,7 +45,7 @@ export class Rules {
 
   private react(e: Entity, b: Bump): void {
     const moving = this.engine.scheduler.isClaimed(e.id, 'xz');
-    const rng = this.engine.rng;
+    const rng = this.engine.rngFor('bump', e.id);
     const pick = (arr: string[]) => arr[Math.floor(rng() * arr.length)];
     switch (e.massClass) {
       case 'animal':

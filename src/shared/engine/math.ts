@@ -57,7 +57,18 @@ export function rotateY(v: Vec3, rad: number): Vec3 {
   return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
 }
 
-/** Deterministic PRNG (mulberry32) so placement is reproducible in tests. */
+/** FNV-1a (32-bit, over UTF-16 code units) of the parts, each told apart by a separator: seeds, keys, digests. */
+export function hash32(...parts: Array<string | number>): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < parts.length; i++) {
+    if (i) h = Math.imul(h ^ 0x1f, 0x01000193);
+    const s = String(parts[i]);
+    for (let j = 0; j < s.length; j++) h = Math.imul(h ^ s.charCodeAt(j), 0x01000193);
+  }
+  return h >>> 0;
+}
+
+/** Deterministic PRNG (mulberry32): every random draw the engine makes comes from one of these. */
 export function makeRng(seed = 1): () => number {
   let a = seed >>> 0;
   return () => {

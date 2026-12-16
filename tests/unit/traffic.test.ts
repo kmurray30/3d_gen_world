@@ -6,7 +6,6 @@ import { Traffic, seatSpots, type TrafficCar } from '../../src/client/traffic';
 import { DriveController } from '../../src/client/drive';
 import type { PathSpec } from '../../src/shared/terrain/field';
 import type { World } from '../../src/shared/types';
-import { setFiguresDrawn } from '../../src/shared/engine/transform';
 import { Parts } from '../../src/shared/structure/build';
 import { structureEntity } from '../../src/shared/structure/entity';
 
@@ -41,7 +40,7 @@ function overlap(a: TrafficCar, b: TrafficCar): boolean {
 
 describe('traffic', () => {
   it('fills the streets with cars full of people, the driver at the wheel', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     const tr = new Traffic(engine, GRID, { count: 8, seed: 3 });
     tr.spawnAll([0, 0, 0]);
     expect(tr.cars.length).toBe(8);
@@ -61,7 +60,7 @@ describe('traffic', () => {
   });
 
   it('drives along the lanes and round the junctions, on the road and clear of each other', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     engine.idle.enabled = false;
     const tr = new Traffic(engine, GRID, { count: 8, seed: 5 });
     tr.spawnAll([0, 0, 0]);
@@ -92,7 +91,7 @@ describe('traffic', () => {
   });
 
   it('stops for something in its way and goes on when it is gone', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     const tr = new Traffic(engine, [{ pts: [[-50, 0], [50, 0]], width: 7.8 }], { count: 1, seed: 2 });
     tr.spawnAll([0, 0, 0]);
     const c = tr.cars[0];
@@ -116,7 +115,7 @@ describe('traffic', () => {
   });
 
   it('lets you take a car: its driver gets out, you drive it, and get out again', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     const tr = new Traffic(engine, GRID, { count: 4, seed: 9 });
     tr.spawnAll([0, 0, 0]);
     const drive = new DriveController(engine, tr, { avatarWord: 'you' });
@@ -159,7 +158,7 @@ describe('traffic', () => {
   });
 
   it('carries on after an undo: the cars put back are the same cars, none is left frozen in the road', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     const tr = new Traffic(engine, GRID, { count: 6, seed: 4 });
     tr.spawnAll([0, 0, 0]);
     const run = (s: number) => {
@@ -188,7 +187,7 @@ describe('traffic', () => {
   });
 
   it('lets the people of a car a command removed walk off, their own size again', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     const tr = new Traffic(engine, GRID, { count: 3, seed: 5 });
     tr.spawnAll([0, 0, 0]);
     const c = tr.cars.find((k) => k.riders.length > 0)!;
@@ -208,7 +207,7 @@ describe('traffic', () => {
   });
 
   it('stops for an animal a command puts in the road', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     const tr = new Traffic(engine, [{ pts: [[-60, 0], [60, 0]], width: 7.8 }], { count: 1, seed: 2 });
     tr.spawnAll([0, 0, 0]);
     const c = tr.cars[0];
@@ -238,7 +237,7 @@ describe('traffic', () => {
   });
 
   it('gets you out of a car that went away under you (an undo), and keeps riders in their seats when you get back in', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     const tr = new Traffic(engine, GRID, { count: 4, seed: 9 });
     tr.spawnAll([0, 0, 0]);
     const drive = new DriveController(engine, tr, { avatarWord: 'you' });
@@ -261,7 +260,7 @@ describe('traffic', () => {
     expect(drive.car!.riders.map((r) => r.id).sort()).toEqual(passengers.filter((id) => engine.world.get(id)?.parent === c.id).sort());
   });
   it('puts a car back in traffic, its people in their seats, when an undo takes back the command that took it', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     engine.idle.enabled = false;
     const tr = new Traffic(engine, GRID, { count: 4, seed: 6 });
     tr.spawnAll([0, 0, 0]);
@@ -311,7 +310,7 @@ describe('traffic', () => {
   });
 
   it('gives a car you took back to traffic when an undo goes back to before you got in', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     const tr = new Traffic(engine, GRID, { count: 4, seed: 9 });
     tr.spawnAll([0, 0, 0]);
     const drive = new DriveController(engine, tr, { avatarWord: 'you' });
@@ -335,7 +334,7 @@ describe('traffic', () => {
   });
 
   it('parks a car you drove, then a command removed, when an undo brings it back: without you in it', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     const tr = new Traffic(engine, GRID, { count: 4, seed: 9 });
     tr.spawnAll([0, 0, 0]);
     const drive = new DriveController(engine, tr, { avatarWord: 'you' });
@@ -360,45 +359,38 @@ describe('traffic', () => {
     expect(drive.car!.riders.map((r) => r.id).sort()).toEqual(passengers);
   });
 
-  it('keeps a car in traffic that a command nudges along in a junction, or along its lane in any look', () => {
-    for (const solid of [true, false]) {
-      setFiguresDrawn(true, solid);
-      try {
-        const engine = new Engine(emptyWorld(), 1);
-        engine.idle.enabled = false;
-        const tr = new Traffic(engine, GRID, { count: 8, seed: 5 });
-        tr.spawnAll([0, 0, 0]);
-        const step = () => {
-          tr.update(0.05, [0, 0, 0]);
-          engine.update(0.05);
-        };
-        const nudged = new Set<TrafficCar>();
-        let inTurn = 0;
-        for (let t = 0; t < 60 && nudged.size < 6; t += 0.05) {
-          step();
-          for (const c of tr.cars) {
-            if (nudged.has(c) || engine.scheduler.isClaimed(c.id, 'xz') || c.s < 1 || c.route[0].len - c.s < (('node' in c.route[0]) ? 3 : 12)) continue;
-            if ('node' in c.route[0]) inTurn++;
-            else if (nudged.size - inTurn >= 3) continue;
-            const hx = Math.sin(c.heading), hz = Math.cos(c.heading);
-            const dest: [number, number, number] = [c.x + hx * 2, 0, c.z + hz * 2];
-            engine.run([{ op: 'move', id: c.id, to: { rel: 'abs', pos: dest }, speed: 'slow', dest } as never], `cmd_${c.id}`);
-            nudged.add(c);
-          }
-        }
-        expect(inTurn).toBeGreaterThan(0);
-        for (let t = 0; t < 8; t += 0.05) step();
-        for (const c of nudged) {
-          expect(tr.parked.has(c.id)).toBe(false);
-          expect(tr.get(c.id)).toBe(c);
-        }
-      } finally {
-        setFiguresDrawn(true, true);
+  it('keeps a car in traffic that a command nudges along in a junction, or along its lane', () => {
+    const engine = new Engine(emptyWorld());
+    engine.idle.enabled = false;
+    const tr = new Traffic(engine, GRID, { count: 8, seed: 5 });
+    tr.spawnAll([0, 0, 0]);
+    const step = () => {
+      tr.update(0.05, [0, 0, 0]);
+      engine.update(0.05);
+    };
+    const nudged = new Set<TrafficCar>();
+    let inTurn = 0;
+    for (let t = 0; t < 60 && nudged.size < 6; t += 0.05) {
+      step();
+      for (const c of tr.cars) {
+        if (nudged.has(c) || engine.scheduler.isClaimed(c.id, 'xz') || c.s < 1 || c.route[0].len - c.s < (('node' in c.route[0]) ? 3 : 12)) continue;
+        if ('node' in c.route[0]) inTurn++;
+        else if (nudged.size - inTurn >= 3) continue;
+        const hx = Math.sin(c.heading), hz = Math.cos(c.heading);
+        const dest: [number, number, number] = [c.x + hx * 2, 0, c.z + hz * 2];
+        engine.run([{ op: 'move', id: c.id, to: { rel: 'abs', pos: dest }, speed: 'slow', dest } as never], `cmd_${c.id}`);
+        nudged.add(c);
       }
+    }
+    expect(inTurn).toBeGreaterThan(0);
+    for (let t = 0; t < 8; t += 0.05) step();
+    for (const c of nudged) {
+      expect(tr.parked.has(c.id)).toBe(false);
+      expect(tr.get(c.id)).toBe(c);
     }
   });
   it('puts a car back in its lane, its people in their own seats, from an undo saved while a command was turning it', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     engine.idle.enabled = false;
     const tr = new Traffic(engine, GRID, { count: 6, seed: 12 });
     tr.spawnAll([0, 0, 0]);
@@ -442,7 +434,7 @@ describe('traffic', () => {
   });
 
   it('keeps a car pushed straight across a junction it meant to turn at where it was put, and in traffic', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     engine.idle.enabled = false;
     const tr = new Traffic(engine, GRID, { count: 8, seed: 7 });
     tr.spawnAll([0, 0, 0]);
@@ -485,7 +477,7 @@ describe('traffic', () => {
   });
 
   it('lets the people of a removed car that land on the next car get down and walk off', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     engine.idle.enabled = false;
     const tr = new Traffic(engine, GRID, { count: 2, seed: 3 });
     tr.spawnAll([0, 0, 0]);
@@ -520,7 +512,7 @@ describe('traffic', () => {
     expect(kid.pos[1]).toBeCloseTo(engine.world.ground(kid.pos[0], kid.pos[2]), 3);
   });
   it('leaves the people of a removed car that land on a deck standing on it', () => {
-    const engine = new Engine(emptyWorld(), 1);
+    const engine = new Engine(emptyWorld());
     engine.idle.enabled = false;
     const tr = new Traffic(engine, GRID, { count: 1, seed: 3 });
     tr.spawnAll([0, 0, 0]);

@@ -1,12 +1,13 @@
-import type { Entity, Vec3, World } from '../types';
+import type { Entity, TimeOfDay, Vec3, World } from '../types';
 import { StepSchema, type Action, type ResolvedAction, type ResolvedBuild, type ResolvedSpawn, type ResolvedStep, type Step, type WordResolution } from '../schema';
 import { figureOfEntity, isSolidFigure } from './transform';
-import { getFigure, figureFor } from '../figure/items';
+import { getFigure } from '../figure/items';
 import { findPart, pieceFigure, restFacing } from '../figure/pose';
 import { reactionFor } from '../figure/anim';
 import type { Figure } from '../figure/types';
 import { apply as applyM, solve as solveFigure } from '../figure/math';
-import { makeRng } from './math';
+import { hash32, makeRng } from './math';
+import type { CommandLog, LogInput } from './log';
 import { footprintRadius, massClassFor, renderHeight } from './sizing';
 import { findPiece, type Rig } from '../rig';
 import { DEG, rotateY } from './math';
@@ -16,7 +17,7 @@ import { FallTask, makeTasks } from './tasks';
 import { WorldModel } from './world';
 import { Rules } from './rules';
 import { Idle } from './idle';
-import { yawFacing, faceViewer, visibleYaw, flipFor } from './facing';
+import { yawFacing } from './facing';
 import { YawTask } from './tasks';
 import { resolvePlayerCollisions, resolvePlayerVsStructures, type Bump } from './collide';
 import { structureRadius } from '../structure/collide';
@@ -47,6 +48,9 @@ export type EngineEvent =
   | { type: 'anim'; id: string; name: string; times: number }
   | { type: 'warn'; msg: string };
 
+/** Seconds per logic step: the engine thinks 30 times a second, whatever the frame rate. */
+export const STEP_S = 1 / 30;
+
 /**
  * Headless simulation: world model + scheduler + events. No rendering, no DOM; the client renders `world` every
  * frame and the server can run it for tests.
@@ -56,11 +60,25 @@ export class Engine {
   readonly scheduler: Scheduler;
   readonly rules: Rules;
   readonly idle: Idle;
-  rng: () => number;
   time = 0;
+  /** Run logic in fixed 1/30 s steps, however long frames are (`advance`): the server, the validation harness and
+   *  tests do; while off, `update(dt)` runs one step of the frame's own length (the client, until the end of 1c). */
+  fixedStep = false;
+  /** Logic steps run so far. */
+  tick = 0;
+  /** How far real time has got into the next fixed step (0..1): what drawing interpolates by. */
+  alpha = 0;
+  /** Where inputs are recorded (see `startLog`); null records nothing. */
+  log: CommandLog | null = null;
+  private acc = 0;
   private listeners: Array<(e: EngineEvent) => void> = [];
   private keySeq = 0;
   private idSeq = 0;
+  /** Scripts opened from outside (typed commands, hand-written scripts) whose streams have not ended. */
+  private readonly inputs = new Map<string, Script>();
+  private inputSeq = 0;
+  /** The player as last logged. */
+  private loggedPlayer: { pos: Vec3; yaw: number; pitch: number } | null = null;
   private readonly pokeUntil = new Map<string, number>();
   /** Ids an act has promised to things it will spawn or take off (so two copies of it never share one). */
   private readonly reserved = new Set<string>();
@@ -72,9 +90,8 @@ export class Engine {
    *  server can supply the vocabulary's. */
   resolveWord: (word: string) => WordResolution | null = (word) => resolveFromFigure(word);
 
-  constructor(world: World, seed = 1) {
+  constructor(world: World) {
     this.world = new WorldModel(world);
-    this.rng = makeRng(seed);
     this.scheduler = new Scheduler((action, script) => {
       // remember what commands touched so idle life leaves it alone for a while
       if (!script.id.startsWith('idle_') && !script.id.startsWith('rule_')) {
@@ -103,11 +120,13 @@ export class Engine {
   poke(id: string, part?: string): boolean {
     const e = this.world.get(id);
     if (!e || e.hidden) return false;
+    if (!e.local) this.record({ type: 'poke', id, ...(part !== undefined ? { part } : {}) });
     const key = `poke:${id}`;
     if ((this.pokeUntil.get(key) ?? -1) > this.time) return false;
     this.pokeUntil.set(key, this.time + 0.6);
     const sid = `rule_poke_${this.nextKey()}`;
-    const pick = (arr: string[]) => arr[Math.floor(this.rng() * arr.length)];
+    const rng = this.rngFor('poke', id);
+    const pick = (arr: string[]) => arr[Math.floor(rng() * arr.length)];
     if (typeof e.state.piece_of === 'string' && this.world.has(e.state.piece_of)) {
       this.reattachPiece(id);
       this.emit({ type: 'poke', id });
@@ -127,7 +146,7 @@ export class Engine {
         this.emit({ type: 'poke', id });
         return true;
       }
-      const r = reactionFor(fig, this.rng);
+      const r = reactionFor(fig, rng);
       if (r.line) this.run([{ op: 'say', id, text: r.line, dur: 1.8 }], `${sid}_say`);
       this.emit({ type: 'poke', id, clip: r.clip });
       return true;
@@ -159,6 +178,8 @@ export class Engine {
     const say = (text: string, dur = 1.4) => ({ op: 'say' as const, id: e.id, text, dur });
     const face = (expression: 'happy' | 'surprised' | 'angry' | 'laughing') => ({ op: 'set' as const, id: e.id, expression });
     const calm = { op: 'set' as const, id: e.id, expression: 'neutral' as const };
+    const rng = this.rngFor('poke_piece', e.id);
+    const pick = (arr: string[]) => arr[Math.floor(rng() * arr.length)];
     if (detachable) {
       const newId = this.uniqueId(`${e.id}_${piece}`);
       this.run([{ op: 'par', do: [{ op: 'detach', id: e.id, part: piece, newId }, ...(living ? [face('surprised'), say('Hey!')] : [])] }, { op: 'wait', dur: 1.2 }, ...(living ? [calm] : [])], sid);
@@ -204,9 +225,6 @@ export class Engine {
       }
       default:
         return false;
-    }
-    function pick(arr: string[]): string {
-      return arr[Math.floor(Math.random() * arr.length)];
     }
   }
 
@@ -598,7 +616,7 @@ export class Engine {
    */
   collidePlayer(pos: Vec3 = this.world.player.pos): Bump[] {
     const bumps = resolvePlayerCollisions(this.world, pos);
-    if (bumps.length) this.rules.bumps(bumps);
+    this.bump(bumps);
     this.playerGround = resolvePlayerVsStructures(this.world, pos, this.world.ground(pos[0], pos[2])).support;
     return bumps;
   }
@@ -622,29 +640,157 @@ export class Engine {
     return this.scheduler.busy;
   }
 
+  /** A frame of `dt` seconds: with `fixedStep`, as many fixed steps as real time has room for; else one step of
+   *  `dt` (the client's frame-driven clock, until the end of 1c). */
   update(dt: number): void {
+    if (this.fixedStep) this.advance(dt);
+    else this.logic(dt);
+  }
+
+  /** Real time passes: run every whole 1/30 s step it makes room for, keep the rest for next time (`alpha`).
+   *  Returns how many steps ran. The caller caps `realDt` (the client clamps frames to 0.1 s). */
+  advance(realDt: number): number {
+    this.acc += realDt;
+    let n = 0;
+    // a hair short of a whole step counts, so 20 frames of 1/20 s make 30 steps however the sums round
+    while (this.acc >= STEP_S - 1e-9) {
+      this.acc -= STEP_S;
+      this.step();
+      n++;
+    }
+    this.alpha = Math.min(1, Math.max(0, this.acc / STEP_S));
+    return n;
+  }
+
+  /** One fixed logic step. */
+  step(): void {
+    this.logic(STEP_S);
+  }
+
+  private logic(dt: number): void {
+    this.notePlayer();
     this.time += dt;
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
     this.idle.tick();
     for (const e of this.world.list()) {
       if (e.ttl !== undefined && this.time - e.createdAt > e.ttl) this.removeEntity(e.id, 'fade');
     }
+    this.tick++;
+    if (this.log) this.log.end = this.tick;
   }
 
-  /** Run a fully known script. */
-  run(steps: ResolvedStep[], id?: string): Script {
-    return this.scheduler.run(steps, id);
+  /** The world's seed: `World.seed`, else a hash of its slug. */
+  get seed(): number {
+    return this.world.seed ?? hash32(this.world.slug);
   }
 
-  /** Streaming entry points: open, append steps as they arrive, seal when the stream ends. */
-  open(id?: string): Script {
-    return this.scheduler.start(id);
+  /**
+   * A random stream for one place that draws: seeded by the world, the command (else the logic tick), the entity
+   * and a salt naming the place, so no draw shifts another and a replay draws the same numbers.
+   */
+  rngFor(salt: string, entityId = '', commandId?: string): () => number {
+    return makeRng(hash32(this.seed, commandId !== undefined ? `c${commandId}` : this.tick, entityId, salt));
+  }
+
+  /* ----- inputs: everything from outside that changes shared state comes in here, so the log can record it ----- */
+
+  /** Start recording this engine's inputs (it must not have stepped yet: a log replays from the world it began on). */
+  startLog(log: CommandLog): CommandLog {
+    if (this.tick !== 0) throw new Error(`command log: start it before the first step (this engine is at tick ${this.tick})`);
+    this.log = log;
+    this.loggedPlayer = null;
+    return log;
+  }
+
+  private record(input: LogInput): void {
+    if (!this.log) return;
+    this.notePlayer();
+    this.log.push(this.tick, input);
+  }
+
+  /** The player moved or looked round since it was last logged: log where it is now. */
+  private notePlayer(): void {
+    if (!this.log) return;
+    const p = this.world.player;
+    const l = this.loggedPlayer;
+    if (l && l.pos[0] === p.pos[0] && l.pos[1] === p.pos[1] && l.pos[2] === p.pos[2] && l.yaw === p.yaw && l.pitch === p.pitch) return;
+    this.loggedPlayer = { pos: [...p.pos], yaw: p.yaw, pitch: p.pitch };
+    this.log.push(this.tick, { type: 'player', pos: [...p.pos], yaw: p.yaw, pitch: p.pitch });
+  }
+
+  /** Put the player somewhere (a replay does; the client moves `world.player` itself and it is logged each step). */
+  movePlayer(pos: Vec3, yaw: number, pitch: number): void {
+    const p = this.world.player;
+    p.pos = [...pos];
+    p.yaw = yaw;
+    p.pitch = pitch;
+    this.notePlayer();
+  }
+
+  /** The player (on foot or at the wheel) ran into these: the rules react, to shared things first. */
+  bump(bumps: Bump[]): void {
+    if (!bumps.length) return;
+    const shared = bumps.filter((b) => !this.world.get(b.id)?.local);
+    if (shared.length) {
+      this.record({ type: 'bump', bumps: shared.map((b) => ({ ...b })) });
+      this.rules.bumps(shared);
+    }
+    if (shared.length < bumps.length) this.rules.bumps(bumps.filter((b) => this.world.get(b.id)?.local));
+  }
+
+  /** A vehicle a player drives moved there (its driving runs on the client for now). */
+  vehicle(id: string, pos: Vec3, yaw: number): void {
+    const e = this.world.get(id);
+    if (!e) return;
+    if (!e.local) this.record({ type: 'vehicle', id, pos: [...pos], yaw });
+    e.pos = [...pos];
+    e.yaw = yaw;
+    e.flip = false;
+  }
+
+  /** The time of day, changed by hand. */
+  setSky(time: TimeOfDay): void {
+    this.record({ type: 'sky', time });
+    this.world.sky = time;
+    this.emit({ type: 'sky', time });
+  }
+
+  /** Streaming entry points: open (a typed command gives its text), append steps as they arrive, seal when the
+   *  stream ends. */
+  open(id?: string, text?: string): Script {
+    const sid = id ?? `cmd_${this.inputSeq + 1}`;
+    this.inputSeq++;
+    const s = this.scheduler.start(sid);
+    this.inputs.set(s.id, s);
+    this.record({ type: 'open', id: s.id, ...(text !== undefined ? { text } : {}) });
+    return s;
   }
   append(script: Script, step: ResolvedStep): void {
+    if (this.inputs.get(script.id) === script) this.record({ type: 'step', id: script.id, step: structuredClone(step) });
     this.scheduler.append(script, step);
   }
   seal(script: Script): void {
+    if (this.inputs.get(script.id) === script) {
+      this.record({ type: 'seal', id: script.id });
+      this.inputs.delete(script.id);
+    }
     this.scheduler.seal(script);
+  }
+  /** A whole script from outside at once (the player's driving makes someone leap aside): logged like a stream. */
+  runInput(steps: ResolvedStep[], id?: string): Script {
+    const s = this.open(id);
+    for (const st of steps) this.append(s, st);
+    this.seal(s);
+    return s;
+  }
+  /** An open input script by id (a replay appends to it). */
+  inputScript(id: string): Script | undefined {
+    return this.inputs.get(id);
+  }
+
+  /** Run a fully known script (the engine's own: acts, rules, idle life; not logged). */
+  run(steps: ResolvedStep[], id?: string): Script {
+    return this.scheduler.run(steps, id);
   }
 
   cancelAll(): void {
@@ -675,7 +821,7 @@ export class Engine {
     // an act's spawn uses the id it reserved when it was prepared, so its later steps find it
     const id = this.reserved.delete(action.id) && !this.world.has(action.id) ? action.id : this.uniqueId(action.id);
     const proto = { heightM: res.heightM, scale, sprite: res.sprite };
-    const placement = resolvePlace(action.at, this.world, { id, radius: footprintRadius(proto), heightM: res.heightM * scale }, this.rng);
+    const placement = resolvePlace(action.at, this.world, { id, radius: footprintRadius(proto), heightM: res.heightM * scale }, this.rngFor('spawn', id));
     const e: Entity = {
       id,
       word: res.word,
@@ -709,25 +855,6 @@ export class Engine {
   }
 
   /**
-   * The Look went flat (paper cutouts, pictures): a cutout stands in the plane of its yaw, so a yaw a solid model
-   * left (facing where it walked) can stand it edge-on or show its back. Keep the way each thing faces, and turn
-   * its plane so it reads from where the player stands.
-   */
-  flattenFacings(): void {
-    const p = this.world.player.pos;
-    for (const e of this.world.list()) {
-      if (e.structure || e.parent) continue;
-      const fig = figureFor(e.word);
-      if (!fig) continue;
-      const f = restFacing(e, fig) * DEG;
-      const plane = fig.view === 'side' ? restFacing(e, fig) + 90 : restFacing(e, fig);
-      const yaw = faceViewer(visibleYaw(plane, e.pos, p, 0.6), e.pos, p);
-      e.yaw = Math.round(yaw);
-      if (fig.view === 'side') e.flip = flipFor(yaw, Math.sin(f), Math.cos(f));
-    }
-  }
-
-  /**
    * "Face the player" (or a thing) from a command. A solid model turns once toward it and then stays that way: it
    * does not keep turning to follow the camera. A flat cutout or picture keeps the target and mirrors toward it.
    */
@@ -755,10 +882,10 @@ export class Engine {
     const s = action.structure;
     const id = this.uniqueId(action.id);
     const radius = structureRadius(s);
-    let placement = resolvePlace(action.at, this.world, { id, radius, heightM: s.bounds.h }, this.rng);
+    let placement = resolvePlace(action.at, this.world, { id, radius, heightM: s.bounds.h }, this.rngFor('build', id));
     if (placement.parent || placement.pos[1] - this.world.ground(placement.pos[0], placement.pos[2]) > 0.05) {
       // structures stand on the ground; "on the house" means next to it
-      placement = resolvePlace({ ...action.at, rel: 'near', height: 'ground' }, this.world, { id, radius, heightM: s.bounds.h }, this.rng);
+      placement = resolvePlace({ ...action.at, rel: 'near', height: 'ground' }, this.world, { id, radius, heightM: s.bounds.h }, this.rngFor('build', id));
     }
     const pos: Vec3 = [placement.pos[0], 0, placement.pos[2]];
     const yaw = Math.round(yawToward(pos, this.world.player.pos));

@@ -743,7 +743,8 @@ export function townWorld(words: TownWord[], tags: Record<string, Tag>, resolve:
     town: { half: size, lots, streets, plaza, sea: { z: seaZ } },
   };
   // 11. acts that set things up (bread in the toaster, milk in the fridge) run once in a headless engine
-  const engine = new Engine(world, 5);
+  const engine = new Engine(world);
+  engine.fixedStep = true;
   engine.idle.enabled = false;
   let setups = 0;
   for (const e of world.entities) if (!e.structure && engine.setupAct(e.id)) setups++;

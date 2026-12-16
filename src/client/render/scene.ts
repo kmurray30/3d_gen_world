@@ -399,6 +399,9 @@ export class SceneView {
           }
         }
         fv.camDistance = camDist;
+        // the engine simulates it as a solid model unless it has a paper look of its own: the paper look turns
+        // its cutout to read from the camera
+        fv.camPos = style === 'paper' && e.look !== 'paper' ? cam.pos : null;
         fv.priority = this.priorityOf(e, pos, camDist);
         fv.basePos = model.worldPos(e);
         // in another thing's socket (bread in a toaster): turn with the owner

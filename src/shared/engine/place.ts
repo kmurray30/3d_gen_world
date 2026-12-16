@@ -32,11 +32,12 @@ export function playerAxes(player: PlayerState): { f: Vec3; r: Vec3 } {
   return { f: [-Math.sin(player.yaw), 0, -Math.cos(player.yaw)], r: [Math.cos(player.yaw), 0, -Math.sin(player.yaw)] };
 }
 
-/** Ground-level obstacles (unattached, visible entities standing on the ground) plus the player. */
-export function footprints(world: WorldModel, exclude?: Set<string>): Footprint[] {
+/** Ground-level obstacles (unattached, visible entities standing on the ground) plus the player. One client's
+ *  own things (traffic) count only for its own (`local`), so where a shared thing lands never depends on them. */
+export function footprints(world: WorldModel, exclude?: Set<string>, local = false): Footprint[] {
   const out: Footprint[] = [];
   for (const e of world.entities.values()) {
-    if (exclude?.has(e.id) || e.parent || e.hidden) continue;
+    if (exclude?.has(e.id) || e.parent || e.hidden || (e.local && !local)) continue;
     if (!world.onGround(e)) continue;
     out.push({ id: e.id, x: e.pos[0], z: e.pos[2], r: footprintRadius(e) });
   }
@@ -200,11 +201,12 @@ export function stopAtEdge(from: Vec3, targetPos: Vec3, rTarget: number, rSelf: 
   return [targetPos[0] + dir[0] * dist, targetPos[1], targetPos[2] + dir[2] * dist];
 }
 
-/** Highest solid thing under (x, z): its top height and id, or the ground (y 0, no id). */
-export function supportAt(world: WorldModel, x: number, z: number, exclude: Set<string>, maxY = Infinity): { y: number; id?: string } {
+/** Highest solid thing under (x, z): its top height and id, or the ground (y 0, no id). One client's own things
+ *  hold up only its own (`local`). */
+export function supportAt(world: WorldModel, x: number, z: number, exclude: Set<string>, maxY = Infinity, local = false): { y: number; id?: string } {
   let best: { y: number; id?: string } = { y: world.ground(x, z) };
   for (const e of world.entities.values()) {
-    if (exclude.has(e.id) || e.hidden || !e.solid || e.parent) continue;
+    if (exclude.has(e.id) || e.hidden || !e.solid || e.parent || (e.local && !local)) continue;
     const p = e.pos;
     if (e.structure) {
       const top = structureTopAt(e.structure, e, p, x, z, maxY);
@@ -228,7 +230,7 @@ export function supportHeightAt(world: WorldModel, x: number, z: number, exclude
 export function resolveOverlap(world: WorldModel, e: Entity, rng: () => number): void {
   if (e.parent || e.hidden || !world.onGround(e)) return;
   const r = footprintRadius(e);
-  const fps = footprints(world, new Set([e.id]));
+  const fps = footprints(world, new Set([e.id]), e.local);
   if (isFree(fps, e.pos[0], e.pos[2], r)) return;
   const spot = findFreeSpot(fps, e.pos[0], e.pos[2], r, rng, world.player, 6);
   e.pos[0] = spot[0];

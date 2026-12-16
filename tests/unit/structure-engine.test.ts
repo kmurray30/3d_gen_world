@@ -112,7 +112,7 @@ describe('structures in the engine', () => {
 
   it('the village loads into the engine with the player standing on the plaza', () => {
     const world = villageWorld('v', (_w, kind) => defaultSprite(kind), noDecals, 3, 0);
-    const engine = new Engine(world, 1);
+    const engine = new Engine(world);
     engine.collidePlayer();
     const p = engine.world.player.pos;
     expect(engine.playerGround).toBeCloseTo(engine.world.ground(p[0], p[2]), 2);

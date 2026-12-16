@@ -668,7 +668,8 @@ export class Animator {
 
   constructor(
     readonly fig: Figure,
-    private readonly rng: () => number = Math.random,
+    /** Its random stream (the start of its idle loop, blinks, a reaction's pick), seeded by whoever makes it. */
+    private readonly rng: () => number,
   ) {
     this.baseT = rng() * 10;
     this.blinkIn = 1 + rng() * 3;
@@ -821,8 +822,9 @@ export const REACTION_LINES: Record<string, string[]> = {
 const DOG_LIKE = /dog|puppy|wolf|fox|coyote|hound|terrier|retriever|poodle|collie|spaniel|husky|beagle|pug|corgi|labrador|dachshund|chihuahua|shepherd|bulldog|dalmatian/;
 const CAT_LIKE = /cat|kitten|lion|tiger|leopard|cheetah|panther|jaguar|lynx|cougar/;
 
-/** A reaction for a click, and the line that goes with it (none for things that do not talk). */
-export function reactionFor(fig: Figure, rng: () => number = Math.random): { clip: string; line?: string } {
+/** A reaction for a click, and the line that goes with it (none for things that do not talk), drawn from `rng`
+ *  (the engine's seeded stream). */
+export function reactionFor(fig: Figure, rng: () => number): { clip: string; line?: string } {
   const list = reactionsFor(fig);
   const clip = list[Math.floor(rng() * list.length)] ?? 'jiggle';
   let lines: string[] | undefined = REACTION_LINES[clip];
