@@ -14,6 +14,7 @@ import { Vocab } from '../../src/server/vocab';
 import { mockScript } from '../../src/server/llm/mock-scripts';
 import { StepStreamParser } from '../../src/server/llm/stream-parser';
 import { createApp } from '../../src/server/app';
+import { buildSystemPrompt } from '../../src/server/llm/prompt';
 import { Db } from '../../src/server/db';
 import { compactWorld } from '../../src/client/net/api';
 import { demoWorld } from '../../src/shared/demo-world';
@@ -53,7 +54,7 @@ function settle(e: Engine, limit = 30, each?: () => void): void {
 
 /** A typed command end to end: the world line the client sends, the server's validator, the client's append. */
 async function command(e: Engine, steps: unknown[], text = 'a command'): Promise<{ errors: string[]; warns: string[]; steps: Step2[] }> {
-  const v = new CommandValidator(vocab, compactWorld(e.world, undefined, 40), structures, text);
+  const v = new CommandValidator(vocab, compactWorld(e, undefined, 40), structures, text);
   const script = e.open(undefined, text, { actor: 'player', verb: 'command' });
   const out = { errors: [] as string[], warns: [] as string[], steps: [] as Step2[] };
   for (const raw of steps) {
@@ -70,7 +71,7 @@ async function command(e: Engine, steps: unknown[], text = 'a command'): Promise
 
 /** What the server makes of steps against a world, without running them. */
 async function validate(e: Engine, steps: unknown[]): Promise<{ errors: string[]; warns: string[]; steps: Step2[] }> {
-  const v = new CommandValidator(vocab, compactWorld(e.world, undefined, 40), structures);
+  const v = new CommandValidator(vocab, compactWorld(e, undefined, 40), structures);
   const out = { errors: [] as string[], warns: [] as string[], steps: [] as Step2[] };
   for (const raw of steps) {
     const r = await v.handle(raw);
@@ -346,6 +347,25 @@ describe('streamed commands (§3.10, §6.4, §9)', () => {
   });
 });
 
+describe('the system prompt in v2 (§6.2)', () => {
+  const prompt = buildSystemPrompt(vocab);
+  it('explains anchors, kinds and measures, and drops the v1 rules', () => {
+    for (const s of ['anchors: slot(slot, free)', 'does:', 'toaster_1@slot', 'dump_truck_1.bed', 'dog_1%tail', '{v:0.4,u:"h"}', 'u:"m"', 'name a part only as the world line prints it, else by kind', 'templeL', 'proboscis']) {
+      expect(prompt).toContain(s);
+    }
+    for (const s of ['moves:', 'holds:', 'open_<part>', '"op":"call"', 'op:"call"']) expect(prompt).not.toContain(s);
+  });
+
+  it('gives examples that are valid v2 steps, a kind pose with a relative move among them', () => {
+    const ex = prompt.slice(prompt.indexOf('EXAMPLES'), prompt.indexOf('VOCABULARY'));
+    const scripts = ex.split('\n').filter((l) => l.startsWith('{"steps"')).map((l) => JSON.parse(l) as { steps: unknown[] });
+    expect(scripts.length).toBeGreaterThanOrEqual(19);
+    for (const sc of scripts) for (const st of sc.steps) expect(Step2Schema.safeParse(st).success, JSON.stringify(st)).toBe(true);
+    expect(ex).toContain('"part":"dog_1%tail"');
+    expect(ex).toMatch(/"part":"man_1%hat","move":\[0,\{"v":0.6,"u":"h"\},0\]/);
+  });
+});
+
 describe('a step cut off at the output limit (§6.2)', () => {
   it('is seen by the parser', () => {
     const p = new StepStreamParser();
@@ -384,7 +404,7 @@ describe('the mock provider in v2 (MOCK_LLM=1): the definition of done on the de
       const t = e.world.worldPos(e.world.get(near)!);
       e.world.player.pos = [t[0] + 2, 0, t[2] + 2];
     }
-    const context = compactWorld(e.world, undefined, 40);
+    const context = compactWorld(e, undefined, 40);
     return command(e, mockScript(text, context), text);
   }
 
