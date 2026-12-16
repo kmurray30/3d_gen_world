@@ -7,8 +7,12 @@
  */
 import type { Entity, PartPose, Vec3 } from '../types';
 import type { Figure, FigPart } from './types';
-import { apply, euler, measure, solve, type Frame } from './math';
-import { anchorPosed, type FigAnchor } from './anchors';
+import { apply, euler, measure, solve, toEuler, type Frame } from './math';
+export { toEuler };
+import { anchorByName, anchorPosed, type FigAnchor } from './anchors';
+import { clipDuration, samplePose } from './anim';
+import { seatedPose } from './seated';
+import type { BodyPose } from './limbs';
 
 const DEG = Math.PI / 180;
 
@@ -77,30 +81,245 @@ export function applyOverrides(pose: { j: Record<string, Vec3>; t?: Record<strin
 }
 
 /** The entity fields a figure's pose and anchors read. */
-export type PosedEntity = Pick<Entity, 'yaw' | 'flip' | 'scale' | 'pose' | 'state'>;
+export type PosedEntity = Pick<Entity, 'yaw' | 'flip' | 'scale' | 'pose' | 'state'> & Partial<Pick<Entity, 'id' | 'parent' | 'anchor'>>;
 
-/**
- * The pose an entity's figure shows at clock `t`, as solve() takes it: its part overrides (posed parts, operated
- * movers, movers that start on). Clips, the seated pose and IK join here as they land (design §7.3).
- */
-export function poseOf(e: Pick<Entity, 'pose' | 'state'>, fig: Figure, t = 0): { j: Record<string, Vec3>; t: Record<string, Vec3> } {
-  const o = partOverrides(e, t, fig, 0);
-  return { j: o.j, t: o.t };
+/* ----- the engine's share of a pose (design §7.3) ----- */
+
+/** The clip the engine plays on a body (`Transient.clip`): its name, when it started, its rate and how far through
+ *  it is, in cycles (`phase += v·dt / stride` for a walk, §7.5). The locomotion code advances it. */
+export interface ClipState {
+  name: string;
+  t0: number;
+  rate: number;
+  phase: number;
+}
+/** A pose a reach holds (`Transient.ik`): the joints and root it names replace the clip's, blended in by `w`, over
+ *  the hold it took over from (`from`, while it blends in). */
+export interface IkHold {
+  pose: BodyPose;
+  w: number;
+  from?: { pose: BodyPose; w: number };
+}
+/** The transient fields poseOf reads. */
+export interface PoseState {
+  clip?: ClipState;
+  ik?: IkHold;
+}
+/** Where an entity lives: the others (what it sits on), their transient state and the figure each is simulated as. */
+export interface PoseHost {
+  get(id: string): Entity | undefined;
+  readonly transient: { get(id: string): PoseState | undefined };
+  figureOf(e: Entity): Figure | null;
+}
+const hosts = new WeakMap<object, PoseHost>();
+/** Tie an entity to the world that holds it, so its pose sees its clip, its seat and its reach. The world does
+ *  this for everything it adds; an entity nobody bound (a preview, the first-person body) poses from itself. */
+export function bindPoseHost(e: object, host: PoseHost): void {
+  hosts.set(e, host);
 }
 
-const frameMemo = new WeakMap<object, { fig: Figure; key: string; frames: Map<string, Frame> }>();
+/** A clip's time in seconds for its phase. */
+export function clipTime(fig: Figure, clip: ClipState): number {
+  return clip.phase * clipDuration(fig, clip.name);
+}
+
+interface SeatMemo {
+  parent: Entity;
+  word: string;
+  look: Entity['look'];
+  anchor: string;
+  ps: number;
+  s: number;
+  fig: Figure;
+  pose: BodyPose | null;
+}
+const seatMemo = new WeakMap<object, SeatMemo>();
+/** The seated pose of an entity the world has in a seat anchor, else null; memoised while the seat and sizes hold. */
+export function seatedPoseOf(e: PosedEntity, fig: Figure): BodyPose | null {
+  if (!e.parent || !e.anchor || e.anchor.charCodeAt(0) !== 64 /* @ */) return null;
+  const host = hosts.get(e);
+  const parent = host?.get(e.parent);
+  if (!host || !parent) return null;
+  const hit = seatMemo.get(e);
+  if (hit && hit.parent === parent && hit.anchor === e.anchor && hit.word === parent.word && hit.look === parent.look && hit.ps === parent.scale && hit.s === e.scale && hit.fig === fig) return hit.pose;
+  const pfig = host.figureOf(parent);
+  const seat = pfig ? anchorByName(pfig, e.anchor.slice(1)) : undefined;
+  const pose = pfig && seat && seat.type === 'seat' ? seatedPose(fig, { fig: pfig, seat, scale: parent.scale, sitterScale: e.scale }) : null;
+  seatMemo.set(e, { parent, word: parent.word, look: parent.look, anchor: e.anchor, ps: parent.scale, s: e.scale, fig, pose });
+  return pose;
+}
+
+/** The transient pose state of an entity the world holds. */
+export function poseStateOf(e: PosedEntity): PoseState | undefined {
+  const host = hosts.get(e);
+  return host && e.id ? host.transient.get(e.id) : undefined;
+}
+
+type PoseLike = { j: Record<string, Vec3>; t?: Record<string, Vec3>; sc?: Record<string, number>; root?: Vec3; rootRot?: Vec3 };
+
 /**
- * The figure's posed joint frames for an entity, memoised per entity until its pose changes (worldPos asks for them
- * for every attached thing every frame).
+ * Add the engine's terms to a clip pose, in place: the seated pose (it replaces the leg joints it names and moves
+ * the root), the part overrides (posed parts, movers, pieces taken off; `spin` as in partOverrides) and the pose a
+ * reach holds (it replaces what it names, blended by its weight). The client draws its Animator's clip through this,
+ * so the engine and every look agree on where a body's parts are.
+ */
+export function applyEngineTerms(pose: PoseLike, e: PosedEntity, fig: Figure, time: number, spin?: number): void {
+  applyBodyTerms(pose, e, fig, time, spin);
+  const ik = poseStateOf(e)?.ik;
+  if (!ik) return;
+  const w = Math.min(1, ik.w);
+  // the hold it took over from lets go as this one comes in
+  if (ik.from && ik.from.w > 0 && w < 1) blendInto(pose, ik.from.pose, Math.min(1, ik.from.w) * (1 - w));
+  if (w > 0) blendInto(pose, ik.pose, w);
+}
+
+/** The engine's terms but a reach's: the seated pose and the part overrides (what a reach solves from). */
+export function applyBodyTerms(pose: PoseLike, e: PosedEntity, fig: Figure, time: number, spin?: number): void {
+  const seat = seatedPoseOf(e, fig);
+  if (seat) {
+    for (const k in seat.j) pose.j[k] = seat.j[k];
+    if (seat.root) pose.root = add3(pose.root, seat.root);
+    if (seat.rootRot) pose.rootRot = add3(pose.rootRot, seat.rootRot);
+  }
+  applyOverrides(pose, partOverrides(e, time, fig, spin));
+}
+
+const add3 = (a: Vec3 | undefined, b: Vec3): Vec3 => (a ? [a[0] + b[0], a[1] + b[1], a[2] + b[2]] : [b[0], b[1], b[2]]);
+const lerp3 = (a: Vec3 | undefined, b: Vec3, w: number): Vec3 => {
+  const x = a ?? ZERO;
+  return [x[0] + (b[0] - x[0]) * w, x[1] + (b[1] - x[1]) * w, x[2] + (b[2] - x[2]) * w];
+};
+const ZERO: Vec3 = [0, 0, 0];
+
+/** Blend a held pose over a pose, in place: what it names moves toward it by w. */
+export function blendInto(pose: PoseLike, held: BodyPose, w: number): void {
+  for (const k in held.j) pose.j[k] = lerp3(pose.j[k], held.j[k], w);
+  if (held.t) {
+    pose.t ??= {};
+    for (const k in held.t) pose.t[k] = lerp3(pose.t[k], held.t[k], w);
+  }
+  if (held.root) pose.root = lerp3(pose.root, held.root, w);
+  if (held.rootRot) pose.rootRot = lerp3(pose.rootRot, held.rootRot, w);
+}
+
+/** The pose the engine gives an entity. */
+export interface EnginePose extends BodyPose {
+  t: Record<string, Vec3>;
+  sc?: Record<string, number>;
+}
+
+/**
+ * The pose an entity's figure shows at clock `t`, as solve() takes it (design §7.3):
+ * `samplePose(fig, clip.name, phase) + seatedPose(e) + partOverrides(e, t, fig) + IK`. Spinning parts stand still
+ * (the engine's frames do not turn with the clock); blinking and talking are the client's.
+ */
+export function poseOf(e: PosedEntity, fig: Figure, t = 0): EnginePose {
+  const clip = poseStateOf(e)?.clip;
+  const pose: EnginePose = { j: {}, t: {} };
+  if (clip) {
+    const c = samplePose(fig, clip.name, clipTime(fig, clip));
+    pose.j = { ...c.j };
+    if (c.t) pose.t = { ...c.t };
+    if (c.sc) pose.sc = { ...c.sc };
+    pose.root = c.root;
+    pose.rootRot = c.rootRot;
+  }
+  applyEngineTerms(pose, e, fig, t, 0);
+  return pose;
+}
+
+/* ----- memoised frames ----- */
+
+interface FrameMemo {
+  fig: Figure;
+  sig: unknown[];
+  frames: Map<string, Frame>;
+}
+const frameMemo = new WeakMap<object, FrameMemo>();
+
+/** Everything an entity's engine pose depends on, as a flat list of values (no allocation once warm). */
+function signature(e: PosedEntity, fig: Figure, out: unknown[]): void {
+  out.length = 0;
+  const pose = e.pose;
+  if (pose) {
+    for (const name in pose) {
+      const p = pose[name];
+      out.push(name, p);
+      if (p.r) out.push(p.r[0], p.r[1], p.r[2]);
+      else out.push(undefined);
+      if (p.t) out.push(p.t[0], p.t[1], p.t[2]);
+      else out.push(undefined);
+      out.push(p.s);
+    }
+  }
+  out.push('|');
+  const st = e.state;
+  for (const k in st) {
+    const c0 = k.charCodeAt(0);
+    if (c0 === 111 /* o */ && (k.startsWith('off_') || k.startsWith('op_'))) out.push(k, st[k]);
+  }
+  out.push('|', seatedPoseOf(e, fig));
+  const ps = poseStateOf(e);
+  if (ps?.clip) out.push(ps.clip.name, ps.clip.phase);
+  else out.push(undefined);
+  if (ps?.ik) out.push(ps.ik.pose, ps.ik.w, ps.ik.from?.pose, ps.ik.from?.w);
+  else out.push(undefined);
+}
+
+/** Whether an entity's pose still has the signature `sig` (signature() without building a new one). */
+function unchanged(e: PosedEntity, fig: Figure, sig: unknown[]): boolean {
+  let i = 0;
+  const pose = e.pose;
+  if (pose) {
+    for (const name in pose) {
+      const p = pose[name];
+      if (sig[i++] !== name || sig[i++] !== p) return false;
+      const r = p.r;
+      if (r) {
+        if (sig[i++] !== r[0] || sig[i++] !== r[1] || sig[i++] !== r[2]) return false;
+      } else if (sig[i++] !== undefined) return false;
+      const t = p.t;
+      if (t) {
+        if (sig[i++] !== t[0] || sig[i++] !== t[1] || sig[i++] !== t[2]) return false;
+      } else if (sig[i++] !== undefined) return false;
+      if (sig[i++] !== p.s) return false;
+    }
+  }
+  if (sig[i++] !== '|') return false;
+  const st = e.state;
+  for (const k in st) {
+    if (k.charCodeAt(0) === 111 /* o */ && (k.startsWith('off_') || k.startsWith('op_'))) {
+      if (sig[i++] !== k || sig[i++] !== st[k]) return false;
+    }
+  }
+  if (sig[i++] !== '|' || sig[i++] !== seatedPoseOf(e, fig)) return false;
+  const ps = poseStateOf(e);
+  const clip = ps?.clip;
+  if (clip) {
+    if (sig[i++] !== clip.name || sig[i++] !== clip.phase) return false;
+  } else if (sig[i++] !== undefined) return false;
+  const ik = ps?.ik;
+  if (ik) {
+    if (sig[i++] !== ik.pose || sig[i++] !== ik.w || sig[i++] !== ik.from?.pose || sig[i++] !== ik.from?.w) return false;
+  } else if (sig[i++] !== undefined) return false;
+  return i === sig.length;
+}
+
+/**
+ * The figure's posed joint frames for an entity (poseOf at clock 0), memoised per entity until anything its pose
+ * depends on changes: a part pose (they tween in place), a piece taken off or a mover operated, its seat, its clip's
+ * phase, its reach. worldPos asks for them for every attached thing every frame.
  */
 export function framesOf(e: PosedEntity, fig: Figure): Map<string, Frame> {
-  let off = '';
-  for (const k in e.state) if (k.startsWith('off_') || k.startsWith('op_')) off += `${k}=${e.state[k]};`;
-  const key = (e.pose ? JSON.stringify(e.pose) : '') + '|' + off;
   const hit = frameMemo.get(e);
-  if (hit && hit.fig === fig && hit.key === key) return hit.frames;
+  if (hit && hit.fig === fig && unchanged(e, fig, hit.sig)) return hit.frames;
+  const sig: unknown[] = hit?.sig ?? [];
+  signature(e, fig, sig);
   const frames = solve(fig, poseOf(e, fig, 0));
-  frameMemo.set(e, { fig, key, frames });
+  if (hit) {
+    hit.fig = fig;
+    hit.frames = frames;
+  } else frameMemo.set(e, { fig, sig, frames });
   return frames;
 }
 
@@ -118,9 +337,15 @@ export function toWorldAxes(e: Pick<Entity, 'yaw' | 'flip' | 'scale'>, fig: Pick
  * the entity and turned to its rest facing.
  */
 export function anchorWorld(e: PosedEntity, fig: Figure, a: FigAnchor): { at: Vec3; n?: Vec3 } {
-  const p = anchorPosed(fig, a, framesOf(e, fig));
-  return { at: toWorldAxes(e, fig, p.at), ...(p.n ? { n: toWorldAxes(e, fig, p.n, false) } : {}) };
+  const frames = framesOf(e, fig);
+  // the figure-space point, once per pose
+  let pts = posedMemo.get(frames);
+  if (!pts) posedMemo.set(frames, (pts = new Map()));
+  let p = pts.get(a);
+  if (!p) pts.set(a, (p = anchorPosed(fig, a, frames)));
+  return p.n ? { at: toWorldAxes(e, fig, p.at), n: toWorldAxes(e, fig, p.n, false) } : { at: toWorldAxes(e, fig, p.at) };
 }
+const posedMemo = new WeakMap<Map<string, Frame>, Map<FigAnchor, { at: Vec3; n?: Vec3 }>>();
 
 /** The parts hanging off `part` (it included), in figure order. */
 export function subtree(fig: Figure, part: string): FigPart[] {
@@ -170,21 +395,6 @@ function cornerPoints(p: FigPart): Vec3[] {
   return out;
 }
 
-/** Euler XYZ degrees of a rotation matrix (row-major, as math.ts builds them). */
-export function toEuler(m: number[]): Vec3 {
-  // m = Rx * Ry * Rz for XYZ order: m[2] = sin(y)
-  const sy = Math.max(-1, Math.min(1, m[2]));
-  const y = Math.asin(sy);
-  let x: number, z: number;
-  if (Math.abs(sy) < 0.9999) {
-    x = Math.atan2(-m[5], m[8]);
-    z = Math.atan2(-m[1], m[0]);
-  } else {
-    x = Math.atan2(m[7], m[4]);
-    z = 0;
-  }
-  return [x / DEG, y / DEG, z / DEG];
-}
 
 /** The part a name means: exact, then ignoring case and spaces/underscores, then the first part it starts. */
 export function findPart(fig: Figure, name: string): FigPart | undefined {

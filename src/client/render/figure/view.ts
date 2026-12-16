@@ -17,7 +17,7 @@ import type { GroundView } from '../sprites';
 import { ToonFigure } from './toon';
 import { CelFigure, sculptFor, unwantSculpt } from './cel';
 import { celShadowTexture } from '../textures';
-import { applyOverrides, partOverrides, restFacing } from '../../../shared/figure/pose';
+import { applyEngineTerms, restFacing } from '../../../shared/figure/pose';
 import { crownHeight } from '../../../shared/engine/sizing';
 
 export type FigureStyle = 'paper' | 'origami' | 'toon' | 'cel';
@@ -81,7 +81,7 @@ export class FigureView {
   basePos: Vec3 | null = null;
   /** Set by the scene for a thing sitting in another's socket: it turns with its owner (degrees), else null. */
   heldFacing: number | null = null;
-  /** In a seat socket: a person sits (hips and knees bent, lowered onto the seat) and does not walk. */
+  /** In a seat socket: it does not walk (the engine poses it sitting, figure/seated.ts). */
   seated = false;
   /** The engine is walking it: 'face' turns the model to where it goes, 'keep' holds its facing (a step aside). */
   walk: 'face' | 'keep' | undefined = undefined;
@@ -90,7 +90,6 @@ export class FigureView {
   camPos: Vec3 | null = null;
   /** The paper look: the plane a solid-simulated thing's cutout stands in, and the yaw it was worked out for. */
   private plane: { yaw: number; flip: boolean; from: number | undefined; fromFlip: boolean } | null = null;
-  private hipDrop: number | null = null;
   private wasTurned = false;
 
   /** The way the 3D model faces now, in degrees (null for paper, which stands in its plane). */
@@ -174,26 +173,6 @@ export class FigureView {
     this.animator.talk(seconds);
   }
 
-  /** Display scale: the figure's own height times the entity's size multiplier. */
-  /** Thighs forward, shins down, and the body lowered so the hips rest on the seat it is anchored to. */
-  private sit(pose: { j: Record<string, Vec3>; root: Vec3 }): void {
-    if (this.hipDrop === null) {
-      // the hip joint's height above the feet, from the parts' rest offsets
-      const byName = new Map(this.fig.parts.map((p) => [p.name, p]));
-      let y = 0;
-      for (let p = byName.get('legL'); p; p = p.parent ? byName.get(p.parent) : undefined) y += p.at[1];
-      const r = (byName.get('legL')?.size[0] ?? 0.12) / 2;
-      this.hipDrop = Math.max(0, y - r * 0.8);
-    }
-    for (const s of ['L', 'R']) {
-      const leg = pose.j[`leg${s}`] ?? [0, 0, 0];
-      const shin = pose.j[`shin${s}`] ?? [0, 0, 0];
-      pose.j[`leg${s}`] = [leg[0] - 88, leg[1], leg[2]];
-      pose.j[`shin${s}`] = [shin[0] + 88, shin[1], shin[2]];
-    }
-    pose.root = [pose.root[0], pose.root[1] - this.hipDrop, pose.root[2]];
-  }
-
   /**
    * The paper look draws a thing the engine simulates as a solid model (its yaw is the way it faces) as a cutout
    * that reads from the camera: walking, its plane holds the way it goes, turned just enough to be seen and
@@ -215,6 +194,7 @@ export class FigureView {
     return [this.plane.yaw, this.plane.flip];
   }
 
+  /** Display scale: the entity's size multiplier (the figure is drawn at its own height). */
   private scaleOf(e: Entity): number {
     return e.scale;
   }
@@ -255,12 +235,12 @@ export class FigureView {
     this.animator.setSpeed(this.seated || !walking ? 0 : this.speed);
     this.animator.update(dt);
     this.clock += dt;
-    // the entity's own part poses (a door left open, a spinning propeller, a piece taken off) on top of the clip
+    // the engine's terms on top of the clip (design §7.3): the seated pose, the entity's own part poses (a door
+    // left open, a spinning propeller, a piece taken off) and a pose a reach holds
     this.animator.held = e.pose ? Object.keys(e.pose) : null;
     const clip = this.still ? STILL : this.animator.pose();
     const pose = { ...clip, j: { ...clip.j }, t: clip.t ? { ...clip.t } : undefined, sc: clip.sc ? { ...clip.sc } : undefined };
-    applyOverrides(pose, partOverrides(e, this.clock, this.fig));
-    if (this.seated && this.fig.rig === 'biped') this.sit(pose);
+    applyEngineTerms(pose, e, this.fig, this.clock);
     // switchable lights, in every look
     for (const look of [this.toon, this.paper, this.paper2]) if (look) for (const name of look.lightParts) {
       const st = e.state[`op_${name}`];

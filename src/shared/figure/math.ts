@@ -35,6 +35,22 @@ export function euler(d: Vec3 | undefined): M3 {
   return mul(mul(rx, ry), rz);
 }
 
+/** Euler XYZ degrees of a rotation matrix (row-major, as `euler` builds them): its inverse. */
+export function toEuler(m: M3): Vec3 {
+  // m = Rx * Ry * Rz for XYZ order: m[2] = sin(y)
+  const sy = Math.max(-1, Math.min(1, m[2]));
+  const y = Math.asin(sy);
+  let x: number, z: number;
+  if (Math.abs(sy) < 0.9999) {
+    x = Math.atan2(-m[5], m[8]);
+    z = Math.atan2(-m[1], m[0]);
+  } else {
+    x = Math.atan2(m[7], m[4]);
+    z = 0;
+  }
+  return [x / DEG, y / DEG, z / DEG];
+}
+
 export const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 export const scale = (a: Vec3, k: number): Vec3 => [a[0] * k, a[1] * k, a[2] * k];
 export const dot = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
