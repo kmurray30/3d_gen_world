@@ -9,6 +9,7 @@ import { Engine, type EngineEvent } from '../../src/shared/engine/index';
 import { getFigure } from '../../src/shared/figure/items';
 import { anchorWorld, framesOf, poseOf } from '../../src/shared/figure/pose';
 import { anchorByName, anchorRest } from '../../src/shared/figure/anchors';
+import { restGeometry } from '../../src/shared/figure/kinds';
 import { limbsOf, twoBone, upperJoint, pointOf } from '../../src/shared/figure/limbs';
 import { solve } from '../../src/shared/figure/math';
 import { runReach, planReach, SEARCHES_PER_STEP, type ReachArgs, type ReachTask } from '../../src/shared/engine/ik';
@@ -81,28 +82,44 @@ describe('two-bone IK', () => {
 });
 
 describe('the seated pose (§7.3)', () => {
-  it('puts the hips on the seat and plants the feet when the seat is at most 1.05 leg lengths high', () => {
-    for (const [who, seat] of [['woman', 'sofa'], ['woman', 'chair'], ['man', 'stool'], ['man', 'bench'], ['giant', 'chair']]) {
-      const e = world(thing('s', seat, [0, 0, 0]), thing('p', who, [3, 0, 0], 0, 1, 'human'));
-      expect(e.world.attach('p', 's', '@seat')).toBe(true);
-      const seatY = anchorRest(getFigure(seat)!, anchorByName(getFigure(seat)!, 'seat')!)[1];
-      const hip = at(e, 'p', 'hip');
-      const len = anchorByName(getFigure(who)!, 'hip')!.m!.len!;
-      expect(hip[1]).toBeGreaterThan(seatY - 0.01);
-      expect(hip[1]).toBeLessThan(seatY + 0.25 * len);
+  /** Seats `who` on `seat` (at a scale) and returns the engine, the seat's height and the sitter's hip height. */
+  function seated(who: string, seat: string, k = 1) {
+    const e = world(thing('s', seat, [0, 0, 0], 0, k), thing('p', who, [3, 0, 0], 0, 1, 'human'));
+    expect(e.world.attach('p', 's', '@seat')).toBe(true);
+    const seatY = anchorRest(getFigure(seat)!, anchorByName(getFigure(seat)!, 'seat')!)[1] * k;
+    const hip = at(e, 'p', 'hip');
+    const len = anchorByName(getFigure(who)!, 'hip')!.m!.len!;
+    expect(hip[1]).toBeGreaterThan(seatY - 0.01);
+    expect(hip[1]).toBeLessThan(seatY + 0.25 * len);
+    // the head comes down with the body: headless code sees the person sitting
+    expect(at(e, 'p', 'head')[1]).toBeLessThan(seatY + getFigure(who)!.heightM - 0.1);
+    return { e, seatY };
+  }
+
+  it('puts the hips on the seat and plants the feet when the seat is at most 1.05 lower-leg lengths high', () => {
+    for (const [who, seat, k] of [['man', 'bench', 0.75], ['woman', 'stool', 0.7], ['man', 'sofa', 0.6], ['giant', 'chair', 1]] as const) {
+      const { e } = seated(who, seat, k);
       for (const f of ['footL', 'footR']) expect(Math.abs(at(e, 'p', f)[1])).toBeLessThan(0.01);
-      // the head comes down with the body: headless code sees the person sitting
-      const standing = getFigure(who)!.heightM;
-      expect(at(e, 'p', 'head')[1]).toBeLessThan(seatY + standing - 0.1);
+      // thighs along the seat or knees up, never sloping down into it
+      expect(poseOf(e.world.get('p')!, getFigure(who)!).j.legL[0]).toBeLessThan(-75);
     }
   });
 
-  it('lets the legs hang from a seat higher than that, and straddles a saddle', () => {
-    const e = world(thing('c', 'chair', [0, 0, 0]), thing('b', 'baby', [3, 0, 0], 0, 1, 'human'), thing('h', 'steed', [6, 0, 0], 90, 1, 'animal'), thing('w', 'woman', [9, 0, 0], 0, 1, 'human'));
-    e.world.attach('b', 'c', '@seat');
-    for (const f of ['footL', 'footR']) expect(at(e, 'b', f)[1]).toBeGreaterThan(0.2);
-    const legs = poseOf(e.world.get('b')!, getFigure('baby')!).j;
-    expect(legs.legL[0]).toBeCloseTo(-88);
+  it('lets the legs hang over the front edge of a seat higher than that, and straddles a saddle', () => {
+    // the set's people have short legs: a 0.5 m sofa or chair is above their knees
+    for (const [who, seat] of [['woman', 'sofa'], ['woman', 'chair'], ['man', 'stool'], ['man', 'bench'], ['baby', 'chair']]) {
+      const { e } = seated(who, seat);
+      for (const f of ['footL', 'footR']) expect(at(e, 'p', f)[1]).toBeGreaterThan(0.1);
+      expect(poseOf(e.world.get('p')!, getFigure(who)!).j.legL[0]).toBeCloseTo(-88);
+      // the knees clear the seat's front edge, so the shins hang in front of it
+      const sf = getFigure(seat)!;
+      const sa = anchorByName(sf, 'seat')!;
+      const front = sa.ext?.[1] ? sa.ext[1] / 2 : restGeometry(sf).world.get(sa.on!)!.max[2] - anchorRest(sf, sa)[2];
+      const knee = framesOf(e.world.get('p')!, getFigure(who)!).get('shinL')!.T;
+      const root = e.world.worldPos(e.world.get('p')!);
+      expect(knee[2] + root[2] - anchorRest(sf, sa)[2]).toBeGreaterThan(front);
+    }
+    const e = world(thing('h', 'steed', [6, 0, 0], 90, 1, 'animal'), thing('w', 'woman', [9, 0, 0], 0, 1, 'human'));
     expect(e.world.attach('w', 'h', '@seat')).toBe(true);
     const j = poseOf(e.world.get('w')!, getFigure('woman')!).j;
     expect(j.legL[2]).toBeGreaterThan(20);

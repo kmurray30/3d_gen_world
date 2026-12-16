@@ -1,14 +1,15 @@
 /**
  * The seated pose (design §7.3): what a body does when it is attached to a seat anchor. Its hip anchor goes onto
- * the seat; two-bone legs plant the feet on the floor under the seat when the seat is at most 1.05 leg lengths high,
- * else hang over its front edge; a saddle (a seat whose host part or socket's lexicon stem is `saddle`) or a
- * mount's back seat is straddled. Legs of one bone (a dog on a sofa) fold along the body and the body lies on the
- * seat. Pure figure math: pose.ts calls it with what the world says the body sits on, memoised per sitter.
+ * the seat, the thighs along it with the knees at its front edge; two-bone legs plant the feet on the floor when
+ * the seat is at most 1.05 lower-leg lengths high (the knee's height above the sole), else hang over the edge; a
+ * saddle (a seat whose host part or socket's lexicon stem is `saddle`) or a mount's back seat is straddled. Legs
+ * of one bone (a dog on a sofa) fold along the body and the body lies on the seat. Pure figure math: pose.ts calls
+ * it with what the world says the body sits on, memoised per sitter.
  */
 import type { Figure, Rig, Vec3 } from './types';
 import { anchorByName, anchorRest, type FigAnchor } from './anchors';
 import { boxCentre, boxSize, kindOf, nameTokens, restGeometry } from './kinds';
-import { deltaFor, frameOf, limbReach, limbsOf, partMap, restWorld, twoBone, upperJoint, v3unit, type BodyPose, type Limb } from './limbs';
+import { deltaFor, frameOf, limbsOf, partMap, restWorld, twoBone, upperJoint, v3unit, type BodyPose, type Limb } from './limbs';
 
 /** What the sitter sits on: the seat anchor, its figure (rig, for a mount's back) and the sizes of both. */
 export interface SeatOf {
@@ -19,7 +20,7 @@ export interface SeatOf {
   sitterScale: number;
 }
 
-/** A plant needs the seat no higher than this many leg lengths. */
+/** A plant needs the seat no higher than this many lower-leg lengths (the knee's height above the sole). */
 export const PLANT_MAX = 1.05;
 
 /** Whether a seat is straddled: a saddle by name, or a seat on the back of a rig that is not furniture. */
@@ -32,11 +33,14 @@ export function straddles(fig: Figure, seat: FigAnchor): boolean {
 }
 const isMountRig = (rig: Rig): boolean => rig === 'quad' || rig === 'dragon' || rig === 'bird' || rig === 'bug' || rig === 'snake' || rig === 'fish';
 
-/** The extent of a seat front to back (metres at scale 1): its own, else its host part's depth, else 0.4 m. */
-function seatDepth(fig: Figure, seat: FigAnchor): number {
-  if (seat.ext && seat.ext[1] > 0) return seat.ext[1];
+/** The seat's back and front edges along its owner's z (metres at scale 1, from the seat anchor): its own extent,
+ * else its host part's box, else 0.4 m round the anchor. */
+function seatSpan(fig: Figure, seat: FigAnchor): [number, number] {
+  if (seat.ext && seat.ext[1] > 0) return [-seat.ext[1] / 2, seat.ext[1] / 2];
   const b = seat.on ? restGeometry(fig).world.get(seat.on) : undefined;
-  return b ? boxSize(b)[2] : 0.4;
+  if (!b || !(boxSize(b)[2] > 0)) return [-0.2, 0.2];
+  const z = anchorRest(fig, seat)[2];
+  return [Math.min(0, b.min[2] - z), Math.max(0, b.max[2] - z)];
 }
 
 /**
@@ -50,7 +54,7 @@ export function seatedPose(fig: Figure, on: SeatOf): BodyPose | null {
   const hipRest = anchorRest(fig, hip);
   // the seat's height above the floor its owner stands on, and its depth, in the sitter's figure units
   const height = (anchorRest(on.fig, on.seat)[1] * on.scale) / k;
-  const depth = (seatDepth(on.fig, on.seat) * on.scale) / k;
+  const span = seatSpan(on.fig, on.seat).map((v) => (v * on.scale) / k);
   const legs = limbsOf(fig).legs;
   const parts = partMap(fig);
   const j: Record<string, Vec3> = {};
@@ -58,7 +62,6 @@ export function seatedPose(fig: Figure, on: SeatOf): BodyPose | null {
     const thigh = parts.get(legs[0].upper)!;
     const r = Math.min(thigh.size[0], thigh.size[2]) / 2;
     const thighLen = Math.hypot(...parts.get(legs[0].mid)!.at);
-    const len = hip.m?.len ?? hipRest[1];
     if (straddles(on.fig, on.seat)) {
       // astride: thighs forward and spread down the mount's sides, shins back, the seat between the legs
       for (const l of legs) {
@@ -67,26 +70,19 @@ export function seatedPose(fig: Figure, on: SeatOf): BodyPose | null {
       }
       return { j, root: [-hipRest[0], r * 0.5 - hipRest[1], -hipRest[2]] };
     }
-    // the hips on the seat with the thighs resting on it (the hip joint a little above the seat), the seat of the
-    // body near the back of the seat, so the knees come to its front edge
-    const rootAt = (z: number): Vec3 => [-hipRest[0], r * 0.8 - hipRest[1], z - hipRest[2]];
-    const back = Math.min(0, -depth / 2 + r * 1.2);
-    if (height <= PLANT_MAX * len) {
-      // feet planted on the floor under the seat: knees forward, shins about upright, feet flat. A seat high for
-      // the legs slopes the thighs down; if they would go into the seat, the body perches on its front edge.
-      let pose = plant(fig, legs, rootAt(back), height, thighLen);
-      const front = depth / 2;
-      const knee = frameOf(fig, pose, legs[0].mid).T;
-      if (knee[1] < r * 0.6 && knee[2] < front && back < front - r) pose = plant(fig, legs, rootAt(Math.max(back, front - r)), height, thighLen);
-      return pose;
-    }
-    const root = rootAt(back);
-    // a high seat: the legs hang over the front edge
+    // the hips on the seat with the thighs along it (the hip joint a little above the seat) and the knees just past
+    // its front edge, so the shins clear it; a seat shorter than the thighs puts the body at its back
+    const [back, front] = span;
+    const z = Math.max(Math.min(0, back + r * 1.2), front + r * 0.6 - thighLen);
+    const root: Vec3 = [-hipRest[0], r * 0.8 - hipRest[1], z - hipRest[2]];
+    const knee = frameOf(fig, { j: {} }, legs[0].mid).T[1];
+    if (height <= PLANT_MAX * knee) return drape(fig, legs, plant(fig, legs, root, height));
+    // a seat higher than the lower legs: they hang over its front edge
     for (const l of legs) {
       j[l.upper] = [-88, 0, 0];
       j[l.mid] = [88, 0, 0];
     }
-    return { j, root };
+    return drape(fig, legs, { j, root });
   }
   // one-bone legs (a dog, a bird): fold them along the body, front ones forward and back ones back, and lay the
   // body on the seat
@@ -104,18 +100,33 @@ export function seatedPose(fig: Figure, on: SeatOf): BodyPose | null {
   return { j, root: [-bodyMid[0], -lie, -bodyMid[2]] };
 }
 
-/** Two-bone legs planted on the floor `height` below the seat, from hips placed by `root`; feet flat. */
-function plant(fig: Figure, legs: Limb[], root: Vec3, height: number, thighLen: number): BodyPose {
+/** A garment hanging from the hips over the thighs (a skirt, not a belt) swings forward over the lap with them,
+ * most of the way, rather than through the seat. */
+function drape(fig: Figure, legs: Limb[], pose: BodyPose): BodyPose {
+  const pitch = legs.reduce((a, l) => a + (pose.j[l.upper]?.[0] ?? 0), 0) / legs.length;
+  const g = restGeometry(fig);
+  const hip = g.frames.get(legs[0].upper)!.T[1];
+  const below = 0.3 * Math.hypot(...partMap(fig).get(legs[0].mid)!.at);
+  for (const p of fig.parts) {
+    if (!p.parent || kindOf(fig, p.name) !== 'garment' || kindOf(fig, p.parent) !== 'pelvis') continue;
+    const box = g.world.get(p.name);
+    if (box && box.min[1] < hip - below) pose.j[p.name] = [pitch * 0.85, 0, 0];
+  }
+  return pose;
+}
+
+/** Two-bone legs planted on the floor `height` below the seat, from hips placed by `root`: each ankle a little
+ * ahead of its knee, so a low seat raises the knees and a seat as high as them slopes the thighs down; feet flat. */
+function plant(fig: Figure, legs: Limb[], root: Vec3, height: number): BodyPose {
   const base: BodyPose = { j: {}, root };
   const j: Record<string, Vec3> = {};
   for (const l of legs) {
     const S = upperJoint(fig, l, base);
-    const ankleRest = frameOf(fig, { j: {} }, l.end).T;
-    const ankleY = ankleRest[1] - height;
-    const drop = S[1] - ankleY;
-    const reach = 0.98 * limbReach(fig, l);
-    const ahead = Math.min(thighLen * 0.95, Math.sqrt(Math.max(0, reach * reach - drop * drop)));
-    const target: Vec3 = [ankleRest[0], ankleY, S[2] + ahead];
+    const knee = frameOf(fig, { j: {} }, l.mid).T;
+    const ankle = frameOf(fig, { j: {} }, l.end).T;
+    const thighLen = Math.hypot(...partMap(fig).get(l.mid)!.at);
+    const shin = knee[1] - ankle[1];
+    const target: Vec3 = [ankle[0], ankle[1] - height, S[2] + thighLen + 0.15 * shin];
     Object.assign(j, twoBone(fig, l, base, target, v3unit([0, 0.6, 1])).j);
   }
   const posed: BodyPose = { j: { ...j }, root };
