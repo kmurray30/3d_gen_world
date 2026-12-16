@@ -1,0 +1,14 @@
+{
+ "note": "Coded warnings reviewed in 1b that check-catalog still lets through, as word|code|where. The nine CLAMPED are v1 acts whose numbers the parser clamps (none in the MVP set); scale-out converts them and empties this list (design 3.6, 8.3, 9). Print the current set with: npx tsx scripts/check-catalog.ts --all --baseline",
+ "allowed": [
+  "aircraft carrier|CLAMPED|click 1",
+  "bat-signal|CLAMPED|click 1",
+  "boomerang|CLAMPED|click 1",
+  "bowling lane|CLAMPED|click 1",
+  "flash|CLAMPED|click 1",
+  "penny|CLAMPED|click 2",
+  "rocket|CLAMPED|click 1",
+  "town hall|CLAMPED|click 1",
+  "watch|CLAMPED|click 1"
+ ]
+}

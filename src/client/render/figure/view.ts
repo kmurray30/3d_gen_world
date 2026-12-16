@@ -18,6 +18,7 @@ import { ToonFigure } from './toon';
 import { CelFigure, sculptFor, unwantSculpt } from './cel';
 import { celShadowTexture } from '../textures';
 import { applyOverrides, partOverrides, restFacing } from '../../../shared/figure/pose';
+import { crownHeight } from '../../../shared/engine/sizing';
 
 export type FigureStyle = 'paper' | 'origami' | 'toon' | 'cel';
 const DEG = Math.PI / 180;
@@ -31,6 +32,11 @@ const STILL: Pose = { j: {}, root: [0, 0, 0], rootRot: [0, 0, 0] };
 let pxPerMetre = 450;
 export function setLodScale(px: number): void {
   if (px > 0 && Number.isFinite(px)) pxPerMetre = px;
+}
+
+/** How high above the ground a figure is drawn airborne (hovering, flying): a quarter of its height h. */
+export function airborneFrom(fig: Figure, scale: number): number {
+  return 0.25 * crownHeight(fig) * scale;
 }
 
 /** A figure's size for its level of detail: its height or its footprint, whichever is bigger, as drawn. */
@@ -239,9 +245,10 @@ export class FigureView {
       if (Math.hypot(dx, dz) > 1e-4) this.dir = [dx, dz];
     }
     this.last = [...at];
-    // off the ground (a dragon in the sky) flying figures hover and fly instead of standing and walking
+    // off the ground (a dragon in the sky) flying figures hover and fly instead of standing and walking: above a
+    // quarter of their height, so a fairy 5.5 cm up hovers as a dragon 0.65 m up does (§8.1)
     const groundY = ground ? ground.height(pos[0], pos[2]) : 0;
-    this.animator.setAirborne(pos[1] - groundY > 0.35);
+    this.animator.setAirborne(pos[1] - groundY > airborneFrom(this.fig, this.scaleOf(e)));
     // only a walk the engine is doing animates the legs and turns the model: a shove, a teleport or a ride in
     // something else does not
     const walking = !!this.walk || !!orbit;
@@ -254,9 +261,10 @@ export class FigureView {
     const pose = { ...clip, j: { ...clip.j }, t: clip.t ? { ...clip.t } : undefined, sc: clip.sc ? { ...clip.sc } : undefined };
     applyOverrides(pose, partOverrides(e, this.clock, this.fig));
     if (this.seated && this.fig.rig === 'biped') this.sit(pose);
-    if (this.toon instanceof CelFigure) for (const name of this.toon.lightParts) {
+    // switchable lights, in every look
+    for (const look of [this.toon, this.paper, this.paper2]) if (look) for (const name of look.lightParts) {
       const st = e.state[`op_${name}`];
-      this.toon.setLit(name, typeof st === 'boolean' ? st : !!this.fig.parts.find((p) => p.name === name)?.mover?.on);
+      look.setLit(name, typeof st === 'boolean' ? st : !!this.fig.parts.find((p) => p.name === name)?.mover?.on);
     }
     const expr = this.animator.expression();
     const s = this.scaleOf(e);

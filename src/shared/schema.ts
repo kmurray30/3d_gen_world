@@ -186,6 +186,27 @@ export const ActionSchema = z.discriminatedUnion('op', [
 export const ParSchema = z.object({ op: z.literal('par'), do: z.array(ActionSchema).min(1).max(MAX_PAR) });
 export const StepSchema = z.union([ActionSchema, ParSchema]);
 
+/** Tuple fields the parser drops whole when one of their numbers is bad (`.catch(undefined)` on rot, move, spin, lean). */
+const TUPLE_FIELDS = new Set(['rot', 'move', 'spin', 'lean']);
+
+/**
+ * What the parser changed in a step without a word: numbers `num()` clamped into range or replaced (a non-number),
+ * and tuples it dropped. One line per change, with its path in the step ("do.1.rot.0: 1440 -> 1080",
+ * "move: [0,\"0.5h\",0] dropped"), for a `CLAMPED` warning (design §3.6).
+ */
+export function clampsIn(raw: unknown, parsed: unknown, path: readonly string[] = []): string[] {
+  if (raw === undefined) return [];
+  // the parser coerces before it clamps ("0.5" is 0.5): only a changed value counts
+  if (typeof parsed === 'number') return Number(raw) !== parsed ? [`${path.join('.')}: ${JSON.stringify(raw)} -> ${parsed}`] : [];
+  if (Array.isArray(parsed)) return Array.isArray(raw) ? parsed.flatMap((v, i) => clampsIn(raw[i], v, [...path, String(i)])) : [];
+  if (!parsed || typeof parsed !== 'object' || !raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const r = raw as Record<string, unknown>;
+  const p = parsed as Record<string, unknown>;
+  const out = Object.entries(p).flatMap(([k, v]) => clampsIn(r[k], v, [...path, k]));
+  for (const k of Object.keys(r)) if (TUPLE_FIELDS.has(k) && r[k] !== undefined && p[k] === undefined) out.push(`${[...path, k].join('.')}: ${JSON.stringify(r[k])} dropped`);
+  return out;
+}
+
 export type SpawnAction = z.infer<typeof SpawnSchema>;
 export type BuildAction = z.infer<typeof BuildSchema>;
 export type CustomPart = z.infer<typeof CustomPartSchema>;

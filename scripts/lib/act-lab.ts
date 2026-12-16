@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { addEntries } from '../../src/shared/figure/catalog/registry';
 import type { CatalogEntry } from '../../src/shared/figure/catalog/types';
-import { registerFigure } from '../../src/shared/figure/items';
+import { withFigures } from '../../src/shared/figure/items';
 import type { Figure } from '../../src/shared/figure/types';
 import { Engine } from '../../src/shared/engine/index';
 import { figureOfEntity } from '../../src/shared/engine/transform';
@@ -14,6 +14,7 @@ import { partOverrides, restFacing } from '../../src/shared/figure/pose';
 import { sculpt, type Sculpt } from '../../src/shared/figure/sculpt';
 import type { Entity, World } from '../../src/shared/types';
 import type { Step } from '../../src/shared/schema';
+import { isOutcome, type WarnCode } from '../../src/shared/engine/codes';
 
 const DIR = path.resolve('src/shared/figure/catalog');
 
@@ -65,21 +66,30 @@ export interface ActRun {
   /** Per click entry: how many things happened, and how long it ran in seconds. */
   clicks: Array<{ events: number; seconds: number }>;
   setupEvents: number;
+  /** Every coded warning, with where in the act it came ('setup', 'click 1'...). */
+  warns: Array<{ code: WarnCode; msg: string; at: string }>;
 }
 
 /**
  * Run the setup, then every click entry in turn, each to the end (up to 15 s). `frame(engine, label, t)` is
- * called at `perClick` evenly spaced moments of each click (and once after setup).
+ * called at `perClick` evenly spaced moments of each click (and once after setup). The figure is seen by its key
+ * only during the run: the shared registry keeps the catalog's (design §4.4).
  */
 export function runAct(fig: Figure, perClick = 0, frame?: (engine: Engine, label: string) => void): ActRun {
-  registerFigure(fig);
+  return withFigures([fig], () => runActNow(fig, perClick, frame));
+}
+
+function runActNow(fig: Figure, perClick: number, frame?: (engine: Engine, label: string) => void): ActRun {
   const world: World = { slug: 'lab', rev: 1, player: { pos: [0, 0, Math.max(4, fig.halfD * 3 + 3)], yaw: 0, pitch: 0 }, entities: [entityFor(fig)], createdAt: 0 };
   const engine = new Engine(world);
   // the validation harness runs the fixed logic step, as the server does
   engine.fixedStep = true;
   engine.idle.enabled = false;
   const events: string[] = [];
+  const warns: ActRun['warns'] = [];
+  let at = 'setup';
   engine.on((ev) => {
+    if (ev.type === 'warn') warns.push({ code: ev.code, msg: ev.msg, at });
     if (ev.type === 'say') events.push(`say: ${ev.text}`);
     else if (ev.type === 'stateChange' && /^(op|lit|off)_/.test(ev.key)) events.push(`state ${ev.key}=${ev.value}`);
     else if (ev.type === 'spawn' || ev.type === 'remove' || ev.type === 'morph' || ev.type === 'attach' || ev.type === 'pose' || ev.type === 'anim' || ev.type === 'effect')
@@ -112,6 +122,7 @@ export function runAct(fig: Figure, perClick = 0, frame?: (engine: Engine, label
   if (frame) frame(engine, 'start');
   const clicks: ActRun['clicks'] = [];
   (fig.act?.click ?? []).forEach((steps: Step[], i) => {
+    at = `click ${i + 1}`;
     const n0 = events.length;
     const id = `lab_click_${i}`;
     engine.run(engine.prepareAct(e(), steps), id);
@@ -143,7 +154,15 @@ export function runAct(fig: Figure, perClick = 0, frame?: (engine: Engine, label
       clicks.push({ events: events.length - n0, seconds: secs });
     }
   });
-  return { engine, events, clicks, setupEvents };
+  return { engine, events, clicks, setupEvents, warns };
+}
+
+/** A baseline entry: the word, the code and where in its act (`setup`, `click 2`). */
+export const baselineKey = (word: string, w: { code: WarnCode; at: string }): string => `${word}|${w.code}|${w.at}`;
+
+/** The coded warnings of a run that fail the checker: all but outcomes (EMPTY, NO_SLOT) and reviewed ones. */
+export function unreviewed(word: string, warns: ActRun['warns'], baseline: ReadonlySet<string>): ActRun['warns'] {
+  return warns.filter((w) => !isOutcome(w.code) && !baseline.has(baselineKey(word, w)));
 }
 
 /** Everything near the lab thing right now as one model (the thing posed, plus what it spawned, holds or dropped),

@@ -9,11 +9,12 @@
 import type { ResolvedStep } from '../schema';
 import type { TimeOfDay, Vec3, World } from '../types';
 import type { Bump } from './collide';
+import type { Cause } from './codes';
 import { Engine } from './index';
 
 export type LogInput =
   /** A command's script opens (a typed command carries its text; a hand-written script none). */
-  | { type: 'open'; id: string; text?: string }
+  | { type: 'open'; id: string; text?: string; cause?: Cause }
   /** One validated step of an open script, as it arrived. */
   | { type: 'step'; id: string; step: ResolvedStep }
   /** The script's stream ended. */
@@ -69,7 +70,7 @@ export class CommandLog {
 export function applyInput(engine: Engine, input: LogInput): void {
   switch (input.type) {
     case 'open':
-      engine.open(input.id, input.text);
+      engine.open(input.id, input.text, input.cause);
       return;
     case 'step': {
       const s = engine.inputScript(input.id);

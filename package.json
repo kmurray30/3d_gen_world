@@ -16,7 +16,8 @@
     "build:server": "node scripts/build-server.mjs",
     "start": "node dist/server/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && npm run check-catalog",
+    "check-catalog": "tsx scripts/check-catalog.ts --all && tsx scripts/check-catalog.ts examples",
     "test:watch": "vitest",
     "e2e": "playwright test",
     "manifest": "python3 words_and_images/build_manifest.py"

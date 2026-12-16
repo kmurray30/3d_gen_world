@@ -2,6 +2,7 @@ import type { Entity } from '../types';
 import type { ResolvedStep } from '../schema';
 import type { Bump } from './collide';
 import type { Engine, EngineEvent } from './index';
+import type { Cause } from './codes';
 import { dist2D } from './transform';
 
 const BUMP_COOLDOWN_S = 0.8;
@@ -27,8 +28,9 @@ export class Rules {
     return true;
   }
 
-  private run(steps: ResolvedStep[]): void {
-    this.engine.run(steps, `rule_${this.engine.nextKey()}`);
+  /** A reaction's script: a bump's is the bumped thing's own, one to an event carries on that event's cause. */
+  private run(steps: ResolvedStep[], cause?: Cause): void {
+    this.engine.run(steps, `rule_${this.engine.nextKey()}`, cause);
   }
 
   /** Called once per frame with the player's contacts. */
@@ -44,6 +46,10 @@ export class Rules {
   }
 
   private react(e: Entity, b: Bump): void {
+    this.engine.withCause({ actor: e.id, verb: 'bump' }, () => this.reactNow(e, b));
+  }
+
+  private reactNow(e: Entity, b: Bump): void {
     const moving = this.engine.scheduler.isClaimed(e.id, 'xz');
     const rng = this.engine.rngFor('bump', e.id);
     const pick = (arr: string[]) => arr[Math.floor(rng() * arr.length)];
@@ -85,6 +91,11 @@ export class Rules {
   }
 
   private onEvent(ev: EngineEvent): void {
+    // what a reaction does carries the cause of the event it reacts to
+    this.engine.withCause(ev.cause, () => this.onEventNow(ev));
+  }
+
+  private onEventNow(ev: EngineEvent): void {
     const w = this.engine.world;
     if (ev.type === 'stateChange' && ev.key === 'on_fire') {
       const e = w.get(ev.id);

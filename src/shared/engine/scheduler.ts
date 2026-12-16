@@ -1,4 +1,5 @@
 import type { ResolvedAction, ResolvedStep } from '../schema';
+import type { Cause } from './codes';
 
 export type Channel = 'xz' | 'y' | 'facing' | 'scale' | 'tilt' | 'sprite' | 'alpha' | 'gesture' | `pose:${string}`;
 
@@ -24,7 +25,13 @@ export class Script {
   finished = false;
   /** Entities a *different* script took over; later actions on them are skipped. */
   readonly lost = new Set<string>();
-  constructor(readonly id: string) {}
+  /** What started it: every event its tasks emit carries this (§2.4). */
+  cause: Cause;
+  /** Run once when it ends, finished or cancelled (a part turned past a whole turn wraps back, §8.1). */
+  readonly ends: Array<() => void> = [];
+  constructor(readonly id: string) {
+    this.cause = { cmd: id };
+  }
 
   get idle(): boolean {
     return this.running.length === 0 && this.cursor >= this.steps.length;
@@ -42,6 +49,8 @@ export class Scheduler {
   readonly scripts = new Map<string, Script>();
   private readonly channels = new Map<string, { task: Task; script: Script }>();
   private seq = 0;
+  /** The script being advanced right now (its tasks are starting or updating), else null. */
+  current: Script | null = null;
 
   constructor(private readonly factory: TaskFactory) {}
 
@@ -106,40 +115,62 @@ export class Scheduler {
     const finished: string[] = [];
     for (const script of this.scripts.values()) {
       if (script.finished) continue;
-      if (script.running.length === 0 && script.cursor < script.steps.length) this.beginStep(script);
-      if (script.running.length) {
-        const keep: Task[] = [];
-        for (const task of script.running) {
-          if (task.preempted) {
-            this.release(task);
-            continue;
-          }
-          if (!task.started) {
-            task.delay -= dt;
-            if (task.delay > 0) {
-              keep.push(task);
-              continue;
-            }
-            task.started = true;
-            if (task.entity && script.lost.has(task.entity)) continue;
-            this.claim(task, script);
-            if (!task.start()) {
-              this.release(task);
-              continue;
-            }
-          }
-          if (task.update(dt)) this.release(task);
-          else keep.push(task);
-        }
-        script.running = keep;
+      this.current = script;
+      try {
+        this.advance(script, dt);
+      } finally {
+        this.current = null;
       }
       if (script.running.length === 0 && script.cursor >= script.steps.length && script.sealed) {
         script.finished = true;
         finished.push(script.id);
+        this.end(script);
       }
     }
     for (const id of finished) this.scripts.delete(id);
     return finished;
+  }
+
+  /** One script's share of a tick: start its next step when the last is done, then run its tasks. */
+  private advance(script: Script, dt: number): void {
+    if (script.running.length === 0 && script.cursor < script.steps.length) this.beginStep(script);
+    if (script.running.length) {
+      const keep: Task[] = [];
+      for (const task of script.running) {
+        if (task.preempted) {
+          this.release(task);
+          continue;
+        }
+        if (!task.started) {
+          task.delay -= dt;
+          if (task.delay > 0) {
+            keep.push(task);
+            continue;
+          }
+          task.started = true;
+          if (task.entity && script.lost.has(task.entity)) continue;
+          this.claim(task, script);
+          if (!task.start()) {
+            this.release(task);
+            continue;
+          }
+        }
+        if (task.update(dt)) this.release(task);
+        else keep.push(task);
+      }
+      script.running = keep;
+    }
+  }
+
+  /** A script's end hooks, each once, with the script as the current one (their events carry its cause). */
+  private end(script: Script): void {
+    const prev = this.current;
+    this.current = script;
+    try {
+      for (const fn of script.ends.splice(0)) fn();
+    } finally {
+      this.current = prev;
+    }
   }
 
   private beginStep(script: Script): void {
@@ -163,6 +194,7 @@ export class Scheduler {
     s.running = [];
     s.finished = true;
     this.scripts.delete(scriptId);
+    this.end(s);
   }
 
   cancelAll(): void {

@@ -287,7 +287,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     busy = true;
     hud.setBusy(true);
     hud.setStatus(label);
-    const script = engine.open(undefined, text);
+    const script = engine.open(undefined, text, { actor: 'player', verb: 'command' });
     let count = 0;
     try {
       await streamNdjson(url, body, (ev) => {
@@ -321,7 +321,11 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
         scene.talk(ev.id, Math.min(ev.dur, 0.35 + ev.text.length * 0.06));
       }
       else hud.toast(ev.text, 'say', ev.dur * 1000);
-    } else if (ev.type === 'warn') hud.toast(ev.msg, 'error');
+    } else if (ev.type === 'warn') {
+      // a full world is the player's news; the rest are for whoever made the act or the command
+      if (ev.code === 'WORLD_FULL') hud.toast(ev.msg, 'error');
+      else console.warn(`[${ev.code}]`, ev.msg, ev.cause);
+    }
     else if (ev.type === 'effect') scene.effects.start(ev.key, ev.name, { entityId: ev.id, pos: ev.pos, dur: ev.dur, loop: ev.loop });
     else if (ev.type === 'effectStop') scene.effects.stop(ev.key);
     else if (ev.type === 'remove') scene.effects.stopEntity(ev.id);

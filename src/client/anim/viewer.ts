@@ -359,7 +359,7 @@ export class AnimViewer {
     if (gen !== this.gen) return;
     if (ev.type === 'warn') {
       // a step the engine could not run: worth knowing when rating
-      this.warnings.push(ev.msg);
+      this.warnings.push(`${ev.code}: ${ev.msg}`);
       if (!this.muted) this.renderSteps();
       return;
     }
