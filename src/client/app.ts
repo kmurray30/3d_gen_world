@@ -1,7 +1,7 @@
 import { setTownMap } from './render/textures';
 import type { TownMap } from '../shared/city/town';
 import '../shared/figure/catalog/index';
-import type { Entity, TimeOfDay, World } from '../shared/types';
+import type { Entity, TimeOfDay, Vec3, World } from '../shared/types';
 import { TIMES_OF_DAY } from '../shared/types';
 import { Engine } from '../shared/engine/index';
 import { DevConsole } from './ui/dev-console';
@@ -34,9 +34,10 @@ import { TalkChips } from './ui/talk';
 import { TalkController } from './app/talk';
 import type { TalkSuggestions } from '../shared/talk';
 import { warmGaits } from '../shared/engine/gait';
-import { PLAYER_BODY, bodyEye, bodySpecFor } from '../shared/engine/body';
-import { Hijack, ridePitch } from './app/hijack';
+import { PLAYER_BODY, bodyEye, bodySpecFor, boxRound, headroom, inBoxes, partBoxes, playerYawOf, type Box3 } from '../shared/engine/body';
+import { Hijack, reachPitch } from './app/hijack';
 import { RideControl } from './app/ride';
+import { RideCam } from './app/ride-cam';
 
 declare global {
   interface Window {
@@ -47,6 +48,7 @@ declare global {
       player: PlayerController;
       store: WorldStore;
       camera: CameraRig;
+      ride: RideCam;
       sounds: GameSounds;
       traffic: Traffic | null;
       drive: DriveController | null;
@@ -182,6 +184,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   engine.bodySpec = bodySpecFor(config.avatar?.word, config.avatar?.heightM ?? 1.5);
   const hijack = new Hijack();
   const rideCtl = new RideControl();
+  // first person in that body: a calm view of what it does (app/ride-cam.ts)
+  const ride = new RideCam();
   let holdOn = false;
   if (!atlas) recordVisit(slug, engine.world.size);
   if (atlas) {
@@ -579,6 +583,23 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     last = performance.now();
   });
 
+  /**
+   * The parts of the code-drawn things near the body (not it, nor what it holds) as boxes, with the box round each
+   * (`whole`, for a thing under 3 m: a tree is only its solid parts), and whether it is what the body sits on.
+   */
+  const nearBody = (b: Entity, p: Vec3): { parts: Box3[]; whole: Box3[]; seat: boolean }[] => {
+    const out: { parts: Box3[]; whole: Box3[]; seat: boolean }[] = [];
+    for (const t of engine.world.list()) {
+      if (t.id === b.id || t.parent === b.id || t.hidden || t.structure) continue;
+      const q = engine.world.renderPos(t);
+      const r = t.heightM * t.scale;
+      if (Math.abs(q[0] - p[0]) > r + 1.5 || Math.abs(q[2] - p[2]) > r + 1.5) continue;
+      const parts = partBoxes(t, q);
+      if (parts.length) out.push({ parts, whole: r < 3 ? [boxRound(parts)] : parts, seat: t.id === b.parent });
+    }
+    return out;
+  };
+
   const loop = (now: number) => {
     requestAnimationFrame(loop);
     if (paused) return;
@@ -597,9 +618,9 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     const steering = rideCtl.input(engine, move, !touch && desktop.sprint, !driving && rig.drivesPlayer, look, dt);
     if (steering && !wasSteering) hud.toast(coarse ? 'The pad steers. Push past the ring to go fast.' : 'WASD steers, Shift goes fast, E gets off.', 'info', 2500);
     // a command moving your body: your walking fights it, and enough of that breaks free (app/hijack.ts)
-    const ride = driving || steering ? 'none' : hijack.update(engine, dt, rig.drivesPlayer ? move : [0, 0], rig.drivesPlayer ? look : [0, 0]);
-    if (ride === 'free') hud.toast('You break free.', 'info', 1600);
-    else if (ride === 'resist') {
+    const fight = driving || steering ? 'none' : hijack.update(engine, dt, rig.drivesPlayer ? move : [0, 0]);
+    if (fight === 'free') hud.toast('You break free.', 'info', 1600);
+    else if (fight === 'resist') {
       if (!holdOn) hud.toast('Hold on...', 'info', 1000);
       holdOn = true;
       scene.effects.shake = Math.max(scene.effects.shake, 0.1);
@@ -610,9 +631,11 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       // the car can go away under you (a command removed it, an undo): on foot from here
       driving = !!drive?.active;
     } else if (engine.body) {
-      // the body goes where the command takes it, and you with it; sat on something, you may look round
+      // the body goes where the command takes it, and you with it; you may look round all along (in first person
+      // the ride's view turns; else, sat on something, you turn)
       desktop.consumeJump();
-      if (!engine.hijacked && rig.drivesPlayer) {
+      if (rig.mode === 'first' && !engine.mount) ride.look(-look[0] * sens, -look[1] * sens);
+      else if (!engine.hijacked && rig.drivesPlayer) {
         p.yaw -= look[0] * sens;
         p.pitch = Math.max(lo, Math.min(hi, p.pitch - look[1] * sens));
       }
@@ -629,17 +652,12 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       desktop.consumeJump();
       engine.collidePlayer();
     }
-    // in first person you see through the body's eyes, looking where its hands go while it reaches
-    const eyeOf = () => {
-      const b = engine.body;
-      return b && rig.mode === 'first' && !driving ? bodyEye(b, engine.world.renderPos(b)) : null;
-    };
-    rig.eye = eyeOf();
-    if (rig.eye && engine.hijacked) p.pitch += (ridePitch(engine, rig.eye) - p.pitch) * Math.min(1, dt * 3);
-    // riding, the camera follows the ride as it is drawn (app/ride.ts)
+    // riding a horse, a bike, a car: the camera follows the ride as it is drawn (app/ride.ts); else, in a body,
+    // the calm first-person view (app/ride-cam.ts)
     const riding = driving ? null : rideCtl.view(engine, p);
     const cam = driving ? drive!.camera(dt, look, sens) : rig.update(dt, riding ?? p, engine.body ? [0, 0] : look, sens, { move, up: desktop.upAxis, fast: desktop.sprint });
     if (riding) p.pitch = riding.pitch;
+    else if (ride.active) Object.assign(cam, { pos: [...ride.pose.pos], yaw: ride.pose.yaw, pitch: ride.pose.pitch });
     if (drive) driveButton?.set(drive.tick(dt), driving);
     if (!coarse) {
       if (desktop.locked) {
@@ -676,14 +694,50 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     // cars stay round what is drawn: the camera (it flies free of you in the free view)
     traffic?.update(dt, cam.pos);
     engine.update(dt);
-    // the body moved this frame: the eye goes with it
-    if (rig.mode === 'first' && !driving) {
-      const eye = eyeOf();
-      const rideNow = eye ? rideCtl.view(engine, p) : null;
-      if (eye) {
-        cam.pos = rideNow ? rideCtl.eye(eye, dt) : eye;
-        cam.yaw = rideNow?.yaw ?? p.yaw;
-        cam.pitch = p.pitch;
+    // the body moved this frame: in first person the ride's view follows it, calmly; when it is gone (handed back,
+    // or the view changed) you look on from where the ride left off
+    const b = rig.mode === 'first' && !driving ? engine.body : undefined;
+    const rideNow = b ? rideCtl.view(engine, p) : null;
+    if (b && rideNow) {
+      // on a ride: the eye at the rider's eyes, its bob eased, turned with the ride
+      if (ride.active) ride.end();
+      cam.pos = rideCtl.eye(bodyEye(b, engine.world.renderPos(b)), dt);
+      cam.yaw = rideNow.yaw;
+      cam.pitch = p.pitch;
+    } else if (b && !ride.active) ride.start(cam.pos, p.yaw, p.pitch);
+    if (b && !rideNow) {
+      const at = engine.world.renderPos(b);
+      const eye = bodyEye(b, at);
+      const seated = !!b.parent;
+      const over = seated ? eye : at;
+      const near = nearBody(b, at);
+      const v = ride.update(dt, {
+        root: at,
+        eye,
+        heightM: b.heightM * b.scale,
+        seated,
+        facing: playerYawOf(b),
+        reach: reachPitch(engine, ride.pose.pos),
+        ground: engine.world.ground(at[0], at[2]),
+        // seated, what hangs over the seat (the top bunk); standing, what hangs over the head
+        ceiling: Math.min(...near.map((n) => headroom(n.parts, over[0], over[2], at[1] + (seated ? 0.3 : 1)))),
+        // never into a thing (nor between a bunk bed's decks; a big one, a tree, only its solid parts), but onto
+        // what the body sits on
+        clear: (pt) => !near.some((n) => !n.seat && inBoxes(n.whole, pt)),
+      });
+      Object.assign(cam, { pos: [...v.pos], yaw: v.yaw, pitch: v.pitch });
+      // where you look is where you face: what is ahead, what you talk to (a command driving the body turns you)
+      p.pitch = v.pitch;
+      if (!engine.hijacked) p.yaw = v.yaw;
+    } else if (ride.active) {
+      const v = ride.end();
+      if (rig.mode === 'first') {
+        p.yaw = v.yaw;
+        p.pitch = Math.max(lo, Math.min(hi, v.pitch));
+        rig.settleFrom(v.pos, p);
+        // it tilted to see a hand: back to where you were looking (unless you looked round yourself)
+        if (!ride.looked) rig.pitchBack = Math.max(lo, Math.min(hi, ride.startPitch));
+        Object.assign(cam, { pos: [...v.pos], yaw: p.yaw, pitch: p.pitch });
       }
     }
     scene.hideBody = rig.mode === 'first' && !driving && !!engine.body;
@@ -719,7 +773,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   };
   requestAnimationFrame(loop);
   void sounds.mixer.load().then(refreshViewLabels);
-  window.__game = { world, engine, scene, player, store, camera: rig, sounds, traffic, drive, sculpt: sculptStats, queryOffers, talk };
+  window.__game = { world, engine, scene, player, store, camera: rig, ride, sounds, traffic, drive, sculpt: sculptStats, queryOffers, talk };
 }
 
 /** Phones and tablets: coarse pointer, or touch points without hover. Touch laptops keep desktop controls. */

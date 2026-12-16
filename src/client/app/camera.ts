@@ -56,8 +56,12 @@ export class CameraRig {
   /** The free camera's own state, kept between visits. */
   private readonly free: CameraPose = { pos: [0, 3, 6], yaw: 0, pitch: -0.3 };
   private dist = ANGLES[1].dist;
-  /** Where first person's eye is instead of the player's head: the eyes of the body a command moves (engine/body.ts). */
-  eye: Vec3 | null = null;
+  /** First person: how far the eye still is from the player's head, easing away (after a ride in their body,
+   *  app/ride-cam.ts, the view glides back to the head instead of jumping there). */
+  private settle: Vec3 = [0, 0, 0];
+  /** First person: a pitch the view tilts back to by itself (after a ride that tilted it to see a hand), until
+   *  the player looks up or down. */
+  pitchBack: number | null = null;
   private down = ANGLES[1].down * DEG;
 
   /** Pitch limits the player controller should apply in the current mode (radians). */
@@ -88,7 +92,14 @@ export class CameraRig {
       this.dist = 0.5;
     }
     if (mode === 'first') player.pitch = clamp(player.pitch, -PITCH_LIMIT_FIRST, PITCH_LIMIT_FIRST);
+    this.pitchBack = null;
     this.mode = mode;
+  }
+
+  /** First person: the eye is at `from` now, and eases back to the player's head from there. */
+  settleFrom(from: Vec3, player: PlayerState): void {
+    this.settle = [from[0] - player.pos[0], from[1] - player.pos[1] - PLAYER_EYE_HEIGHT, from[2] - player.pos[2]];
+    if (Math.hypot(...this.settle) > 3) this.settle = [0, 0, 0];
   }
 
   /** Put the free camera somewhere (tests and screenshots): switches to free mode. */
@@ -127,7 +138,16 @@ export class CameraRig {
     const p = this.pose;
     if (this.mode === 'first') {
       this.pitchGoal = null;
-      p.pos = this.eye ? [...this.eye] : [player.pos[0], player.pos[1] + PLAYER_EYE_HEIGHT, player.pos[2]];
+      if (this.pitchBack !== null) {
+        if (look[1] !== 0) this.pitchBack = null;
+        else {
+          player.pitch += (this.pitchBack - player.pitch) * Math.min(1, dt * 3);
+          if (Math.abs(this.pitchBack - player.pitch) < 0.002) this.pitchBack = null;
+        }
+      }
+      const k = Math.exp(-dt * 8);
+      this.settle = this.settle.map((v) => (Math.abs(v * k) < 1e-3 ? 0 : v * k)) as Vec3;
+      p.pos = [player.pos[0] + this.settle[0], player.pos[1] + PLAYER_EYE_HEIGHT + this.settle[1], player.pos[2] + this.settle[2]];
       p.yaw = player.yaw;
       p.pitch = player.pitch;
       return p;
