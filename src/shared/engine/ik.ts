@@ -405,8 +405,14 @@ function mouthAt(body: Body, pose: BodyPose): Vec3 | null {
   if (!a) return null;
   return a.on ? pointOf(body.fig, pose, a.on, anchorLocal(body.fig, a)) : anchorLocal(body.fig, a);
 }
-/** How close a mouth must come: a hundredth of the body's height. */
-const mouthTol = (body: Body) => 0.01 * body.fig.heightM;
+/** How near a mouth comes to what it bites: 1% of the figure's height, and at most a tenth of its hand's width
+ *  where it has hands, so a bite lands within §4.4's 0.15 hand sizes on any proportions (a re-proportioned baby's
+ *  hand can be well under the 7% of its height a stock one is). */
+const mouthTol = (body: Body): number => {
+  const hand = body.hands.R ?? body.hands.L;
+  const b = hand ? restGeometry(body.fig).world.get(hand.on) : undefined;
+  return Math.min(0.01 * body.fig.heightM, b ? 0.1 * (b.max[0] - b.min[0]) : Infinity);
+};
 
 /** Try a goal from a pose without moving the body: arms by IK, a mouth only if it is already there. */
 function reachFrom(body: Body, pose: BodyPose, hand: ReachHand, goal: Goal, stand: Stand): { pose: BodyPose; ok: boolean } | null {
@@ -893,7 +899,11 @@ export class ReachTask implements Task {
           return true;
         }
         this.dur = this.args.dur ?? (plan.kind === 'crouch' || plan.kind === 'bow' ? 0.7 : 0.4);
-        if (plan.spot && Math.hypot(plan.spot.pos[0] - e.pos[0], plan.spot.pos[2] - e.pos[2]) > 0.02) {
+        // already there: within 1% of the actor's height (2 cm on a man), and a mouth, which only the body carries
+        // over its target, within its bite (a baby's, a quarter-size one's above all, would miss a watermelon's top
+        // by the step it did not take)
+        const near = this.args.hand === 'mouth' ? Math.min(0.01 * renderHeight(e), mouthTol(bodyOf(figureOfEntity(e)!)) * e.scale) : 0.01 * renderHeight(e);
+        if (plan.spot && Math.hypot(plan.spot.pos[0] - e.pos[0], plan.spot.pos[2] - e.pos[2]) > near) {
           this.phase = 'walk';
           this.walking = true;
           tr.walk = 'face';

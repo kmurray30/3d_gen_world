@@ -18,87 +18,24 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { CHUNKS } from '../src/shared/figure/catalog/index';
 import { getFigure } from '../src/shared/figure/items';
-import { ANCHORS_VERSION, checkContract, deriveAnchors, type AnchorSet, type FigAnchor } from '../src/shared/figure/anchors';
-// props feed the anchors (a sittable top, a mount's back, a container's rim) and gate the class contracts
-import '../src/shared/props/figureProps';
+import { checkContract, deriveAnchors, type AnchorSet } from '../src/shared/figure/anchors';
 import { AUTO_NAME, partKinds } from '../src/shared/figure/kinds';
-import { coerceParams, generate, type GenName } from '../src/shared/structure/index';
-import { checkStructureContract, structureAnchors } from '../src/shared/structure/anchors';
-import type { DecalResolver } from '../src/shared/structure/types';
 import type { Figure } from '../src/shared/figure/types';
 import type { Step } from '../src/shared/schema';
+import { LOCK_FILE, SET, lockDiff, lockSet } from './lib/set-anchors';
 
-const LOCK = path.resolve('src/shared/figure/anchors.lock.json');
 const check = process.argv.includes('--check');
 const quiet = process.argv.includes('--quiet');
 
-interface SetEntry {
-  word: string;
-  structure?: { gen: string; params?: Record<string, unknown>; seed?: number };
-}
-const SET = JSON.parse(fs.readFileSync(path.resolve('scripts/mvp-set.json'), 'utf8')) as SetEntry[];
-
-/** Sockets made by helpers other words share: their author names stay until scale-out (design §1.2, §8.5). */
-const HELPER_SOCKETS: Record<string, string> = {
-  hand: "the person helper's right hand (people-a.ts W)",
-  'car:seat': "the sedan helper's driving seat (objects-07.ts)",
-};
-
-/** The door and window drawings the server's word list resolves to (their real pixel sizes). */
-const decals: DecalResolver = (word) => (word === 'door' ? { file: 'door.webp', w: 261, h: 399 } : word === 'window' ? { file: 'window.webp', w: 312, h: 373 } : null);
-
-const errors: string[] = [];
 const log = (s: string) => {
   if (!quiet) console.log(s);
 };
 
-/* ----- the set ----- */
+/* ----- the set (scripts/lib/set-anchors.ts, shared with the contract test) ----- */
 
-const lockFigures: Record<string, { hash: string; sig: string; anchors: FigAnchor[] }> = {};
-const lockStructures: Record<string, { gen: string; hash: string; sig: string; anchors: FigAnchor[] }> = {};
-for (const en of SET) {
-  if (en.structure) {
-    const st = en.structure;
-    const s = generate(st.gen, coerceParams(st.gen as GenName, st.params ?? {}), st.seed ?? 7, decals);
-    if (!s) {
-      errors.push(`${en.word}: structure ${st.gen} did not build`);
-      continue;
-    }
-    const set = structureAnchors(s);
-    lockStructures[en.word] = { gen: st.gen, hash: set.hash, sig: set.sig, anchors: set.list };
-    for (const m of checkStructureContract(s)) errors.push(`${en.word}: structure contract: needs ${m}`);
-    continue;
-  }
-  const fig = getFigure(en.word);
-  if (!fig) {
-    errors.push(`${en.word}: no catalog figure`);
-    continue;
-  }
-  const set = deriveAnchors(fig);
-  lockFigures[en.word] = { hash: set.hash, sig: set.sig, anchors: set.list };
-  for (const m of checkContract(fig, set).missing) errors.push(`${en.word}: ${m.cls} contract: needs ${m.need}`);
-  for (const s of fig.sockets ?? []) {
-    const a = set.list.find((x) => x.sock === s.name);
-    if (!a) errors.push(`${en.word}: socket ${s.name} has no anchor`);
-    else if (a.name !== s.name && !HELPER_SOCKETS[s.name] && !HELPER_SOCKETS[`${en.word}:${s.name}`])
-      errors.push(`${en.word}: socket ${s.name} is anchor ${a.name}: rename it in the catalog (design §1.2)`);
-  }
-}
-
-/** One anchor a line, so a change reads as a diff of the anchors that changed. */
-function lockText(): string {
-  const block = (o: Record<string, { anchors: FigAnchor[] } & Record<string, unknown>>) =>
-    Object.keys(o)
-      .sort()
-      .map((w) => {
-        const { anchors, ...head } = o[w];
-        const h = JSON.stringify(head).slice(1, -1);
-        return `    ${JSON.stringify(w)}: {${h}, "anchors": [\n${anchors.map((a) => `      ${JSON.stringify(a)}`).join(',\n')}\n    ]}`;
-      })
-      .join(',\n');
-  return `{\n  "v": ${ANCHORS_VERSION},\n  "figures": {\n${block(lockFigures)}\n  },\n  "structures": {\n${block(lockStructures)}\n  }\n}\n`;
-}
-const text = lockText();
+const lock = lockSet();
+const errors = [...lock.errors];
+const { text, figures: lockFigures, structures: lockStructures } = lock;
 
 /* ----- the rest of the catalog, best effort ----- */
 
@@ -192,18 +129,14 @@ if (errors.length) {
   process.exit(1);
 }
 if (check) {
-  const old = fs.existsSync(LOCK) ? fs.readFileSync(LOCK, 'utf8') : '';
-  if (old !== text) {
-    const was = old ? (JSON.parse(old) as { figures: Record<string, { hash: string }>; structures: Record<string, { hash: string }> }) : { figures: {}, structures: {} };
-    const now = JSON.parse(text) as typeof was;
-    for (const kind of ['figures', 'structures'] as const)
-      for (const w of new Set([...Object.keys(was[kind] ?? {}), ...Object.keys(now[kind])]))
-        if (was[kind]?.[w]?.hash !== now[kind][w]?.hash) console.error(`changed: ${w} (${was[kind]?.[w]?.hash ?? 'none'} -> ${now[kind][w]?.hash ?? 'none'})`);
+  const diff = lockDiff(lock);
+  if (diff.length) {
+    for (const d of diff) console.error(d);
     console.error('anchors.lock.json is out of date: run npx tsx scripts/gen-anchors.ts and review the diff');
     process.exit(1);
   }
   console.log('anchors.lock.json is up to date');
 } else {
-  fs.writeFileSync(LOCK, text);
-  console.log(`wrote ${path.relative(process.cwd(), LOCK)}`);
+  fs.writeFileSync(LOCK_FILE, text);
+  console.log(`wrote ${path.relative(process.cwd(), LOCK_FILE)}`);
 }

@@ -65,7 +65,7 @@ export interface AnchorSet {
   hash: string;
 }
 /** Bumped whenever derivation changes what it finds: cached sets with another version are stale. */
-export const ANCHORS_VERSION = 2;
+export const ANCHORS_VERSION = 3;
 
 /* ----- traits: the props (§2) a few rules depend on, supplied from outside ----- */
 
@@ -983,6 +983,13 @@ function toAnchor(c: Ctx, d: Draft & { side: Side; name: string }): FigAnchor {
   return a;
 }
 
+/** A holdable thing with no grip of its own (no handle, nothing it opens by) is held by its centre (§1.4): a ball,
+ *  a slice of bread, a phone. Its grip is the middle of its box, facing forward. */
+function centreGrip(c: Ctx, derived: readonly Draft[]): Draft | null {
+  if (!c.traits.holdable || derived.some((d) => d.type === 'grip')) return null;
+  return { type: 'grip', P: boxCentre(c.g.all), host: '', n: [0, 0, 1], src: 'derived' };
+}
+
 /** Derive a figure's anchors (not memoised; use anchorsOf). */
 export function deriveAnchors(fig: Figure, traits: AnchorTraits = traitsOf(fig)): AnchorSet {
   const g = restGeometry(fig);
@@ -996,6 +1003,8 @@ export function deriveAnchors(fig: Figure, traits: AnchorTraits = traitsOf(fig))
   const openings = openingDrafts(c, socks);
   const rim = rimDraft(c, socks, openings);
   const derived: Draft[] = [deriveBase(c), top, ...openings, ...(rim ? [rim] : []), ...seatDrafts(c, top), ...standDrafts(c), ...mechanismDrafts(c), ...bodyDrafts(c)];
+  const grip = centreGrip(c, derived);
+  if (grip) derived.push(grip);
   const merged = merge(c, socks, derived);
   const list = nameAll(c, merged)
     .map((d) => toAnchor(c, d))
@@ -1328,6 +1337,10 @@ export function checkContract(fig: Figure, set: AnchorSet = anchorsOf(fig), trai
       need('openable', list.some((a) => a.type === 'grip' && own.has(a.on)), `a grip on ${m.name}`);
     }
     if (traits.openable) need('openable', movers.length > 0, 'a hinge or slider');
+  }
+  if (traits.holdable) {
+    classes.push('holdable');
+    need('holdable', count('grip') > 0, 'a grip (a handle, else its centre)');
   }
   if (traits.rideable && !traits.alive) {
     classes.push('vehicle');
