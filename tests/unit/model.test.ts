@@ -137,3 +137,22 @@ describe('the checks reject bad models with a report', () => {
     expect(readModelAnswer('{"error": "no idea"}', 'x').error).toBe('no idea');
   });
 });
+
+describe('part kinds a real model strays into', () => {
+  it('a near word maps to its kind, and any other is dropped rather than failing the model', () => {
+    const seg = structuredClone(mockModel('segway')) as { parts: Array<Record<string, unknown>> };
+    const kinds: Record<string, string> = { deck: 'platform', column: 'pole', bar: 'Handlebar', hubL: 'axle', wheelL: 'tire', light: 'headlight', hubR: 'gizmo' };
+    for (const p of seg.parts) if (kinds[p.name as string]) p.kind = kinds[p.name as string];
+    const parsed = ModelSchema.safeParse(seg);
+    expect(parsed.success).toBe(true);
+    const by = new Map(parsed.data!.parts.map((p) => [p.name, p.kind]));
+    expect(by.get('deck')).toBe('stand');
+    expect(by.get('column')).toBe('post');
+    expect(by.get('bar')).toBe('handle');
+    expect(by.get('hubL')).toBe('deco');
+    expect(by.get('wheelL')).toBe('wheel');
+    expect(by.get('light')).toBe('lamp');
+    expect(by.get('hubR')).toBeUndefined();
+    expect(checkModel(seg).ok).toBe(true);
+  });
+});

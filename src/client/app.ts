@@ -7,7 +7,7 @@ import { Engine } from '../shared/engine/index';
 import { DevConsole } from './ui/dev-console';
 import { compactWorld, fetchConfig, receiveModels, streamNdjson, type ClientConfig } from './net/api';
 import { WorldStore, openWorld } from './app/state';
-import type { Step2 } from '../shared/program/schema';
+import { CONTRACT, type Step2 } from '../shared/program/schema';
 import { starterWorld } from '../shared/engine/presets';
 import { defaultSprite } from '../shared/engine/sizing';
 import { SceneView } from './render/scene';
@@ -265,7 +265,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   const onCommand = (text: string) => {
     store.pushUndo();
     sounds?.ui('send');
-    return runStream(`/api/worlds/${slug}/command`, { command: text, context: compactWorld(engine, targetId, 40, rigOf) }, 'thinking...', text);
+    return runStream(`/api/worlds/${slug}/command`, { command: text, context: compactWorld(engine, targetId, 40, rigOf), contract: CONTRACT }, 'thinking...', text);
   };
   const onUndo = async () => {
     if (busy) {
@@ -303,10 +303,16 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
         if (ev.t === 'model') {
           // a generated model, before the first step that uses its word (§4.8)
           receiveModels([ev]);
+        } else if (ev.t === 'program') {
+          // a program the ladder chose, before the call that pins it: binding happens here (§4.8)
+          engine.learnProgram(ev.body);
         } else if (ev.t === 'step') {
           engine.append(script, ev.step, ev.res);
           count++;
           hud.setStatus(`${label} (${count})`);
+        } else if (ev.t === 'done' && ev.reason === 'contract') {
+          // the server runs another contract: this page is out of date (§4.8)
+          location.reload();
         } else if (ev.t === 'error' || ev.t === 'warn') {
           console.warn(`[command ${ev.t}]`, ev.msg);
         } else if (ev.t === 'done') {

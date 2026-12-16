@@ -25,6 +25,30 @@ import { PropsSchema, type Props } from '../props/schema';
 import { anchorTraits, registerModelProps } from '../props/figureProps';
 
 /** The model format's version; a body written in another is refused. */
+/** Words a model writes for a part kind that are not on the list, and the kind each means. */
+const KIND_SYNONYMS: Readonly<Record<string, PartKind>> = {
+  deck: 'stand', platform: 'stand', footrest: 'stand', footboard: 'stand', board: 'stand',
+  saddle: 'seat', bench: 'seat', chair: 'seat', cushion: 'seat',
+  handlebar: 'handle', handlebars: 'handle', grip: 'handle', bar: 'handle', steering: 'handle', steering_wheel: 'handle',
+  light: 'lamp', headlight: 'lamp', bulb: 'lamp', lantern: 'lamp',
+  tire: 'wheel', tyre: 'wheel', caster: 'wheel', roller: 'wheel',
+  frame: 'body', chassis: 'body', hull: 'body', shell_body: 'body', housing: 'body', casing: 'body', cabin: 'body',
+  column: 'post', pole: 'post', stem: 'post', mast: 'post', shaft: 'post', stick: 'post',
+  hole: 'opening', slot: 'opening', mouth_opening: 'opening',
+  display: 'screen', monitor: 'screen',
+  antler: 'horn', tusk: 'horn',
+  leg: 'leg_struct', foot_struct: 'leg_struct',
+  ornament: 'deco', decoration: 'deco', trim: 'deco', axle: 'deco', hub: 'deco', fender: 'deco', bolt: 'deco', stripe: 'deco', detail: 'deco', accent: 'deco', motor: 'deco', battery: 'deco', panel: 'deco',
+};
+
+/** A written kind as one of the list: itself, its synonym, or none. */
+function partKindOf(k: unknown): PartKind | undefined {
+  if (typeof k !== 'string') return undefined;
+  const w = k.trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if ((PART_KINDS as readonly string[]).includes(w)) return w as PartKind;
+  return KIND_SYNONYMS[w] ?? KIND_SYNONYMS[w.replace(/s$/, '')];
+}
+
 export const MODEL_VERSION = 1;
 
 const num = (lo: number, hi: number) => z.number().min(lo).max(hi);
@@ -52,7 +76,9 @@ export const ModelPartSchema = z
     /** Where it turns, figure space, units of h; default its centre. A swing's pivot must be on an edge. */
     pivot: AtH.optional(),
     name: z.string().regex(/^[a-z][A-Za-z0-9]{0,23}$/, 'a name: a lowercase letter, then letters and digits (wheelL, lid, deck)'),
-    kind: z.enum(PART_KINDS as unknown as [PartKind, ...PartKind[]]).optional(),
+    /** One of the closed list. A real model strays from it now and then ("deck", "axle"): a near word maps to its
+     *  kind, and any other is dropped (the part is then only a shape; the class check asks for what is missing). */
+    kind: z.preprocess(partKindOf, z.enum(PART_KINDS as unknown as [PartKind, ...PartKind[]]).optional()),
     /** A part named before this one (or a kit joint: hips, torso, head, body, neck...) it rides on. */
     parent: z.string().max(24).optional(),
     /** Turns the solid about its centre, degrees. */

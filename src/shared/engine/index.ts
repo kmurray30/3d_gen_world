@@ -1030,6 +1030,22 @@ export class Engine {
       this.scheduler.append(script, b);
     }
   }
+  /**
+   * Learn a program the server sent ahead of a `call` that pins it by hash (§4.8): binding happens here, in the
+   * receiving engine, so the program must be in its library first. Logged, so a replay learns it at the same tick.
+   * Returns its hash; a body that does not parse is not learnt (null, after a BIND_FAILED warning).
+   */
+  learnProgram(body: Program): string | null {
+    let hash: string;
+    try {
+      hash = this.programs.add(body);
+    } catch (err) {
+      this.warn('BIND_FAILED', `a program sent for ${(body as { verb?: string })?.verb ?? '?'} does not parse: ${(err as Error).message.slice(0, 200)}`);
+      return null;
+    }
+    this.record({ type: 'program', body: structuredClone(body) });
+    return hash;
+  }
   /** What the server resolved for a streamed step (or a step inside one), if anything. */
   resolvedFor(step: object): StepResolutions | undefined {
     return this.streamRes.get(step);

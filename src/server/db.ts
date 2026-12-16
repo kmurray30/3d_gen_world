@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { World } from '../shared/types';
+import { costUsd } from './llm/usage';
 
 export interface CommandLog {
   slug: string;
@@ -10,6 +11,10 @@ export interface CommandLog {
   ms: number;
   model: string;
   errors: string[];
+  /** Tokens the command LLM read and wrote, and what they cost (§4.3); none for the router's commands. */
+  tokensIn?: number;
+  tokensOut?: number;
+  costUsd?: number;
 }
 
 /** A verdict on one click entry of a word's act, from the animation viewer. */
@@ -92,6 +97,7 @@ export class Db {
     // databases made before ratings remembered which version of the act they judged
     const cols = this.db.prepare('PRAGMA table_info(anim_ratings)').all() as Array<{ name: string }>;
     if (!cols.some((c) => c.name === 'act_hash')) this.db.exec("ALTER TABLE anim_ratings ADD COLUMN act_hash TEXT NOT NULL DEFAULT ''");
+    this.initLadder();
   }
 
   getWorld(slug: string): World | null {
@@ -143,8 +149,8 @@ export class Db {
 
   logCommand(c: CommandLog): void {
     this.db
-      .prepare('INSERT INTO commands (slug, text, steps, ms, model, errors, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(c.slug, c.text, c.steps, c.ms, c.model, JSON.stringify(c.errors), Date.now());
+      .prepare('INSERT INTO commands (slug, text, steps, ms, model, errors, created_at, tokens_in, tokens_out, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(c.slug, c.text, c.steps, c.ms, c.model, JSON.stringify(c.errors), Date.now(), c.tokensIn ?? 0, c.tokensOut ?? 0, c.costUsd ?? 0);
   }
 
   /** Every animation rating, by word and click. */
@@ -251,6 +257,156 @@ export class Db {
 
   /* ===== end 1e generated models ===== */
 
+  /* ======================================================================================================== */
+  /* 1e: the program ladder's tables (design §4.3): programs, their cache keys and phrase vectors, validation   */
+  /* reports, generation jobs with their token costs, and token costs on commands. Everything for the ladder    */
+  /* lives in this block.                                                                                        */
+  /* ======================================================================================================== */
+
+  private initLadder(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS programs (hash TEXT PRIMARY KEY, verb TEXT NOT NULL, class TEXT NOT NULL,
+        contract INTEGER NOT NULL, body TEXT NOT NULL, source TEXT NOT NULL, parent TEXT, created_at INTEGER NOT NULL,
+        retired INTEGER NOT NULL DEFAULT 0, pinned INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS program_keys (key TEXT NOT NULL, hash TEXT NOT NULL, rank INTEGER NOT NULL DEFAULT 0,
+        traffic REAL NOT NULL DEFAULT 1, PRIMARY KEY (key, hash));
+      CREATE INDEX IF NOT EXISTS program_keys_hash ON program_keys (hash);
+      CREATE TABLE IF NOT EXISTS program_vecs (hash TEXT PRIMARY KEY, part TEXT NOT NULL, phrase TEXT NOT NULL, vec BLOB NOT NULL);
+      CREATE INDEX IF NOT EXISTS program_vecs_part ON program_vecs (part);
+      CREATE TABLE IF NOT EXISTS validations (hash TEXT NOT NULL, subject TEXT NOT NULL, contract INTEGER NOT NULL, ok INTEGER NOT NULL,
+        report TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (hash, subject, contract));
+      CREATE TABLE IF NOT EXISTS gen_jobs (id TEXT PRIMARY KEY, kind TEXT NOT NULL, key TEXT NOT NULL, state TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, error TEXT, tokens_in INTEGER NOT NULL DEFAULT 0, tokens_out INTEGER NOT NULL DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0, at INTEGER NOT NULL);
+    `);
+    const cmd = this.db.prepare('PRAGMA table_info(commands)').all() as Array<{ name: string }>;
+    for (const [col, type] of [
+      ['tokens_in', 'INTEGER'],
+      ['tokens_out', 'INTEGER'],
+      ['cost_usd', 'REAL'],
+    ] as const) {
+      if (!cmd.some((c) => c.name === col)) this.db.exec(`ALTER TABLE commands ADD COLUMN ${col} ${type} NOT NULL DEFAULT 0`);
+    }
+  }
+
+  /**
+   * At start (§4.3): drop every non-builtin program and validation stored under another contract, with their keys
+   * and vectors, and re-insert the builtins from source. Returns how many stale programs went.
+   */
+  syncPrograms(contract: number, builtins: ReadonlyArray<{ hash: string; verb: string; cls: string; body: unknown }>): number {
+    const stale = this.db.prepare("SELECT hash FROM programs WHERE source != 'builtin' AND contract != ?").all(contract) as Array<{ hash: string }>;
+    for (const { hash } of stale) {
+      this.db.prepare('DELETE FROM program_keys WHERE hash = ?').run(hash);
+      this.db.prepare('DELETE FROM program_vecs WHERE hash = ?').run(hash);
+      this.db.prepare('DELETE FROM programs WHERE hash = ?').run(hash);
+    }
+    this.db.prepare('DELETE FROM validations WHERE contract != ?').run(contract);
+    this.db.prepare("DELETE FROM programs WHERE source = 'builtin'").run();
+    const now = Date.now();
+    const put = this.db.prepare("INSERT OR REPLACE INTO programs (hash, verb, class, contract, body, source, parent, created_at) VALUES (?, ?, ?, ?, ?, 'builtin', NULL, ?)");
+    for (const b of builtins) put.run(b.hash, b.verb, b.cls, contract, JSON.stringify(b.body), now);
+    return stale.length;
+  }
+
+  /** Store a validated program (a no-op for one stored already). */
+  putProgram(p: { hash: string; verb: string; cls: string; contract: number; body: unknown; source: 'builtin' | 'llm' | 'human'; parent?: string }): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO programs (hash, verb, class, contract, body, source, parent, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(p.hash, p.verb, p.cls, p.contract, JSON.stringify(p.body), p.source, p.parent ?? null, Date.now());
+  }
+
+  getProgram(hash: string): { hash: string; verb: string; body: unknown; source: string; retired: boolean; contract: number } | null {
+    const r = this.db.prepare('SELECT hash, verb, body, source, retired, contract FROM programs WHERE hash = ?').get(hash) as
+      | { hash: string; verb: string; body: string; source: string; retired: number; contract: number }
+      | undefined;
+    return r ? { hash: r.hash, verb: r.verb, body: JSON.parse(r.body), source: r.source, retired: !!r.retired, contract: r.contract } : null;
+  }
+
+  /** Cache a program under a key (rank orders several for one key, best first). */
+  putProgramKey(key: string, hash: string, rank = 0): void {
+    this.db.prepare('INSERT OR IGNORE INTO program_keys (key, hash, rank) VALUES (?, ?, ?)').run(key, hash, rank);
+  }
+
+  /** The live (validated under this contract, unretired) programs cached under a key, best-ranked first. */
+  programsForKey(key: string, contract: number): Array<{ hash: string; body: unknown }> {
+    const rows = this.db
+      .prepare('SELECT p.hash, p.body FROM program_keys k JOIN programs p ON p.hash = k.hash WHERE k.key = ? AND p.retired = 0 AND p.contract = ? ORDER BY k.rank DESC, k.traffic DESC, p.created_at')
+      .all(key, contract) as Array<{ hash: string; body: string }>;
+    return rows.map((r) => ({ hash: r.hash, body: JSON.parse(r.body) }));
+  }
+
+  /** The live programs cached under any key starting with a prefix (a verb's, `verb|`), each once. */
+  programsByKeyPrefix(prefix: string, contract: number): Array<{ hash: string; body: unknown }> {
+    const rows = this.db
+      .prepare("SELECT DISTINCT p.hash, p.body FROM program_keys k JOIN programs p ON p.hash = k.hash WHERE k.key >= ? AND k.key < ? AND p.retired = 0 AND p.contract = ? ORDER BY p.created_at")
+      .all(prefix, prefix + '￿', contract) as Array<{ hash: string; body: string }>;
+    return rows.map((r) => ({ hash: r.hash, body: JSON.parse(r.body) }));
+  }
+
+  /** The verbs that have a live cached program (the router's cached verb phrases). */
+  cachedVerbs(contract: number): string[] {
+    const rows = this.db.prepare('SELECT DISTINCT k.key FROM program_keys k JOIN programs p ON p.hash = k.hash WHERE p.retired = 0 AND p.contract = ?').all(contract) as Array<{ key: string }>;
+    return [...new Set(rows.map((r) => r.key.slice(0, r.key.indexOf('|'))))];
+  }
+
+  /** A program's phrase vector, in a partition (§4.1 rung 2). */
+  putProgramVec(hash: string, part: string, phrase: string, vec: Float32Array): void {
+    this.db.prepare('INSERT OR REPLACE INTO program_vecs (hash, part, phrase, vec) VALUES (?, ?, ?, ?)').run(hash, part, phrase, new Uint8Array(vec.buffer, vec.byteOffset, vec.byteLength));
+  }
+
+  /** Every live program's vector in a partition. */
+  programVecs(part: string, contract: number): Array<{ hash: string; phrase: string; vec: Float32Array; body: unknown }> {
+    const rows = this.db
+      .prepare('SELECT v.hash, v.phrase, v.vec, p.body FROM program_vecs v JOIN programs p ON p.hash = v.hash WHERE v.part = ? AND p.retired = 0 AND p.contract = ?')
+      .all(part, contract) as Array<{ hash: string; phrase: string; vec: Uint8Array; body: string }>;
+    return rows.map((r) => ({ hash: r.hash, phrase: r.phrase, vec: new Float32Array(r.vec.buffer.slice(r.vec.byteOffset, r.vec.byteOffset + r.vec.byteLength)), body: JSON.parse(r.body) }));
+  }
+
+  /** One subject's validation report for a program (§4.4). */
+  putValidation(v: { hash: string; subject: string; contract: number; ok: boolean; report: unknown }): void {
+    this.db
+      .prepare('INSERT OR REPLACE INTO validations (hash, subject, contract, ok, report, at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(v.hash, v.subject, v.contract, v.ok ? 1 : 0, JSON.stringify(v.report), Date.now());
+  }
+
+  validationsOf(hash: string): Array<{ subject: string; ok: boolean; report: unknown }> {
+    const rows = this.db.prepare('SELECT subject, ok, report FROM validations WHERE hash = ? ORDER BY subject').all(hash) as Array<{ subject: string; ok: number; report: string }>;
+    return rows.map((r) => ({ subject: r.subject, ok: !!r.ok, report: JSON.parse(r.report) }));
+  }
+
+  /** A generation job starts (kind: 'program', 'model'...; key: what it is for). Returns its id. */
+  startJob(kind: string, key: string): string {
+    const id = `${kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    this.db.prepare("INSERT INTO gen_jobs (id, kind, key, state, at) VALUES (?, ?, ?, 'running', ?)").run(id, kind, key, Date.now());
+    return id;
+  }
+
+  /** A job ends: its state ('done', 'failed'), attempts and why it failed. */
+  finishJob(id: string, state: string, o: { attempts?: number; error?: string } = {}): void {
+    this.db.prepare('UPDATE gen_jobs SET state = ?, attempts = COALESCE(?, attempts), error = ? WHERE id = ?').run(state, o.attempts ?? null, o.error ?? null, id);
+  }
+
+  job(id: string): { id: string; kind: string; key: string; state: string; attempts: number; error: string | null; tokens_in: number; tokens_out: number; cost_usd: number } | null {
+    return (this.db.prepare('SELECT id, kind, key, state, attempts, error, tokens_in, tokens_out, cost_usd FROM gen_jobs WHERE id = ?').get(id) as never) ?? null;
+  }
+
+  jobs(kind?: string): Array<{ id: string; kind: string; key: string; state: string; attempts: number; tokens_in: number; tokens_out: number; cost_usd: number }> {
+    const sql = 'SELECT id, kind, key, state, attempts, tokens_in, tokens_out, cost_usd FROM gen_jobs' + (kind ? ' WHERE kind = ?' : '') + ' ORDER BY at';
+    return (kind ? this.db.prepare(sql).all(kind) : this.db.prepare(sql).all()) as never;
+  }
+
+  /** Add tokens and their cost to a job. */
+  addJobUsage(id: string, tokensIn: number, tokensOut: number, cost: number): void {
+    this.db.prepare('UPDATE gen_jobs SET tokens_in = tokens_in + ?, tokens_out = tokens_out + ?, cost_usd = cost_usd + ? WHERE id = ?').run(tokensIn, tokensOut, cost, id);
+  }
+
+  /** The commands logged, newest last, with their token costs. */
+  commandCosts(): Array<{ text: string; model: string; tokens_in: number; tokens_out: number; cost_usd: number }> {
+    return this.db.prepare('SELECT text, model, tokens_in, tokens_out, cost_usd FROM commands ORDER BY id').all() as never;
+  }
+
+  /* ===================================== end of the 1e ladder block ======================================= */
+
   close(): void {
     this.db.close();
   }
@@ -281,6 +437,22 @@ export interface GenJobRow {
   tokens_out: number;
   cost_usd: number;
   at: number;
+}
+
+/**
+ * Record what an LLM call cost (§4.3): its tokens, priced at the model's rates (llm/usage.ts), on a generation
+ * job. With `jobId` the tokens add to that job (a program or model job calls this once per provider call); without
+ * one a finished job row of its own is written for (kind, key). Returns the job id and the cost in US dollars.
+ */
+export function recordUsage(db: Db, u: { kind: string; key: string; tokensIn: number; tokensOut: number; model?: string; jobId?: string }): { jobId: string; costUsd: number } {
+  const cost = costUsd(u.model ?? '', u.tokensIn, u.tokensOut);
+  let id = u.jobId && db.job(u.jobId) ? u.jobId : undefined;
+  if (!id) {
+    id = db.startJob(u.kind, u.key);
+    db.finishJob(id, 'done');
+  }
+  db.addJobUsage(id, u.tokensIn, u.tokensOut, cost);
+  return { jobId: id, costUsd: cost };
 }
 
 export function today(): string {

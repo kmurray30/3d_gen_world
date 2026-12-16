@@ -65,6 +65,27 @@ export class JevClassifier implements StructureClassifier {
     this.timeoutMs = opts.timeoutMs ?? 2500;
     this.fetchFn = opts.fetchFn ?? fetch;
   }
+  /**
+   * Several typed yes/no ("noul") questions about one state in one call (design §4.7): each answer's
+   * probability, by question key; a key the response lacks is left out. Throws on an HTTP error or the timeout.
+   */
+  async ask(state: Record<string, unknown>, questions: Record<string, string>): Promise<Record<string, number>> {
+    const body = { model: this.model, state, questions: Object.fromEntries(Object.entries(questions).map(([k, q]) => [k, { type: 'noul', question: q }])) };
+    const res = await this.fetchFn(this.url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${this.opts.apiKey}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!res.ok) throw new Error(`jev ${res.status}`);
+    const json = (await res.json()) as unknown;
+    const out: Record<string, number> = {};
+    for (const k of Object.keys(questions)) {
+      const p = readProbability(json, k);
+      if (p !== null) out[k] = p;
+    }
+    return out;
+  }
   async isStructure(word: string, command?: string): Promise<boolean | null> {
     const body = {
       model: this.model,
@@ -140,6 +161,16 @@ export class CachedClassifier implements StructureClassifier {
     if (this.cache.size > 2000) this.cache.delete(this.cache.keys().next().value!);
     return verdict;
   }
+}
+
+/** What rung 3 of the ladder asks (§4.1): Jev's typed questions. */
+export interface JevAsk {
+  ask(state: Record<string, unknown>, questions: Record<string, string>): Promise<Record<string, number>>;
+}
+
+/** Jev's question client when TYPESAFE_API_KEY is set, else null (the ladder then skips rung 3). */
+export function makeJev(opts: { typesafeApiKey?: string; model?: string; url?: string }): JevAsk | null {
+  return opts.typesafeApiKey ? new JevClassifier({ apiKey: opts.typesafeApiKey, model: opts.model, url: opts.url }) : null;
 }
 
 export function makeClassifier(opts: { typesafeApiKey?: string; model?: string; url?: string; log?: (m: string) => void }): StructureClassifier {

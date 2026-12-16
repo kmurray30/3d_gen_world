@@ -4,7 +4,8 @@ import { createApp } from './app';
 import { Db } from './db';
 import { env } from './env';
 import { MockProvider, OpenAICompatProvider, type LlmProvider } from './llm/provider';
-import { makeClassifier } from './llm/classify';
+import { makeClassifier, makeJev } from './llm/classify';
+import { makeEmbedder } from './gen/embed';
 import { Vocab } from './vocab';
 
 const vocab = Vocab.load(path.join(env.assetsDir, 'manifest.json'));
@@ -22,6 +23,10 @@ if (!env.passcode) console.log('[auth] APP_PASSCODE not set: the app is open to 
 const classifier = makeClassifier({ typesafeApiKey: env.typesafeApiKey, model: env.typesafeModel, url: env.typesafeUrl, log: (m) => console.log(m) });
 console.log(env.typesafeApiKey ? `[classify] Jev (${env.typesafeModel}) decides whether novel words are buildings` : '[classify] no TYPESAFE_API_KEY: keyword heuristic decides whether novel words are buildings');
 
+const embedder = makeEmbedder(env.openaiApiKey);
+const jev = makeJev({ typesafeApiKey: env.typesafeApiKey, model: env.typesafeModel, url: env.typesafeUrl });
+console.log(`[ladder] rung 2 (embeddings) ${embedder ? 'on: text-embedding-3-small, 256 dims' : 'skipped: no OPENAI_API_KEY'}; rung 3 (Jev) ${jev ? 'on' : 'skipped: no TYPESAFE_API_KEY'}`);
+
 const app = createApp({
   vocab,
   provider,
@@ -33,6 +38,8 @@ const app = createApp({
   classifier,
   avatarWord: env.avatarWord,
   prebuildTown: true,
+  embedder,
+  jev,
 });
 
 serve({ fetch: app.fetch, port: env.port, hostname: '0.0.0.0' }, (info) => {

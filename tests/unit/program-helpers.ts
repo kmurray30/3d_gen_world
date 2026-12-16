@@ -8,17 +8,14 @@ import type { Figure } from '../../src/shared/figure/types';
 import { mirroredFigure, scaledFigure } from '../../src/shared/figure/variants';
 import { Engine, STEP_S, type EngineEvent } from '../../src/shared/engine/index';
 import type { WarnCode } from '../../src/shared/engine/codes';
-import type { Entity, Kind, Vec3, World } from '../../src/shared/types';
+import type { Entity, World } from '../../src/shared/types';
+import { labThing } from '../../src/shared/engine/lab';
 import { EXAMPLES } from './programs.fixtures';
 
 export const fig = (word: string): Figure => getFigure(word)!;
 
-/** A set thing standing at `pos`, facing +z (yaw 0); people and animals get their kinds. */
-export function thing(id: string, word: string, pos: Vec3 = [0, 0, 0], o: Partial<Entity> = {}): Entity {
-  const f = getFigure(word)!;
-  const kind: Kind = f.rig === 'biped' ? 'human' : f.rig === 'prop' ? 'object' : 'animal';
-  return { id, word, label: word, sprite: { file: null, w: 1, h: 1 }, pos, flip: false, scale: 1, heightM: f.heightM, tilt: 0, state: {}, effects: [], kind, solid: false, massClass: 'light', huge: false, createdAt: 0, yaw: 0, ...o };
-}
+/** A set thing standing at `pos`, facing +z (yaw 0); people and animals get their kinds (the validation lab's). */
+export const thing = labThing;
 
 /** An engine on the fixed step with idle life off, real props, and the §10 shared verbs in its library. */
 export function world(...entities: Entity[]): Engine {

@@ -1,7 +1,8 @@
 import OpenAI from 'openai';
 import type { CompactWorld } from '../../shared/schema';
 import type { Step2 } from '../../shared/program/schema';
-import { mockModel, mockScript } from './mock-scripts';
+import { mockJob, mockModel, mockScript } from './mock-scripts';
+import { estimateTokens, type Usage } from './usage';
 
 export interface LlmRequest {
   system: string;
@@ -10,41 +11,36 @@ export interface LlmRequest {
   command: string;
   context: CompactWorld;
   signal: AbortSignal;
+  /** Called once with the tokens the stream used, when the provider reports them (§4.3). */
+  onUsage?: (u: Usage) => void;
+}
+
+/** What a generation job is, for providers that do not read the prompt (the mock): a program for a verb, or a
+ *  model for a word. `attempt` is 1 for the first answer, 2 for the repair turn. */
+export type JobMeta = { job: 'program'; verb: string; phrase: string; attempt: number } | { job: 'model'; word: string; attempt: number };
+
+/** One job call (§4.7): a JSON object written in one go, not streamed. */
+export interface JobRequest {
+  system: string;
+  /** The conversation so far: the job's user message, then for a repair turn the answer and the report. */
+  messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+  maxTokens: number;
+  temperature: number;
+  signal: AbortSignal;
+  meta: JobMeta;
+}
+
+export interface JobResult {
+  text: string;
+  usage: Usage;
 }
 
 export interface LlmProvider {
   readonly name: string;
   stream(req: LlmRequest): AsyncIterable<string>;
-  /** One whole JSON answer for a generation job (§4.7), with what it used. */
+  /** A job call (program and model jobs, §4.7); a provider without it writes no programs or models. */
   complete?(req: JobRequest): Promise<JobResult>;
 }
-
-/* ----- 1e: generation jobs (model jobs; §4.7) ----- */
-
-export interface JobRequest {
-  /** What the job writes ('model'), and for what (the word): the mock answers from these. */
-  kind: string;
-  key: string;
-  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
-  maxTokens: number;
-  temperature: number;
-  signal: AbortSignal;
-}
-export interface JobResult {
-  text: string;
-  /** Tokens the call used (the mock estimates them from the text). */
-  usage: { in: number; out: number };
-  /** US dollars, from the model's price per token (0 for the mock). */
-  costUsd: number;
-}
-
-/** xAI's price for grok-4-1-fast, US dollars per million tokens (input, output); unknown models are costed the same. */
-export const PRICE_PER_MTOK: Record<string, [number, number]> = { 'grok-4-1-fast-non-reasoning': [0.2, 0.5], 'grok-4-1-fast-reasoning': [0.2, 0.5] };
-export function costUsd(model: string, tin: number, tout: number): number {
-  const [pi, po] = PRICE_PER_MTOK[model] ?? [0.2, 0.5];
-  return (tin * pi + tout * po) / 1e6;
-}
-const estimateTokens = (text: string) => Math.ceil(text.length / 4);
 
 /** Plays canned scripts chunk by chunk so the whole streaming path is exercised without an API key. */
 export class MockProvider implements LlmProvider {
@@ -58,13 +54,16 @@ export class MockProvider implements LlmProvider {
       yield text.slice(i, i + 24);
       if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
     }
+    // the mock reports what a real model would have used, about, so cost rows are written on the mock too
+    req.onUsage?.({ tokensIn: estimateTokens(req.system + req.user), tokensOut: estimateTokens(text) });
   }
-  /** A model job's answer from the canned models (an unknown word gets none: the job fails, the card stays). */
+  /** A job's answer: the canned programs, or the canned models (an unknown word gets none: the job fails, and the
+   *  word keeps its card). */
   async complete(req: JobRequest): Promise<JobResult> {
-    const body = req.kind === 'model' ? mockModel(req.key) : null;
-    const text = JSON.stringify(body ?? { error: `the mock has no ${req.kind} for "${req.key}"` });
     if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
-    return { text, usage: { in: estimateTokens(req.messages.map((m) => m.content).join('\n')), out: estimateTokens(text) }, costUsd: 0 };
+    const m = req.meta;
+    const text = JSON.stringify(m.job === 'model' ? (mockModel(m.word) ?? { error: `the mock has no model for "${m.word}"` }) : mockJob(m, req.messages));
+    return { text, usage: { tokensIn: estimateTokens(req.system + req.messages.map((x) => x.content).join('')), tokensOut: estimateTokens(text) } };
   }
 }
 
@@ -92,24 +91,30 @@ export class OpenAICompatProvider implements LlmProvider {
         temperature: this.temperature,
         max_tokens: 2000,
         stream: true,
+        // the last chunk carries the tokens used (§4.3)
+        stream_options: { include_usage: true },
         response_format: { type: 'json_object' },
       },
       { signal: req.signal },
     );
     for await (const chunk of completion) {
+      if (chunk.usage) req.onUsage?.({ tokensIn: chunk.usage.prompt_tokens ?? 0, tokensOut: chunk.usage.completion_tokens ?? 0 });
       const delta = chunk.choices?.[0]?.delta?.content;
       if (delta) yield delta;
     }
   }
-  /** A job's call: not streamed, JSON only, usage read back (§4.7: 4,000 tokens for model jobs, temperature 0.2). */
+  /** A job's call: not streamed, JSON only, usage read back (§4.7). */
   async complete(req: JobRequest): Promise<JobResult> {
-    const r = await this.client.chat.completions.create(
-      { model: this.model, messages: req.messages, temperature: req.temperature, max_tokens: req.maxTokens, response_format: { type: 'json_object' } },
+    const res = await this.client.chat.completions.create(
+      {
+        model: this.model,
+        messages: [{ role: 'system', content: req.system }, ...req.messages],
+        temperature: req.temperature,
+        max_tokens: req.maxTokens,
+        response_format: { type: 'json_object' },
+      },
       { signal: req.signal },
     );
-    const text = r.choices?.[0]?.message?.content ?? '';
-    const tin = r.usage?.prompt_tokens ?? 0;
-    const tout = r.usage?.completion_tokens ?? 0;
-    return { text, usage: { in: tin, out: tout }, costUsd: costUsd(this.model, tin, tout) };
+    return { text: res.choices?.[0]?.message?.content ?? '', usage: { tokensIn: res.usage?.prompt_tokens ?? 0, tokensOut: res.usage?.completion_tokens ?? 0 } };
   }
 }

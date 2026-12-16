@@ -151,7 +151,8 @@ describe('delivery to a second client (§4.8)', () => {
 describe('the model job', () => {
   /** A provider that answers from a list, recording what it was asked. */
   class Scripted implements LlmProvider {
-    readonly name = 'scripted';
+    // (named as the real model, so its calls are priced)
+    readonly name = 'grok-4-1-fast-non-reasoning';
     readonly asked: JobRequest[] = [];
     constructor(private readonly answers: unknown[]) {}
     // eslint-disable-next-line require-yield
@@ -161,7 +162,7 @@ describe('the model job', () => {
     async complete(req: JobRequest): Promise<JobResult> {
       this.asked.push({ ...req, messages: [...req.messages] });
       const a = this.answers[this.asked.length - 1];
-      return { text: typeof a === 'string' ? a : JSON.stringify(a), usage: { in: 1000, out: 300 }, costUsd: 0.00035 };
+      return { text: typeof a === 'string' ? a : JSON.stringify(a), usage: { tokensIn: 1000, tokensOut: 300 } };
     }
   }
   const segway = mockModel('segway') as { parts: Array<Record<string, unknown>> };
@@ -177,9 +178,9 @@ describe('the model job', () => {
     expect(r.delivery?.word).toBe('segway');
     expect(provider.asked).toHaveLength(2);
     const repair = provider.asked[1].messages;
-    expect(repair.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
-    expect(repair[3].content).toContain('part "column"');
-    expect(provider.asked[0]).toMatchObject({ kind: 'model', key: 'segway', maxTokens: 4000, temperature: 0.2 });
+    expect(repair.map((m) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(repair[2].content).toContain('part "column"');
+    expect(provider.asked[0]).toMatchObject({ meta: { job: 'model', word: 'segway', attempt: 1 }, maxTokens: 4000, temperature: 0.2 });
     const job = db.genJobs('model')[0];
     expect(job).toMatchObject({ state: 'done', attempts: 2, tokens_in: 2000, tokens_out: 600 });
     expect(job.cost_usd).toBeCloseTo(0.0007, 6);

@@ -18,6 +18,13 @@ import { mountStatic } from './static';
 import { HeuristicClassifier, type StructureClassifier } from './llm/classify';
 import { StructureResolver } from './structures';
 import type { Vocab } from './vocab';
+import { Ladder } from './gen/ladder';
+import { Router } from './gen/router';
+import type { Embedder } from './gen/embed';
+import { costUsd } from './llm/usage';
+import type { JevAsk } from './llm/classify';
+import { LIBRARY } from '../shared/program/library';
+import { CONTRACT, programHash } from '../shared/program/schema';
 
 export interface AppDeps {
   vocab: Vocab;
@@ -34,6 +41,12 @@ export interface AppDeps {
   avatarWord?: string;
   /** Build the town right after start (the real server), not when first asked for (tests). */
   prebuildTown?: boolean;
+  /** Rung 2 of the ladder: phrase embeddings (OPENAI_API_KEY); none skips the rung. */
+  embedder?: Embedder | null;
+  /** Rung 3 of the ladder: Jev's questions (TYPESAFE_API_KEY); none skips the rung. */
+  jev?: JevAsk | null;
+  /** The router before the command LLM (decision 14); default on. */
+  router?: boolean;
 }
 
 export function createApp(deps: AppDeps): Hono {
@@ -45,6 +58,14 @@ export function createApp(deps: AppDeps): Hono {
   const structures = new StructureResolver(deps.vocab, classifier);
   // generated models (§4.6): the stored ones are registered now, so steps naming them validate
   const models = new ModelService(deps.db, deps.provider, deps.vocab, process.env.VITEST ? undefined : (m) => console.log(m));
+  // the program ladder (§4.1): programs stored under another contract go, the builtins are stored again from source
+  const stale = deps.db.syncPrograms(
+    CONTRACT,
+    LIBRARY.map((p) => ({ hash: programHash(p), verb: p.verb, cls: p.class, body: p })),
+  );
+  if (stale && deps.log) console.log(`[ladder] dropped ${stale} programs stored under an older contract`);
+  const ladder = new Ladder({ db: deps.db, provider: deps.provider, model: deps.provider.name, embedder: deps.embedder ?? null, jev: deps.jev ?? null, log: process.env.VITEST ? undefined : (m) => console.log(m) });
+  const router = deps.router === false ? undefined : new Router(ladder);
   const avatarHit = deps.vocab.resolveWord(deps.avatarWord ?? 'boy', 'human');
   const avatarRes = avatarHit ? deps.vocab.entry(avatarHit) : null;
   const avatar = avatarRes ? { word: avatarRes.word, sprite: avatarRes.sprite, heightM: avatarRes.heightM } : undefined;
@@ -137,9 +158,14 @@ export function createApp(deps: AppDeps): Hono {
       provider: deps.provider,
       structures,
       models,
+      ladder,
+      router,
       onCommand: (info) => {
-        deps.db.logCommand({ slug: info.slug, text: info.command, steps: info.steps, ms: info.ms, model: info.model, errors: info.errors });
-        console.log(`[cmd] ${info.slug} "${info.command}" -> ${info.steps} steps in ${info.ms}ms${info.errors.length ? ` (${info.errors.length} skipped: ${info.errors.join('; ').slice(0, 200)})` : ''}`);
+        const tokensIn = info.usage?.tokensIn ?? 0;
+        const tokensOut = info.usage?.tokensOut ?? 0;
+        deps.db.logCommand({ slug: info.slug, text: info.command, steps: info.steps, ms: info.ms, model: info.model, errors: info.errors, tokensIn, tokensOut, costUsd: costUsd(info.model, tokensIn, tokensOut) });
+        const rungs = info.calls?.length ? ` [${info.calls.map((x) => `${x.verb}: ${x.ok ? `rung ${x.rung}` : 'failed'} ${x.ms}ms`).join(', ')}]` : '';
+        console.log(`[cmd] ${info.slug} "${info.command}" -> ${info.steps} steps in ${info.ms}ms (first ${Math.round(info.firstStepMs ?? -1)}ms, ${info.model}, ${tokensIn}+${tokensOut} tokens)${rungs}${info.errors.length ? ` (${info.errors.length} skipped: ${info.errors.join('; ').slice(0, 200)})` : ''}`);
         if (process.env.LLM_DEBUG === '1') console.log(`[raw] ${info.raw.slice(0, 3000)}`);
       },
     }),

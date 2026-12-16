@@ -23,6 +23,7 @@ import { resolveFigureWord } from '../../shared/props/units';
 import type { WordResolution } from '../../shared/schema';
 import type { Db, GenModelRow } from '../db';
 import type { JobRequest, JobResult, LlmProvider } from '../llm/provider';
+import { costUsd } from '../llm/usage';
 import { modelRepair, modelSystem, modelUser, readModelAnswer } from '../llm/model-prompt';
 import { offerChecks } from './model-lab';
 import { Vocab } from '../vocab';
@@ -203,24 +204,22 @@ export class ModelService {
       this.db.putGenJob({ ...job, state: 'failed', error: 'the provider cannot run jobs', at: Date.now() });
       return { delivery: null, attempts: 0, problems: ['the provider cannot run jobs'] };
     }
-    const messages: JobRequest['messages'] = [
-      { role: 'system', content: modelSystem() },
-      { role: 'user', content: modelUser(word, command) },
-    ];
+    const system = modelSystem();
+    const messages: JobRequest['messages'] = [{ role: 'user', content: modelUser(word, command) }];
     let problems: string[] = [];
     const started = Date.now();
     for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
       job.attempts = attempt;
       let r: JobResult;
       try {
-        r = await complete({ kind: 'model', key: word, messages, maxTokens: MAX_TOKENS, temperature: TEMPERATURE, signal: AbortSignal.timeout(TIMEOUT_MS) });
+        r = await complete({ system, messages, maxTokens: MAX_TOKENS, temperature: TEMPERATURE, signal: AbortSignal.timeout(TIMEOUT_MS), meta: { job: 'model', word, attempt } });
       } catch (e) {
         problems = [`the model call failed: ${(e as Error).message}`];
         break;
       }
-      job.tokens_in += r.usage.in;
-      job.tokens_out += r.usage.out;
-      job.cost_usd += r.costUsd;
+      job.tokens_in += r.usage.tokensIn;
+      job.tokens_out += r.usage.tokensOut;
+      job.cost_usd += costUsd(this.provider.name, r.usage.tokensIn, r.usage.tokensOut);
       const read = readModelAnswer(r.text, word);
       const model = read.error ? null : ModelSchema.safeParse(read.raw);
       if (read.error) problems = [read.error];

@@ -1,5 +1,6 @@
 import type { CompactWorld } from '../../shared/schema';
-import type { Step2 } from '../../shared/program/schema';
+import type { Program, Step2 } from '../../shared/program/schema';
+import type { JobMeta } from './provider';
 
 /**
  * Canned v2 scripts for MOCK_LLM=1 (§3.10, §6.2): picked by command keywords, with ids filled in from the world
@@ -169,6 +170,16 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
       { op: 'effect', name: 'sparkle', id: 'cottage', dur: 1.5 },
     ];
   if (/shrink|smaller|tiny/.test(c) && any) return [{ op: 'set', id: any, scale: 0.4, dur: 1 }];
+  // someone does a thing the verb library lacks ("the man does a rain dance"): a call the ladder resolves (§4.1),
+  // writing the program the first time
+  const does = /^(?:the |a |an )?([a-z]+) (?:does|do|performs|starts) (?:a |an |the )?([a-z][a-z ]{1,30}?)\s*[.!]?$/.exec(c);
+  if (does) {
+    const out: Step2[] = [];
+    const who = need(new RegExp(`^${does[1]}$`), does[1], does[1], out);
+    const verb = does[2].trim().replace(/[\s-]+/g, '_');
+    out.push({ op: 'call', verb, roles: { self: who } });
+    return out;
+  }
   // default: spawn the last noun-ish token in front of the player
   const words = c.replace(/[^a-z\s]/g, '').split(/\s+/).filter((w) => w.length > 2 && !['the', 'and', 'spawn', 'make', 'create', 'appear', 'appears', 'please', 'with', 'into', 'here', 'there'].includes(w));
   const word = words[words.length - 1] ?? 'rock';
@@ -232,3 +243,78 @@ const JACKALOPE = {
   ],
   props: { mat: 'flesh', flags: ['alive', 'soft'] },
 };
+
+/* ----- program jobs (§4.1 rung 4, §6.3) ----- */
+
+/** The rain dance the mock's program job writes: the dancer dances, raises both arms twice to the sky, and rain
+ *  falls over them while they call for it. */
+export const MOCK_RAIN_DANCE: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'rain_dance',
+  roles: { self: { rig: ['biped'] } },
+  note: 'Dance, raise both arms to the sky, and rain falls over the dancer.',
+  steps: [
+    { op: 'call', verb: 'dance', roles: { self: 'self' } },
+    { op: 'anim', id: 'self', name: 'arms_up', times: 2 },
+    {
+      op: 'par',
+      do: [
+        { op: 'effect', name: 'rain', id: 'self', dur: 4 },
+        { op: 'say', id: 'self', text: 'Rain, rain, come today!', dur: 2 },
+        { op: 'anim', id: 'self', name: 'look_around', delay: 1 },
+      ],
+    },
+  ],
+};
+
+/**
+ * What the mock's job answers (MOCK_LLM=1): for a program job, the rain dance; a moonwalk that names a part and an
+ * anchor a person is not guaranteed the first time and is repaired on the second (the repair turn, §4.4); a
+ * "glorp" that never validates; and for any other verb a little program of hops and a line, so the ladder runs
+ * end to end on every phrase.
+ */
+export function mockJob(meta: Extract<JobMeta, { job: 'program' }>, _messages: ReadonlyArray<{ role: string; content: string }>): unknown {
+  const { verb, phrase, attempt } = meta;
+  if (verb === 'rain_dance') return { program: MOCK_RAIN_DANCE };
+  if (verb === 'moonwalk') {
+    if (attempt === 1)
+      return {
+        program: {
+          v: 2,
+          class: 'shared',
+          verb,
+          roles: { self: { rig: ['biped'] } },
+          steps: [
+            { op: 'pose', id: 'self', part: 'self.armR', rot: [0, 0, 40], dur: 0.3 },
+            { op: 'move', id: 'self', to: { anchor: 'self@seat' }, style: 'slide' },
+          ],
+        },
+      };
+    return {
+      program: {
+        v: 2,
+        class: 'shared',
+        verb,
+        roles: { self: { rig: ['biped'] } },
+        steps: [
+          { op: 'move', id: 'self', by: [0, 0, { v: -1.5, u: 'leg', of: 'self' }], style: 'slide', dur: 2 },
+          { op: 'anim', id: 'self', name: 'spin' },
+        ],
+      },
+    };
+  }
+  if (verb === 'glorp') return { program: { v: 2, class: 'shared', verb, roles: { self: {} }, steps: [{ op: 'sky', time: 'night' }] } };
+  return {
+    program: {
+      v: 2,
+      class: 'shared',
+      verb,
+      roles: { self: {} },
+      steps: [
+        { op: 'anim', id: 'self', name: 'hop', times: 2 },
+        { op: 'say', id: 'self', text: `*${phrase}*`.slice(0, 120), dur: 1.5 },
+      ],
+    },
+  };
+}
