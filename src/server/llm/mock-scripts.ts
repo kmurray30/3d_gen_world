@@ -106,8 +106,6 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
   if (/fire|burn/.test(c) && house)
     return [
       { op: 'set', id: house, state: { on_fire: true } },
-      { op: 'effect', name: 'fire', id: house, loop: true },
-      { op: 'effect', name: 'smoke', id: house, loop: true },
       { op: 'anim', id: house, name: 'shake' },
       { op: 'say', text: 'The house is on fire!' },
     ];

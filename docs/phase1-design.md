@@ -1001,6 +1001,17 @@ The phone figures are assumptions, so 1b ends with a **phone check**: the kernel
 | 4x slowdown | 1.57 ms | 5.8 ms | 18.4 ms | 0.19 ms | 0.20 ms (0.9) |
 | 4x slowdown, busy | 2.29 ms | 14.3 ms | 18.0 ms | 0.21 ms | 0.27 ms (0.9) |
 
+**Measured in 1d**, the same way, with the kernel, 15 s runs: `FIRE=40` lights the village's first 40 flammable things, which spread to 41 burning.
+
+| | step mean | step p95 | kernel per step | kernel per tick, mean (p95, max) |
+|---|---|---|---|---|
+| desktop, no fire | 0.39 ms | 0.9 ms | 0.02 ms | 0.05 ms (0.2, 0.4) |
+| desktop, 40 fires | 0.49 ms | 1.4 ms | 0.26 ms | 0.78 ms (2.6, 5.5) |
+| 4x slowdown, no fire | 1.29 ms | 4.0 ms | 0.09 ms | 0.26 ms (0.9, 2.3) |
+| 4x slowdown, 40 fires | 2.51 ms | 8.3 ms | 1.07 ms | 3.20 ms (8.3, 14.3) |
+
+The kernel meets its desktop budget with 40 fires (0.26 ms per step, 0.78 ms per tick on average). The tick's spikes are fires turning things to ash. The first build cost twice this; indexing the tick's things into arrays (children by parent, geometry in typed arrays, numeric hash cells, a stamp per source in place of a set) halved it. On the slowed phone a fire this size costs about 1 ms per step, at the fallback's threshold, and the whole step stays within 3 ms. The fallback is therefore a rule of the world's state rather than of the device, so that every client steps alike (§7.6): past 64 things burning (`BUSY_BURNING`), the kernel steps at 5 Hz with twice the step and half the pair checks, and goes back to 10 Hz when the fires die down.
+
 The step's mean fits the phone budget above without the kernel, and an offer query fits its 0.3 ms on average. Almost all of the step is the scheduler's move tasks. Its worst spikes were each figure's first walk deriving its gait (5 to 25 ms on a desktop) and the first offer query near new things (about 20 ms); both are now worked out a little each frame from the start (`warmGaits`, `warmOffers`, 1 ms each), which brought the slowed worst step from 47 ms to 18 ms. The 5 Hz fallback is therefore decided when the kernel lands in 1d, against this baseline, and the client fixed step can go ahead in 1c.
 
 **CPU for the rules, GPU for the drawing.** Minecraft is CPU-bound because one thread runs the world's ticks and builds its chunk meshes. Paperville keeps the simulation on the CPU, because it must give the same bits on every machine (§7.6) and GPU arithmetic doesn't promise that, and pushes drawing to the GPU wherever per-frame JavaScript work can go:
