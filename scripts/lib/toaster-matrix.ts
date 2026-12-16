@@ -25,7 +25,7 @@ export interface MatrixOutcome {
   out?: boolean;
 }
 
-const STATES = ['toasted', 'burnt', 'melted', 'broken', 'on_fire', 'knocked_out', 'frozen'];
+const STATES = ['toasted', 'burnt', 'melted', 'stuck', 'smouldering', 'broken', 'on_fire', 'knocked_out', 'burned', 'frozen'];
 
 function rethemed(): ReturnType<typeof getFigure> {
   const stock = getFigure('toaster')!;

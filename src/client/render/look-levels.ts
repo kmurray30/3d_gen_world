@@ -5,6 +5,9 @@
  * shader uniforms.
  */
 import type { Entity } from '../../shared/types';
+import type { Props } from '../../shared/props/schema';
+import { entityProps } from '../../shared/props/figureProps';
+import { shrinkOf } from '../../shared/sim/reactions';
 
 export interface LookLevels {
   brown: number;
@@ -14,12 +17,14 @@ export interface LookLevels {
   melt: number;
   /** Embers glowing in the char, while it burns. */
   ember: number;
+  /** How much of its height a burning candle has lost. */
+  shrink: number;
 }
 
-export const LOOK_KEYS = ['brown', 'char', 'wet', 'frost', 'melt', 'ember'] as const;
+export const LOOK_KEYS = ['brown', 'char', 'wet', 'frost', 'melt', 'ember', 'shrink'] as const;
 
 export function noLook(): LookLevels {
-  return { brown: 0, char: 0, wet: 0, frost: 0, melt: 0, ember: 0 };
+  return { brown: 0, char: 0, wet: 0, frost: 0, melt: 0, ember: 0, shrink: 0 };
 }
 
 const clamp01 = (v: number | undefined): number => (typeof v === 'number' && v > 0 ? Math.min(1, v) : 0);
@@ -28,9 +33,19 @@ const clamp01 = (v: number | undefined): number => (typeof v === 'number' && v >
  * What the thing should look like now. `enabled` is the world's kernel switch (rules.kernel): off, every look is
  * nothing. Writes into `out` (no allocation in the frame loop) and returns it.
  */
-export function lookLevels(e: Pick<Entity, 'sim' | 'state'>, enabled: boolean, out: LookLevels = noLook()): LookLevels {
+const propsByWord = new Map<string, Props | null>();
+function propsOf(e: Pick<Entity, 'word'> & Partial<Entity>): Props | null {
+  let p = propsByWord.get(e.word);
+  if (p === undefined) {
+    p = entityProps(e as Entity);
+    propsByWord.set(e.word, p);
+  }
+  return p;
+}
+
+export function lookLevels(e: Pick<Entity, 'sim' | 'state'> & { word?: string }, enabled: boolean, out: LookLevels = noLook()): LookLevels {
   if (!enabled) {
-    out.brown = out.char = out.wet = out.frost = out.melt = out.ember = 0;
+    out.brown = out.char = out.wet = out.frost = out.melt = out.ember = out.shrink = 0;
     return out;
   }
   const m = e.sim;
@@ -43,12 +58,13 @@ export function lookLevels(e: Pick<Entity, 'sim' | 'state'>, enabled: boolean, o
   out.melt = Math.max(clamp01(m?.melt), st.melted === true ? 1 : 0);
   // embers glow in the char only while it burns; burnt out, it is plain coal
   out.ember = out.char > 0 && st.on_fire === true ? 1 : 0;
+  out.shrink = m?.used && e.word ? shrinkOf(e, propsOf(e as Pick<Entity, 'word'>)) : 0;
   return out;
 }
 
 /** Whether every look is nothing. */
 export function isBare(l: LookLevels): boolean {
-  return !l.brown && !l.char && !l.wet && !l.frost && !l.melt && !l.ember;
+  return !l.brown && !l.char && !l.wet && !l.frost && !l.melt && !l.ember && !l.shrink;
 }
 
 /**

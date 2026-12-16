@@ -9,8 +9,9 @@
  * meters and states are already in the schema.
  */
 import type { Entity, Meter } from '../types';
+import type { Expression } from '../gestures';
 import type { Props } from '../props/schema';
-import { ELECTRONIC_BREAK_C, FLAME_C, HURT_C, TOAST_C, has, heatOf } from './materials';
+import { ELECTRONIC_BREAK_C, FLAME_C, FLEE_C, HURT_C, OIL_FUEL_S, SHRINK_SPENT, TOAST_C, WAX_FUEL_S, has, heatOf } from './materials';
 
 /** What a row sees of one thing this tick. */
 export interface RowCtx {
@@ -26,6 +27,14 @@ export interface RowCtx {
   dt: number;
   /** Seconds a thing of its material and size burns before it is used up. */
   burnS: number;
+  /** What it sits in or on (a toaster, for a slice in its slot). */
+  host: Entity | null;
+  /** The thing whose heat reaches it most this tick, if any. */
+  hotFrom: string | null;
+  /** The burning building it is inside, if any. */
+  inside: string | null;
+  /** Whether a command or verb is moving it now (a living thing doing something does not flee). */
+  busy: () => boolean;
 }
 
 /** What a row may do when it fires. */
@@ -38,6 +47,11 @@ export interface Outcomes {
   call(e: Entity, verb: string): void;
   /** Play a whole-body clip (fall_over). */
   anim(e: Entity, name: string): void;
+  /** A line, and a face. */
+  say(e: Entity, text: string): void;
+  face(e: Entity, x: Expression): void;
+  /** Move away from a thing (out of a fire's heat). */
+  flee(e: Entity, from: string): void;
   /** A burnt-out thing: removed, with ash where it stood (a structure is left standing, charred). */
   burnOut(e: Entity): void;
   /** Lights out: every light mover off (a broken lamp, a soaked phone). */
@@ -67,9 +81,30 @@ export function meltPoint(p: Props): number | null {
 }
 
 /** A thing that burns as a contained flame (a candle's wick, a lantern): its props emit heat while it is on fire,
- *  so it lights things near its flame but is not itself consumed, and its fire never spreads on its own. */
-export function containedFlame(p: Props | null): boolean {
+ *  so it lights things near its flame, and it burns its fuel down rather than catching (a candle shrinks to a stub,
+ *  a lantern runs dry). */
+export function containedFlame(p: Pick<Props, 'emits'> | null): boolean {
   return !!p?.emits?.some((x) => x.event === 'heat' && x.when === 'on_fire');
+}
+
+/** A contained flame still in its holder: one knocked over has spilled, and burns like anything else. */
+export function contained(e: Entity, p: Props | null): boolean {
+  return containedFlame(p) && e.state.spilled !== true;
+}
+
+/** Seconds of fuel a contained flame has: a candle's wax, else a lantern's oil. */
+export function fuelS(p: Props | null): number {
+  return has(p, 'meltable') ? WAX_FUEL_S : OIL_FUEL_S;
+}
+
+/** How much of its height a burning candle has lost (0..SHRINK_SPENT): wax flames shrink as they burn. */
+export function shrinkOf(e: Pick<Entity, 'sim'>, p: Pick<Props, 'flags' | 'emits'> | null): number {
+  return containedFlame(p) && has(p, 'meltable') ? Math.min(1, e.sim?.used ?? 0) * SHRINK_SPENT : 0;
+}
+
+/** Where a thing catches: its material's point, lower as it dries and chars (melted cheese smoulders, then flares). */
+export function ignitePoint(p: Props, char: number): number {
+  return heatOf(p).ignite * (1 - 0.5 * Math.min(1, char));
 }
 
 export const ROWS: readonly Row[] = [
@@ -117,25 +152,68 @@ export const ROWS: readonly Row[] = [
     fire: (c, o) => {
       o.state(c.e, 'melted', true);
       o.effect(c.e, 'drip', 2);
+      // melted into a slot or a hollow, it sets there: stuck, and its host gummed up with it
+      if (c.host && c.e.anchor) {
+        o.state(c.e, 'stuck', true);
+        o.state(c.host, 'gunked', true);
+      }
       const to = c.p?.becomes?.melt;
       if (to) o.become(c.e, to);
       else o.call(c.e, 'melt');
     },
   },
   {
+    // a flammable thing held against heat short of catching (melted cheese in a toaster, a chair on a stove) dries
+    // and chars, smoking, and catches sooner the more it has charred. Toastable things brown instead.
+    id: 'smoulder',
+    requires: (c) => has(c.p, 'flammable') && !has(c.p, 'toastable') && !containedFlame(c.p) && !isOn(c.e, 'on_fire') && !isOn(c.e, 'burnt_out'),
+    accrue: (c) => {
+      if (c.contact !== null && c.temp >= TOAST_C && (c.m.wet ?? 0) < 0.3) add(c, 'char', (2 * c.dt) / c.burnS);
+    },
+    crossed: (c) => (c.m.char ?? 0) > 0.05 && c.contact !== null && !isOn(c.e, 'smouldering'),
+    fire: (c, o) => {
+      o.state(c.e, 'smouldering', true);
+      o.effect(c.e, 'smoke', 3);
+    },
+  },
+  {
     id: 'ignite',
     requires: (c) => (has(c.p, 'flammable') || !!c.e.structure) && !containedFlame(c.p),
-    crossed: (c) => !isOn(c.e, 'on_fire') && !isOn(c.e, 'burnt_out') && has(c.p, 'flammable') && (c.m.wet ?? 0) < 0.3 && c.temp >= heatOf(c.p!).ignite,
+    crossed: (c) => !isOn(c.e, 'on_fire') && !isOn(c.e, 'burnt_out') && has(c.p, 'flammable') && (c.m.wet ?? 0) < 0.3 && c.temp >= ignitePoint(c.p!, c.m.char ?? 0),
     fire: (c, o) => {
       o.state(c.e, 'on_fire', true);
+      o.state(c.e, 'smouldering', false);
       c.m.temp = Math.max(c.temp, FLAME_C);
+    },
+  },
+  {
+    // a lit candle burns its wax down (it shrinks to a stub) and a lantern its oil; spent, it goes out for good
+    id: 'fuel',
+    requires: (c) => isOn(c.e, 'on_fire') && contained(c.e, c.p),
+    accrue: (c) => add(c, 'used', c.dt / fuelS(c.p)),
+    crossed: (c) => (c.m.used ?? 0) >= 1,
+    fire: (c, o) => {
+      o.state(c.e, 'on_fire', false);
+      o.state(c.e, 'spent', true);
+      o.effect(c.e, 'smoke', 1.5);
+    },
+  },
+  {
+    // a lit candle or lantern knocked over: the wax or oil spills, and its flame is loose (it burns like anything
+    // else, and what it lies on can catch)
+    id: 'spill',
+    requires: (c) => isOn(c.e, 'on_fire') && contained(c.e, c.p),
+    crossed: (c) => Math.abs(c.e.tilt ?? 0) >= 45,
+    fire: (c, o) => {
+      o.state(c.e, 'spilled', true);
+      o.effect(c.e, 'drip', 2);
     },
   },
   {
     // a burning thing chars until it is used up; one that cannot burn (stone set alight by a command) scorches and
     // goes out after its burn time
     id: 'burn',
-    requires: (c) => isOn(c.e, 'on_fire') && !containedFlame(c.p),
+    requires: (c) => isOn(c.e, 'on_fire') && !contained(c.e, c.p),
     accrue: (c) => {
       add(c, 'char', c.dt / c.burnS);
       c.m.temp = Math.max(c.m.temp ?? c.temp, FLAME_C);
@@ -175,16 +253,43 @@ export const ROWS: readonly Row[] = [
     },
   },
   {
+    // a living thing that feels the heat gets out of it, unless it is busy (putting the fire out) or cannot move
+    id: 'flee',
+    requires: (c) => has(c.p, 'alive') && !isOn(c.e, 'knocked_out') && !isOn(c.e, 'asleep') && !isOn(c.e, 'frozen'),
+    crossed: (c) => c.temp >= FLEE_C && c.hotFrom !== null && !c.busy(),
+    fire: (c, o) => {
+      o.face(c.e, 'scared');
+      o.say(c.e, c.e.state.on_fire === true ? 'Aaah! Hot hot hot!' : 'Too hot!');
+      o.flee(c.e, c.hotFrom!);
+    },
+  },
+  {
+    // smoke, not heat, is what makes someone inside a burning building pass out
+    id: 'smoke',
+    requires: (c) => has(c.p, 'alive') && (c.inside !== null || (c.m.smoke ?? 0) > 0),
+    accrue: (c) => {
+      if (c.inside !== null) add(c, 'smoke', 0.05 * c.dt);
+      else c.m.smoke = Math.max(0, (c.m.smoke ?? 0) - 0.1 * c.dt);
+    },
+    crossed: (c) => (c.m.smoke ?? 0) >= 1 && !isOn(c.e, 'knocked_out'),
+    fire: (c, o) => {
+      o.state(c.e, 'knocked_out', true);
+      o.anim(c.e, 'fall_over');
+    },
+  },
+  {
+    // heat burns: a living thing that could not get away is burnt (and says so); a breakable thing breaks
     id: 'hurt',
     requires: (c) => has(c.p, 'alive') || has(c.p, 'breakable'),
     accrue: (c) => {
       if (c.temp > HURT_C) add(c, 'dmg', 0.1 * c.dt);
     },
-    crossed: (c) => (c.m.dmg ?? 0) >= 1 && !isOn(c.e, has(c.p, 'alive') ? 'knocked_out' : 'broken'),
+    crossed: (c) => (c.m.dmg ?? 0) >= 1 && !isOn(c.e, has(c.p, 'alive') ? 'burned' : 'broken'),
     fire: (c, o) => {
       if (has(c.p, 'alive')) {
-        o.state(c.e, 'knocked_out', true);
-        o.anim(c.e, 'fall_over');
+        o.state(c.e, 'burned', true);
+        o.face(c.e, 'sad');
+        o.say(c.e, 'Ow, I got burned!');
         return;
       }
       o.state(c.e, 'broken', true);
@@ -204,6 +309,7 @@ export function reactsToHeat(p: Props | null, t: number): boolean {
   const mp = meltPoint(p);
   if (mp !== null && t > mp) return true;
   if (has(p, 'flammable') && !containedFlame(p) && t > heatOf(p).ignite) return true;
+  if (has(p, 'flammable') && !containedFlame(p) && !has(p, 'toastable') && t >= TOAST_C) return true;
   if ((p.mat === 'electronic' || has(p, 'electric')) && t > ELECTRONIC_BREAK_C) return true;
   if ((has(p, 'alive') || has(p, 'breakable')) && t > HURT_C) return true;
   return false;

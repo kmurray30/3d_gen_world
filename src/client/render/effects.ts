@@ -10,6 +10,8 @@ import * as THREE from 'three';
 import type { Vec3 } from '../../shared/types';
 import type { WorldModel } from '../../shared/engine/world';
 import { renderHeight, renderWidth } from '../../shared/engine/sizing';
+import { entityProps } from '../../shared/props/figureProps';
+import { shrinkOf } from '../../shared/sim/reactions';
 import { figureFor } from '../../shared/figure/items';
 import { budgetShare, sourceRate, sourceScale, thinnedSize } from './particle-math';
 
@@ -584,5 +586,7 @@ export function shapeOfEntity(model: WorldModel, id: string): EntityShape | null
     return { pos, h: b.h * e.scale, w: b.w * e.scale, d: b.d * e.scale, yaw: ((e.yaw ?? 0) * Math.PI) / 180, block: true };
   }
   const fig = figureFor(e.word);
-  return { pos, h: renderHeight(e), w: renderWidth(e), ...(fig ? { d: 2 * fig.halfD * e.scale, yaw: ((model.renderYaw(e) ?? 0) * Math.PI) / 180 } : {}) };
+  // a burning candle's flame sits on what is left of it
+  const shrink = e.sim?.used ? shrinkOf(e, entityProps(e)) : 0;
+  return { pos, h: renderHeight(e) * (1 - shrink), w: renderWidth(e), ...(fig ? { d: 2 * fig.halfD * e.scale, yaw: ((model.renderYaw(e) ?? 0) * Math.PI) / 180 } : {}) };
 }

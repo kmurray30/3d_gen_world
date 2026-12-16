@@ -30,6 +30,7 @@ export interface LookUniforms {
   uFrost: { value: number };
   uMelt: { value: number };
   uEmber: { value: number };
+  uShrink: { value: number };
   uTime: { value: number };
   /** The thing's base (its feet, in world space) and its height in metres: melt sags toward the base, and the
    *  char and frost patterns are laid out in the thing's own size. */
@@ -45,6 +46,7 @@ export function makeLookUniforms(): LookUniforms {
     uFrost: { value: 0 },
     uMelt: { value: 0 },
     uEmber: { value: 0 },
+    uShrink: { value: 0 },
     uTime: LOOK_TIME,
     uLookBase: { value: new THREE.Vector3() },
     uLookH: { value: 1 },
@@ -63,6 +65,7 @@ uniform float uWet;
 uniform float uFrost;
 uniform float uMelt;
 uniform float uEmber;
+uniform float uShrink;
 uniform float uTime;
 uniform vec3 uLookBase;
 uniform float uLookH;
@@ -79,11 +82,11 @@ const PROJECT = `vec4 mvPosition = vec4( transformed, 1.0 );
 	mvPosition = instanceMatrix * mvPosition;
 #endif
 vec4 lookW = modelMatrix * mvPosition;
-if ( uMelt > 0.0 ) {
+if ( uMelt > 0.0 || uShrink > 0.0 ) {
 	float lookH = max( uLookH, 1e-3 );
 	float lookY = lookW.y - uLookBase.y;
 	float lookT = clamp( lookY / lookH, 0.0, 1.0 );
-	lookW.y = uLookBase.y + lookY * ( 1.0 - uMelt * ${MELT_SAG.toFixed(2)} );
+	lookW.y = uLookBase.y + lookY * ( 1.0 - uMelt * ${MELT_SAG.toFixed(2)} ) * ( 1.0 - uShrink );
 	lookW.xz = uLookBase.xz + ( lookW.xz - uLookBase.xz ) * ( 1.0 + ${MELT_SPREAD.toFixed(2)} * uMelt * ( 1.0 - lookT ) );
 	mvPosition = viewMatrix * lookW;
 } else {
@@ -184,7 +187,7 @@ export class StateLook {
   }
 
   /** Follow the entity's meters. `base` is where its feet are drawn and `height` its drawn height in metres. */
-  update(e: Pick<Entity, 'sim' | 'state'>, base: Vec3, height: number, dt: number): void {
+  update(e: Pick<Entity, 'sim' | 'state'> & { word?: string }, base: Vec3, height: number, dt: number): void {
     if (this.bare && !e.sim && !hasStateLook(e.state)) return;
     lookLevels(e, looksOn, this.want);
     if (!easeLevels(this.shown, this.want, dt) && this.bare) return;
@@ -196,6 +199,7 @@ export class StateLook {
     u.uFrost.value = s.frost;
     u.uMelt.value = s.melt;
     u.uEmber.value = s.ember;
+    u.uShrink.value = s.shrink;
     u.uLookBase.value.set(base[0], base[1], base[2]);
     u.uLookH.value = Math.max(0.01, height);
     this.bare = isBare(s);

@@ -9,6 +9,9 @@ import '../../src/shared/figure/catalog/index';
 import { INSERT, OPEN, TOAST } from '../../src/shared/program/library';
 import { STEP_S, type Engine } from '../../src/shared/engine/index';
 import { KERNEL_S } from '../../src/shared/sim/kernel';
+import { shrinkOf } from '../../src/shared/sim/reactions';
+import { entityProps } from '../../src/shared/props/figureProps';
+import { OIL_FUEL_S, SHRINK_SPENT, WAX_FUEL_S } from '../../src/shared/sim/materials';
 import { digest } from '../../src/shared/engine/digest';
 import { demoWorld } from '../../src/shared/demo-world';
 import { Engine as EngineClass } from '../../src/shared/engine/index';
@@ -101,6 +104,95 @@ describe('the toaster (§10 example 1)', () => {
     expect(slice.state.melted).toBe(true);
     expect(slice.sim?.melt).toBe(1);
     expect(slice.word).toBe('cheese#slice');
+  });
+
+  it('melted cheese sticks in the slot and gums the toaster up; the next heating sets it alight and the toaster shorts', () => {
+    const e = toasterWith('cheese');
+    const slice = e.world.children('toaster_1')[0];
+    e.runProgram(TOAST, { self: 'toaster_1' });
+    settle(e);
+    expect(slice.state.stuck).toBe(true);
+    expect(slice.state.smouldering).toBe(true);
+    expect(e.world.get('toaster_1')!.state.gunked).toBe(true);
+    // nobody lifts it out: pick_up does not bind to a stuck thing
+    expect(e.programs.choose(e, 'pick_up', { self: 'toaster_1', item: slice.id })).toBeNull();
+    run(e, 3);
+    e.runProgram(TOAST, { self: 'toaster_1' });
+    expect(until(e, () => slice.state.on_fire === true, 8)).not.toBeNull();
+    expect(slice.parent).toBe('toaster_1');
+    expect(until(e, () => e.world.get('toaster_1')?.state.broken === true, 10)).not.toBeNull();
+  });
+});
+
+describe('flames that burn on (candles and lanterns)', () => {
+  it('a lit candle burns its wax down to a stub and goes out for good; a lantern runs dry', () => {
+    const e = world(thing('candle_1', 'candle', [0, 0, 0]), thing('lantern_1', 'lantern', [3, 0, 0]));
+    e.run([
+      { op: 'set', id: 'candle_1', state: { on_fire: true } },
+      { op: 'set', id: 'lantern_1', state: { on_fire: true } },
+    ]);
+    const candle = e.world.get('candle_1')!;
+    const lantern = e.world.get('lantern_1')!;
+    run(e, 60);
+    expect(candle.sim?.used).toBeGreaterThan(0.12);
+    expect(candle.sim?.used).toBeLessThan(0.25);
+    expect(shrinkOf(candle, entityProps(candle))).toBeGreaterThan(0.1);
+    expect(shrinkOf(lantern, entityProps(lantern))).toBe(0);
+    expect(until(e, () => candle.state.on_fire !== true, WAX_FUEL_S)).not.toBeNull();
+    expect(candle.state.spent).toBe(true);
+    expect(shrinkOf(candle, entityProps(candle))).toBeCloseTo(SHRINK_SPENT, 2);
+    expect(e.world.has('candle_1')).toBe(true);
+    expect(until(e, () => lantern.state.on_fire !== true, OIL_FUEL_S)).not.toBeNull();
+    expect(lantern.state.spent).toBe(true);
+  });
+
+  it('a lit candle knocked over spills its wax, and its loose flame sets the bench under it alight', () => {
+    const e = world(thing('bench_1', 'bench', [0, 0, 0]), thing('candle_1', 'candle', [0.2, 0, 0]));
+    e.run([{ op: 'set', id: 'candle_1', state: { on_fire: true } }]);
+    run(e, 2);
+    expect(e.world.get('bench_1')!.state.on_fire).not.toBe(true);
+    e.run([{ op: 'anim', id: 'candle_1', name: 'fall_over' }]);
+    expect(until(e, () => e.world.get('candle_1')?.state.spilled === true, 3)).not.toBeNull();
+    expect(until(e, () => e.world.get('bench_1')?.state.on_fire === true, 30)).not.toBeNull();
+  });
+});
+
+describe('people and heat', () => {
+  it('a man beside a burning house gets out of the heat: he moves away, is never knocked out, and is not burned', () => {
+    const e = new EngineClass(demoWorld('kernel-flee', () => null, () => null, 0));
+    e.fixedStep = true;
+    e.idle.enabled = false;
+    const house = e.world.list().find((x) => x.word === 'house')!;
+    const hp = e.world.worldPos(house);
+    const r = ((house.structure!.bounds.w + house.structure!.bounds.d) / 4) * house.scale;
+    e.world.add(thing('man_x', 'man', [hp[0] + r + 1.5, 0, hp[2]]));
+    const said: string[] = [];
+    e.on((ev) => {
+      if (ev.type === 'say' && ev.id === 'man_x') said.push(ev.text);
+    });
+    e.run([{ op: 'set', id: house.id, state: { on_fire: true } }]);
+    const man = e.world.get('man_x')!;
+    const d0 = Math.hypot(e.world.worldPos(man)[0] - hp[0], e.world.worldPos(man)[2] - hp[2]);
+    run(e, 60);
+    const p = e.world.worldPos(man);
+    expect(Math.hypot(p[0] - hp[0], p[2] - hp[2])).toBeGreaterThan(d0 + 2);
+    expect(said).toContain('Too hot!');
+    expect(man.state.knocked_out).not.toBe(true);
+    expect(man.state.burned).not.toBe(true);
+  });
+
+  it('someone asleep inside a burning house passes out from the smoke', () => {
+    const e = new EngineClass(demoWorld('kernel-smoke', () => null, () => null, 0));
+    e.fixedStep = true;
+    e.idle.enabled = false;
+    const house = e.world.list().find((x) => x.word === 'house')!;
+    const hp = e.world.worldPos(house);
+    e.world.add(thing('man_x', 'man', [hp[0], 0, hp[2]], { state: { asleep: true } }));
+    e.run([{ op: 'set', id: house.id, state: { on_fire: true } }]);
+    const man = e.world.get('man_x')!;
+    const t = until(e, () => man.state.knocked_out === true, 40);
+    expect(t).not.toBeNull();
+    expect(t!).toBeGreaterThan(15);
   });
 });
 

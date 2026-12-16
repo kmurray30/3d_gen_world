@@ -35,6 +35,8 @@ const PlaceObject = z.object({
   of: z.string().trim().min(1).max(64).catch('player'),
   dist: z.enum(DIST).optional().catch(undefined),
   height: z.enum(HEIGHT).catch('ground'),
+  /** Whose side of `of` the place is on (default the player's): `away` from a fire as the one fleeing sees it. */
+  from: z.string().trim().min(1).max(64).optional().catch(undefined),
 });
 /** A place; a bare string is read as a relation name ("front") or as a target id ("house_1" -> near house_1). */
 export const PlaceSchema = z.preprocess((v) => {

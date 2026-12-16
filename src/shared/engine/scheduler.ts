@@ -194,6 +194,11 @@ export class Scheduler {
     return this.channels.has(`${entity}:${channel}`);
   }
 
+  /** The id of the script whose task owns this channel of an entity, if any. */
+  claimant(entity: string, channel: Channel): string | undefined {
+    return this.channels.get(`${entity}:${channel}`)?.script.id;
+  }
+
   /** Called by a task when it starts. Preempts whatever held its channels. */
   claim(task: Task, script: Script): void {
     if (task.entity && task.channel) this.claimOne(task, script, task.entity, task.channel);

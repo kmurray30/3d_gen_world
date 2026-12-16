@@ -127,7 +127,8 @@ export function resolvePlace(place: Place, world: WorldModel, self: SelfInfo, rn
   const anchorPos: Vec3 = target ? world.worldPos(target) : P;
   const anchorR = target ? footprintRadius(target) : PLAYER_RADIUS;
   // Unit vector pointing from the anchor toward the player (for an entity) or the player's forward (for the player).
-  const toward: Vec3 = target ? dir2(anchorPos, P) : f;
+  const viewer = place.from ? world.get(place.from) : undefined;
+  const toward: Vec3 = target ? dir2(anchorPos, viewer ? world.worldPos(viewer) : P) : f;
   const gap = DIST_M[place.dist ?? defaultDist(place.rel)];
   let d = anchorR + gap + self.radius;
   if (!target) d = Math.max(d, self.radius + 1 + self.heightM * 0.8);
@@ -164,7 +165,8 @@ export function resolvePlace(place: Place, world: WorldModel, self: SelfInfo, rn
       pos = add3([anchorPos[0], 0, anchorPos[2]], scale3(r, d));
       break;
     case 'away':
-      pos = target ? add3([anchorPos[0], 0, anchorPos[2]], scale3(toward, -Math.max(d, 4))) : add3(P, scale3(rotateY(f, jitter(80)), Math.max(d, 8)));
+      // away from the target, past it as the player sees it; with `from`, out on that one's own side (fleeing a fire)
+      pos = target ? add3([anchorPos[0], 0, anchorPos[2]], scale3(toward, (viewer ? 1 : -1) * Math.max(d, 4))) : add3(P, scale3(rotateY(f, jitter(80)), Math.max(d, 8)));
       break;
     case 'offscreen': {
       const side = rng() < 0.5 ? -1 : 1;

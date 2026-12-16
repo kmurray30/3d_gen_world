@@ -88,7 +88,9 @@ export interface Entity {
   local?: boolean;
 }
 
-export const METERS = ['temp', 'wet', 'brown', 'melt', 'char', 'frost', 'dmg'] as const;
+/** The kernel's meters (§2.3): `used` is how much of its fuel a flame that burns on (a candle's wax, a lantern's
+ *  oil) has spent, `smoke` how much smoke a living thing has breathed. */
+export const METERS = ['temp', 'wet', 'brown', 'melt', 'char', 'frost', 'dmg', 'used', 'smoke'] as const;
 export type Meter = (typeof METERS)[number];
 export type SimMeters = Partial<Record<Meter, number>>;
 

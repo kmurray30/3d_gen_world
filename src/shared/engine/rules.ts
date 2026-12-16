@@ -1,3 +1,5 @@
+import { contained } from '../sim/reactions';
+import type { Props } from '../props/schema';
 import type { Entity } from '../types';
 import type { ResolvedStep } from '../schema';
 import type { Bump } from './collide';
@@ -102,11 +104,18 @@ export class Rules {
       const e = w.get(ev.id);
       if (!e) return;
       if (ev.value === true) {
-        for (const name of ['fire', 'smoke']) if (!e.effects.includes(name)) e.effects.push(name);
+        // a candle or lantern in its holder burns clean: a flame, no smoke, until it spills
+        const names = contained(e, this.engine.props(e) as Props | null) ? ['fire'] : ['fire', 'smoke'];
+        for (const name of names) if (!e.effects.includes(name)) e.effects.push(name);
       } else if (ev.value === false) {
         e.effects = e.effects.filter((n) => n !== 'fire' && n !== 'smoke');
-        if (e.state.burnt !== true) this.run([{ op: 'effect', name: 'steam', id: e.id, dur: 2.5 }]);
+        // put out with water, it steams (the kernel's douse plays it); burnt through or spent, it does not
       }
+      return;
+    }
+    if (ev.type === 'stateChange' && ev.key === 'spilled' && ev.value === true) {
+      const e = w.get(ev.id);
+      if (e && e.state.on_fire === true && !e.effects.includes('smoke')) e.effects.push('smoke');
       return;
     }
     if (ev.type === 'land') {

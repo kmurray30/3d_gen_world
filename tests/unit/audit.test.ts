@@ -80,7 +80,8 @@ describe('coded warnings and causes', () => {
     e.append(s, { op: 'spawn', ref: 'box', word: 'rock', at: { rel: 'near', of: 'player' } }, { words: { rock: res('rock') } });
     e.append(s, { op: 'effect', name: 'fire', id: 'box', dur: 0.5, loop: true });
     e.append(s, { op: 'set', id: 'box', state: { on_fire: true } });
-    e.append(s, { op: 'set', id: 'box', state: { on_fire: false } });
+    // the command's water puts it out: the kernel's steam carries the command's cause
+    e.append(s, { op: 'effect', name: 'water_spray', id: 'box', dur: 1 });
     e.seal(s);
     run(e, 3);
     const steam = events.find((ev) => ev.type === 'effect' && ev.name === 'steam');

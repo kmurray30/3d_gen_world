@@ -31,7 +31,7 @@
   "slice of bread": {"mass": 0.03, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things"},
   "toast": {"mass": 0.03, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things; toastable, so it burns on (2.4)", "add": ["toastable"]},
   "burnt toast": {"mass": 0.025, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things"},
-  "cheese": {"mass": 0.5, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things; melts in place (melt verb), not into a water puddle", "becomes": {}},
+  "cheese": {"mass": 0.5, "add": ["flammable"], "note": "real mass (1b); melts in place, not into a puddle; burns once dried and charred (1d)", "becomes": {}},
   "smart phone": {"mass": 0.2, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things"},
   "cup": {"mass": 0.3, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things"},
   "ash": {"emits": [], "drop": ["breakable"], "mass": 0.3, "note": "spot check (1b): a pinch of ash, 0.3 kg; it cannot burn, so its on-fire heat never applied; nothing to break"},

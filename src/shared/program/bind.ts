@@ -80,6 +80,8 @@ export function needsMissing(engine: Engine, e: Entity | null, need: Need): stri
   }
   const props = engine.props(e);
   for (const f of need.flags ?? []) if (!props?.flags?.includes(f)) miss.push(props ? `flag ${f}` : `flag ${f} (no props)`);
+  // a thing melted into a slot is stuck there: nobody lifts it out
+  if (need.flags?.includes('holdable') && e.state.stuck === true) miss.push('not stuck');
   for (const f of need.not ?? []) if (props?.flags?.includes(f)) miss.push(`not ${f}`);
   if (need.rig?.length && !need.rig.includes(rigOf(e) as never)) miss.push(`rig ${need.rig.join('|')} (is ${rigOf(e)})`);
   const fig = e.structure ? null : figureOfEntity(e);

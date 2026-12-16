@@ -45,8 +45,17 @@ export const FLAME_C = 600;
 export const ELECTRONIC_BREAK_C = 120;
 /** Living and breakable things take heat damage above this (°C). */
 export const HURT_C = 60;
+/** A living thing this warm moves away from the heat, if it is free to (°C). */
+export const FLEE_C = 45;
+/** Living bodies warm and cool this much slower than their size alone says: they are mostly water. */
+export const ALIVE_HEAT_K = 0.2;
 /** The air. */
 export const AMBIENT_C = 20;
+/** Seconds a candle's wax (a meltable flame) or a lantern's oil lasts while lit. */
+export const WAX_FUEL_S = 300;
+export const OIL_FUEL_S = 600;
+/** How much of its height a candle has lost when its wax is all burnt: a stub is left. */
+export const SHRINK_SPENT = 0.85;
 
 /** How fast a thing of each size cools toward its resting temperature, per second (§2.3): a slice cools in a
  *  second or two, a house over half a minute. */

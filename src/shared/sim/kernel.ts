@@ -29,8 +29,8 @@ import { structureAnchors } from '../structure/anchors';
 import { figureOfEntity } from '../engine/transform';
 import { footprintRadius, renderHeight, renderWidth } from '../engine/sizing';
 import { moverOf, moverOn } from '../engine/offers';
-import { AMBIENT_C, COOL_RATE, FLAME_C, heatOf, restTemp } from './materials';
-import { ROWS, containedFlame, reactsToHeat, type Outcomes, type RowCtx } from './reactions';
+import { ALIVE_HEAT_K, AMBIENT_C, COOL_RATE, FLAME_C, has, heatOf, restTemp } from './materials';
+import { ROWS, contained, reactsToHeat, type Outcomes, type RowCtx } from './reactions';
 
 /** Seconds per kernel tick. */
 export const KERNEL_S = 0.1;
@@ -75,6 +75,8 @@ interface Source {
   directed: boolean;
   /** It reaches its own thing too: water thrown at a burning house wets the house. Heat never does. */
   self?: boolean;
+  /** Ground water (a puddle) wets what stands in it, never a building beside it. */
+  low?: boolean;
   cause: Cause;
 }
 
@@ -95,6 +97,11 @@ interface Take {
   /** The source whose cause its transitions carry, and a directed source heating it, if any. */
   cause: Cause | null;
   directed: Source | null;
+  /** The heat source that reaches it most, and how much (degrees above the air): what a living thing flees. */
+  hot: string | null;
+  hotHeat: number;
+  /** Who threw the first water on it this tick: a fire put out is theirs. */
+  wetCause: Cause | null;
 }
 
 /** Timed water from effects (a spray from a bucket, rain from a cloud). */
@@ -252,6 +259,7 @@ export class Kernel {
     const active = new Set<string>();
     const spread = world.rules.fireSpread !== false;
     let burning = 0;
+    const houses: Array<{ id: string; g: Geo }> = [];
     for (const e of all) {
       const p = this.props(e);
       const m = e.sim;
@@ -277,11 +285,13 @@ export class Kernel {
             // the bench around it
             at: { ...this.geo(e), r: 0 },
             flat: wet,
+            ...(wet ? { low: true } : {}),
             directed: em.event === 'heat' && anchors.some((x) => x.type === 'slot'),
             cause: this.fireCause.get(e.id) ?? { actor: e.id, verb: em.event },
           });
         }
-      if (e.state.on_fire === true && spread && !containedFlame(p)) {
+      if (e.state.on_fire === true && e.structure) houses.push({ id: e.id, g: this.geo(e) });
+      if (e.state.on_fire === true && spread && !contained(e, p)) {
         sources.push({
           id: e.id,
           kind: 'heat',
@@ -329,7 +339,7 @@ export class Kernel {
     const take = (id: string): Take => {
       let t = takes.get(id);
       if (!t) {
-        t = { rate: 0, rateT: 0, contact: null, wet: 0, cause: null, directed: null };
+        t = { rate: 0, rateT: 0, contact: null, wet: 0, cause: null, directed: null, hot: null, hotHeat: 0, wetCause: null };
         takes.set(id, t);
       }
       return t;
@@ -382,13 +392,20 @@ export class Kernel {
         pairs++;
         const t = take(c.id);
         active.add(c.id);
-        if (s.kind === 'wet') t.wet += s.power;
+        if (s.kind === 'wet') {
+          t.wet += s.power;
+          t.wetCause ??= s.cause;
+        }
         else {
           t.rate += CONTACT_RATE * s.power;
           t.rateT += CONTACT_RATE * s.power * s.temp;
           if (t.contact === null || s.temp > t.contact) {
             t.contact = s.temp;
             t.cause = s.cause;
+          }
+          if (s.temp - AMBIENT_C > t.hotHeat) {
+            t.hotHeat = s.temp - AMBIENT_C;
+            t.hot = s.id;
           }
           if (s.directed) t.directed = s;
         }
@@ -413,6 +430,7 @@ export class Kernel {
             if (stamp[i] === mark) continue;
             stamp[i] = mark;
             pairs++;
+            if (s.low && all[i].structure) continue;
             const dx = gx![i] - s.at.x, dz = gz![i] - s.at.z;
             const flat = Math.max(0, Math.sqrt(dx * dx + dz * dz) - s.at.r - gr![i]);
             const dy = s.flat ? 0 : Math.max(0, gy0![i] - s.at.y1, s.at.y0 - gy1![i]);
@@ -423,6 +441,7 @@ export class Kernel {
             active.add(id);
             if (s.kind === 'wet') {
               t.wet += s.power;
+              t.wetCause ??= s.cause;
               continue;
             }
             // air heat pulls toward a temperature that falls off with distance, so a thing at the edge of a
@@ -432,6 +451,10 @@ export class Kernel {
             t.rate += k;
             t.rateT += k * (AMBIENT_C + (s.temp - AMBIENT_C) * f);
             t.cause ??= s.cause;
+            if ((s.temp - AMBIENT_C) * f > t.hotHeat && s.id) {
+              t.hotHeat = (s.temp - AMBIENT_C) * f;
+              t.hot = s.id;
+            }
           }
         }
     }
@@ -455,11 +478,13 @@ export class Kernel {
       const m: SimMeters = { ...(e.sim ?? {}) };
       const t = takes.get(id);
       let temp = m.temp ?? rest;
+      const body = has(p, 'alive') ? ALIVE_HEAT_K : 1;
       if (t && t.rate > 0) {
-        const k = Math.min(1, t.rate * this.dt);
+        const k = Math.min(1, t.rate * body * this.dt);
         temp += k * (t.rateT / t.rate - temp);
       } else {
         const size = p?.size ?? 'medium';
+        // (a body out of the heat sheds it at its size's rate: only taking heat in is slowed)
         temp += Math.min(1, COOL_RATE[size] * this.dt) * (rest - temp);
       }
       m.temp = temp;
@@ -472,11 +497,26 @@ export class Kernel {
         if (!this.episodes.has(key)) {
           const reacts = reactsToHeat(p, t.directed.temp);
           this.episodes.set(key, reacts);
-          if (!reacts) engine.withCause(t.directed.cause, () => this.hopOut(e, t.directed!.id));
+          if (!reacts && e.state.stuck !== true) engine.withCause(t.directed.cause, () => this.hopOut(e, t.directed!.id));
         }
       }
 
-      const ctx: RowCtx = { e, p, m, temp, contact: t?.contact ?? null, dt: this.dt, burnS: this.burnS(e, p) };
+      const ctx: RowCtx = {
+        e,
+        p,
+        m,
+        temp,
+        contact: t?.contact ?? null,
+        dt: this.dt,
+        burnS: this.burnS(e, p),
+        host: e.parent ? (world.get(e.parent) ?? null) : null,
+        hotFrom: t?.hot ?? null,
+        inside: houses.length && has(p, 'alive') ? this.insideOf(e, houses) : null,
+        busy: () => {
+          const by = engine.scheduler.claimant(id, 'xz');
+          return by !== undefined && !by.startsWith('idle_');
+        },
+      };
       const cause = (e.state.on_fire === true ? this.fireCause.get(id) : undefined) ?? t?.cause ?? { actor: id, verb: 'heat' };
       for (const row of ROWS) {
         if (!row.requires(ctx)) continue;
@@ -492,7 +532,7 @@ export class Kernel {
         }
         transitions++;
         this.cooldown.set(key, now + ROW_COOLDOWN_S);
-        engine.withCause(cause, () => row.fire(ctx, outcomes));
+        engine.withCause(row.id === 'douse' ? (t?.wetCause ?? cause) : cause, () => row.fire(ctx, outcomes));
         if (row.id === 'ignite') this.fireCause.set(id, cause);
         ctx.temp = ctx.m.temp ?? ctx.temp;
         if (!world.has(id)) break;
@@ -513,7 +553,8 @@ export class Kernel {
     for (const k of METERS as readonly Meter[]) {
       const v = m[k];
       if (v === undefined) continue;
-      const v2 = q(v);
+      // fuel creeps up by a few ten-thousandths a tick: it keeps a finer grid, or the rounding would eat it
+      const v2 = k === 'used' ? Math.round(v * 1048576) / 1048576 : q(v);
       if (k === 'temp') {
         if (!heated && e.state.on_fire !== true && Math.abs(v2 - rest) < 0.5) continue;
       } else if (v2 <= 0) continue;
@@ -546,6 +587,14 @@ export class Kernel {
         if (prog) engine.runProgram(prog, { self: e.id }, { cause: engine.cause() });
       },
       anim: (e, name) => engine.run([{ op: 'anim', id: e.id, name: name as 'fall_over' }], `rule_anim_${engine.nextKey()}`, engine.cause()),
+      say: (e, text) => engine.run([{ op: 'say', id: e.id, text }], `rule_say_${engine.nextKey()}`, engine.cause()),
+      face: (e, x) => engine.run([{ op: 'set', id: e.id, expression: x }], `rule_face_${engine.nextKey()}`, engine.cause()),
+      flee: (e, from) =>
+        engine.run(
+          [{ op: 'move', id: e.id, to: { rel: 'away', of: from, from: e.id, dist: 'far', height: 'ground' }, speed: 'run' }],
+          `rule_flee_${engine.nextKey()}`,
+          engine.cause(),
+        ),
       burnOut: (e) => this.burnOut(e),
       lightsOff: (e) => {
         const fig = e.structure ? null : figureOfEntity(e);
@@ -583,6 +632,13 @@ export class Kernel {
       `rule_burnout_${engine.nextKey()}`,
       engine.cause(),
     );
+  }
+
+  /** The burning building a thing stands inside, if any: within its footprint and below its roof. */
+  private insideOf(e: Entity, houses: ReadonlyArray<{ id: string; g: Geo }>): string | null {
+    const g = this.geo(e);
+    for (const h of houses) if (Math.hypot(g.x - h.g.x, g.z - h.g.z) < h.g.r * 0.9 && g.y0 < h.g.y1) return h.id;
+    return null;
   }
 
   /** `inert` (§2.4): a slot heated something no row reacts to, so it hops back out in front of its host. */
