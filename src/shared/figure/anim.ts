@@ -304,6 +304,14 @@ const QUAD: Clip[] = [
     },
   },
   {
+    // a play bow: chest down between front legs stretched out ahead, rump up, tail going
+    name: 'bow', dur: 2.0, expr: ['happy'],
+    fn: (t, k) => {
+      const e = env(t, 2.0, 0.4);
+      return { j: { body: [20 * e, 0, 0], legFL: [-70 * e, 0, 0], legFR: [-70 * e, 0, 0], legBL: [-24 * e, 0, 0], legBR: [-24 * e, 0, 0], neck: [-18 * e, 0, 0], head: [-14 * e, 0, 0], tail: [-25 * e, 40 * S(t * 18) * e, 0] }, root: [0, -k.H * 0.04 * e, 0] };
+    },
+  },
+  {
     name: 'rear', dur: 1.8,
     fn: (t, k) => {
       const e = env(t, 1.8, 0.4);

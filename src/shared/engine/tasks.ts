@@ -2,7 +2,7 @@ import type { Entity, Vec3 } from '../types';
 import type { AnimAction, EffectAction, MoveAction, OperateAction, PoseAction, ReattachAction, RemoveAction, ResolvedAction, ResolvedBuild, ResolvedDetach, ResolvedSet, ResolvedSpawn, SayAction, WordResolution } from '../schema';
 import type { Anchor, PartPose } from '../types';
 import type { Figure } from '../figure/types';
-import { figureOfEntity, isSolidFigure, topPoint } from './transform';
+import { figureOfEntity, isSolidFigure, parentAnchor, topPoint } from './transform';
 import { AnchorError, anchorRest, anchorsOf, anchorsStrict, parseAnchorRef, resolveAnchor, v1AnchorName, type AnchorType, type FigAnchor } from '../figure/anchors';
 import { findPart, framesOf, restFacing, subtree, toWorldAxes } from '../figure/pose';
 import { principalExtents } from '../props/units';
@@ -1313,6 +1313,8 @@ class Move2Task extends BaseTask {
     if ((this.style === 'fly' || this.style === 'arc') && !this.step.speed) speed = 3;
     // a walker's speed scales with its legs (Froude, §7.5); arcs and slides keep theirs
     if (this.style === 'walk' || this.style === 'hop' || this.style === 'fly') speed = gaitSpeed(e, speed, this.style);
+    const parent = e.parent ? w.get(e.parent) : undefined;
+    const seated = !!parent && !!e.anchor?.startsWith('@') && parentAnchor(parent, e.anchor.slice(1))?.a.type === 'seat';
     w.detach(e.id);
     this.from = [...e.pos];
     const self: Target = { k: 'ent', id: e.id };
@@ -1320,6 +1322,8 @@ class Move2Task extends BaseTask {
       const off = this.step.by.map((l) => lenOf(this.engine, this.script, l, self)) as Vec3;
       const o = frameToWorld(e, off);
       this.dest = [this.from[0] + o[0], this.from[1] + o[1], this.from[2] + o[2]];
+      // one getting out of a seat, with no rise or fall asked for, gets down: onto what is under where it ends
+      if (seated && this.step.by[1] === 0) this.dest[1] = walkSurfaceAt(w, this.dest[0], this.dest[2], this.from[1]);
     } else if (this.step.to && 'rel' in this.step.to) {
       const place = v1Place(this.engine, this.script, this.step.to);
       if (!place) return false;

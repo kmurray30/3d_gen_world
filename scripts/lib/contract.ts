@@ -307,7 +307,525 @@ function hingeTurn(s: Scene, id: string, a: FigAnchor): number {
 }
 
 /* ----- 1d verbs: body (stand_up, walk, run, float_up, wave, clap, salute, facepalm, tip_hat, handshake, hug, bow, dance) ----- */
-const BODY_VERB_CASES: ContractCase[] = [];
+import * as BODY from '../../src/shared/program/verbs-body';
+import { anchorPosed, anchorRest, partsOfKind } from '../../src/shared/figure/anchors';
+import { limbsOf } from '../../src/shared/figure/limbs';
+import { gaitSpeed } from '../../src/shared/engine/gait';
+import { footprintRadius } from '../../src/shared/engine/sizing';
+import { GESTURE_SECONDS } from '../../src/shared/gestures';
+import { restFacing } from '../../src/shared/figure/pose';
+
+/**
+ * The body verbs (src/shared/program/verbs-body.ts) run on every set figure that can play their `self` (§8.4: "on
+ * every rig and class in the set they claim"), on the stock figures; on the other five variants, on one figure of
+ * each rig that claims them (the man, the dog, the dragon, the duck, the spider; the farmer for tip_hat, the only
+ * set figure with a hat). The claimants are worked out from the needs, as the offer table does, so a need that
+ * changes changes the cast.
+ */
+const BODY_WORDS = SET.filter((en) => !en.structure && getFigure(en.word)).map((en) => en.word);
+
+/** The set figures that can play a program's `self` (any of a verb's programs). */
+function claimants(...progs: Program[]): string[] {
+  return BODY_WORDS.filter((w) => progs.some((p) => meets(getFigure(w)!, p.roles.self)));
+}
+
+/** The one figure per rig the variants run on. */
+const REPS = ['man', 'dog', 'dragon', 'duck', 'spider'];
+const repsOf = (words: string[]): string[] => {
+  const out = REPS.filter((w) => words.includes(w));
+  return out.length ? out : words.slice(0, 1);
+};
+
+/** Where each of a row of figures stands (x): far enough from the next for each to have its own room (a giant, its
+ *  partner and a chair), the representatives in the middle and the rest out on either side, so the row stays well
+ *  inside the world's edge (where a landing thing is pushed back in, place.ts) at three times the size. */
+function rowAt(words: string[]): number[] {
+  const reps = repsOf(words);
+  const order = [...words.keys()].sort((a, b) => Number(!reps.includes(words[a])) - Number(!reps.includes(words[b])) || a - b);
+  const xs: number[] = [];
+  let right = 0, left = 0;
+  for (const i of order) {
+    const room = Math.max(3, 2 * getFigure(words[i])!.heightM);
+    if (right <= left) {
+      xs[i] = right + room / 2;
+      right += room;
+    } else {
+      xs[i] = -(left + room / 2);
+      left += room;
+    }
+  }
+  return xs;
+}
+
+/** A body case: the claimants (all of them on the stock figures, the representatives on the other variants) in a
+ *  row, each given the props `extra` puts beside it, `go` started on every one at once, `see` after each step. */
+function bodyCase(o: {
+  name: string;
+  covers: string[];
+  cast: string[];
+  /** Words besides the cast (partners, seats). */
+  props?: string[];
+  /** What stands with the i-th actor (`a${i}`), at its x. */
+  extra?: (word: string, i: number, x: number, p: (x: number, y: number, z: number) => Vec3, k: number) => Entity[];
+  /** The actor's own entity options (a seat it starts on). */
+  own?: (word: string, i: number) => Partial<Entity>;
+  /** The run: start the verb on the actors (ids `a${i}`), settle, check. */
+  play: (s: Scene, actors: Array<{ id: string; word: string; i: number }>) => void;
+  allow?: ContractCase['allow'];
+  todo?: ContractCase['todo'];
+}): ContractCase {
+  const xs = rowAt(o.cast);
+  return {
+    name: o.name,
+    covers: o.covers,
+    words: [...new Set([...o.cast, ...(o.props ?? [])])],
+    scene: (p, k) => o.cast.flatMap((w, i) => [thing(`a${i}`, w, p(xs[i], 0, 0), { scale: k, ...(o.own?.(w, i) ?? {}) }), ...(o.extra?.(w, i, xs[i], p, k) ?? [])]),
+    play: (s) => {
+      const reps = repsOf(o.cast);
+      const actors = o.cast.map((word, i) => ({ id: `a${i}`, word, i })).filter((a) => s.v === 'stock' || reps.includes(a.word));
+      o.play(s, actors);
+    },
+    ...(o.allow ? { allow: o.allow } : {}),
+    ...(o.todo ? { todo: o.todo } : {}),
+  };
+}
+
+/** A figure posed by a clip at time t: the world point of an anchor (figure units, scale 1, the clip's root offset
+ *  in). */
+function clipPoint(f: Figure, clip: string, t: number, name: string): Vec3 {
+  const pose = samplePose(f, clip, t);
+  const a = anchorsOf(f).list.find((x) => x.name === name)!;
+  const p = anchorPosed(f, a, solve(f, pose)).at;
+  const r = pose.root ?? [0, 0, 0];
+  return [p[0] + r[0], p[1] + r[1], p[2] + r[2]];
+}
+
+/** How far a box part's solid is from a world point, metres (0 inside): along its own axes, as `inside` reads them. */
+function boxGap(s: Scene, id: string, on: string, P: Vec3): number {
+  const C = s.point(id, on, [0, 0, 0]);
+  let out2 = 0;
+  for (const i of [0, 1, 2] as const) {
+    const half: Vec3 = [0, 0, 0];
+    half[i] = 0.5;
+    const A = s.point(id, on, half);
+    const ax: Vec3 = [A[0] - C[0], A[1] - C[1], A[2] - C[2]];
+    const l = Math.hypot(...ax);
+    if (l < 1e-9) continue;
+    const along = ((P[0] - C[0]) * ax[0] + (P[1] - C[1]) * ax[1] + (P[2] - C[2]) * ax[2]) / l;
+    out2 += Math.max(0, Math.abs(along) - l) ** 2;
+  }
+  return Math.sqrt(out2);
+}
+
+/** A thing's facing in the world, on the ground (its rest facing turned by its yaw). */
+function facingOf(s: Scene, id: string): Vec3 {
+  const e = s.ent(id);
+  const a = (restFacingOf(s, id) * Math.PI) / 180;
+  return e ? [Math.sin(a), 0, Math.cos(a)] : [0, 0, 1];
+}
+function restFacingOf(s: Scene, id: string): number {
+  return restFacing(s.ent(id), s.fig(id));
+}
+
+/** Seconds a gesture was held on a thing (the engine keeps it in the transient while it plays). */
+function gestureTimer(s: Scene, id: string, name: string): { see: () => void; readonly secs: number } {
+  let n = 0;
+  return {
+    see: () => {
+      if (s.e.world.has(id) && s.e.world.trans(id).gesture?.name === name) n++;
+    },
+    get secs() {
+      return n * STEP_S;
+    },
+  };
+}
+
+const BODY_VERB_CASES: ContractCase[] = [
+  bodyCase({
+    name: 'stand_up: off a chair (and a man off a horse) onto the ground in front, hips back up at standing height',
+    covers: ['STAND_UP'],
+    cast: claimants(BODY.STAND_UP),
+    props: ['chair', 'horse'],
+    own: (_w, i) => ({ parent: `c${i}`, anchor: '@seat', pos: [0, 0, 0] }),
+    extra: (w, i, x, p, k) => [
+      thing(`c${i}`, 'chair', p(x, 0, 0), { scale: k, yaw: 30 }),
+      // the man also gets down off a horse, whose back is above 1.2 legs: a hop down
+      ...(w === 'man' ? [thing('h', 'horse', p(x, 0, -6), { scale: k }), thing('r', 'man', [0, 0, 0], { scale: k, parent: 'h', anchor: '@seat' })] : []),
+    ],
+    play: (s, actors) => {
+      const pairs = actors.map((a) => [a.id, `c${a.i}`]);
+      if (actors.some((a) => a.word === 'man')) pairs.push(['r', 'h']);
+      const seats = pairs.map(([who, on]) => s.anchors(on, 'seat').find((a) => `@${a.name}` === s.ent(who).anchor)!);
+      // sitting higher than 1.2 legs (its base, as the program reads it), it hops (or flies) down to the side; lower,
+      // it steps off forward
+      const high = pairs.map(([who]) => s.at(who, s.anchor(who, 'base'))[1] > 1.2 * s.leg(who));
+      for (const [who] of pairs) s.run(BODY.STAND_UP, { self: who });
+      s.settle();
+      pairs.forEach(([who, on], i) => {
+        const x = s.ent(who);
+        if (!s.check(!x.parent, `${x.word} is still on ${x.parent}${x.anchor}`)) return;
+        s.check(Math.abs(x.pos[1]) < 1e-6, `${x.word}'s feet are ${x.pos[1].toFixed(3)} m off the ground`);
+        // standing again: the hip at its standing height (the rest pose's, at its scale)
+        const rest = anchorRest(s.fig(who), s.anchor(who, 'hip'))[1] * x.scale;
+        const hip = s.at(who, 'hip')[1];
+        s.check(Math.abs(hip / rest - 1) < 0.05, `${x.word}'s hip is at ${(hip / rest).toFixed(3)} of its standing height`);
+        // clear of the seat: stepped off in front of it, or hopped down at its left (the way the seat faces, which
+        // is the way it sat), and not standing under the seat or with the hips in it
+        const seat = s.at(on, seats[i]);
+        const d: Vec3 = [x.pos[0] - seat[0], 0, x.pos[2] - seat[2]];
+        const [fx, , fz] = facingOf(s, on);
+        const way: Vec3 = high[i] ? [fz, 0, -fx] : [fx, 0, fz];
+        s.check(d[0] * way[0] + d[2] * way[2] > 0.5 * Math.hypot(d[0], d[2]), `${x.word} did not get off ${high[i] ? 'at the left of' : 'in front of'} ${s.ent(on).word}`);
+        s.check(!s.inside(on, seats[i].on, [x.pos[0], seat[1], x.pos[2]]), `${x.word} stands under ${s.ent(on).word}'s seat`);
+        s.check(!s.inside(on, seats[i].on, s.at(who, 'hip')), `${x.word}'s hip is in ${s.ent(on).word}'s seat`);
+        s.check(!s.e.world.children(on).some((c) => c.anchor === `@${seats[i].name}`), `${s.ent(on).word}'s seat is still taken`);
+      });
+    },
+  }),
+  ...(['WALK', 'RUN'] as const).map((key) =>
+    bodyCase({
+      name: `${key.toLowerCase()}: every set walker goes up to a rock at its own ${key === 'WALK' ? 'walking' : 'running'} speed, its gait clip turning`,
+      covers: [key],
+      cast: claimants(BODY[key]),
+      props: ['rock'],
+      // a few body lengths away: the speed floor (0.6 m/s) would keep a spider walking for a minute across a street
+      extra: (w, i, x, p, k) => [thing(`t${i}`, 'rock', p(x + 0.5, 0, Math.min(5, 1 + 2 * getFigure(w)!.heightM)), { scale: k })],
+      play: (s, actors) => {
+        const speed = key === 'WALK' ? 1.4 : 4;
+        const path = actors.map(() => ({ d: 0, t: 0, clips: new Set<string>(), bare: 0, last: [0, 0, 0] as Vec3 }));
+        actors.forEach((a, j) => (path[j].last = [...s.ent(a.id).pos]));
+        for (const a of actors) s.run(BODY[key], { self: a.id, target: `t${a.i}` });
+        s.settle(() =>
+          actors.forEach((a, j) => {
+            const now = s.ent(a.id).pos;
+            const step = flat(now, path[j].last);
+            path[j].last = [...now];
+            if (step < 1e-9) return;
+            // the step it arrives in ends its clip, and goes only the rest of the way: the speed is the others'
+            const c = s.e.world.trans(a.id).clip?.name;
+            if (!c) {
+              path[j].bare++;
+              return;
+            }
+            path[j].clips.add(c);
+            path[j].d += step;
+            path[j].t += STEP_S;
+          }),
+        );
+        actors.forEach((a, j) => {
+          const x = s.ent(a.id), t = s.ent(`t${a.i}`);
+          // arrived: touching the rock's footprint (`touch`, 0.1 m)
+          const gapAt = flat(x.pos, t.pos) - footprintRadius(x) - footprintRadius(t);
+          s.check(gapAt > -0.02 && gapAt < 0.13, `${a.word} stopped ${gapAt.toFixed(3)} m from the rock's edge`);
+          // at the speed its legs give the speed word (Froude, §7.5)
+          const v = path[j].d / Math.max(1e-9, path[j].t);
+          const want = gaitSpeed(x, speed, 'walk');
+          s.check(Math.abs(v / want - 1) < 0.05, `${a.word} went ${v.toFixed(2)} m/s for ${want.toFixed(2)}`);
+          // its gait clip, phase by distance (walking, running, or a small body's hop or flutter past 4 steps a second)
+          s.check(path[j].bare <= 1, `${a.word} moved ${path[j].bare} steps with no gait clip`);
+          const clips = [...path[j].clips];
+          s.check(clips.length > 0 && clips.every((c) => ['walk', 'run', 'hopping', 'fluttering'].includes(c)), `${a.word} played ${clips.join(', ')}`);
+          if (s.v === 'stock' && ['man', 'dog', 'dragon'].includes(a.word)) s.check(clips.join() === key.toLowerCase(), `${a.word} played ${clips.join(', ')} to ${key.toLowerCase()}`);
+        });
+      },
+    }),
+  ),
+  bodyCase({
+    name: 'float_up: every set person rises 0.4 of its height in 1.2 s, flapping from the same tick if it has wings, bobbing at most 0.1 h, and comes down',
+    covers: ['FLOAT_UP'],
+    cast: claimants(BODY.FLOAT_UP),
+    play: (s, actors) => {
+      // the variants run the man and the fairy (wings) too
+      const cast = s.v === 'stock' ? actors : [...actors, ...claimants(BODY.FLOAT_UP).map((word, i) => ({ id: `a${i}`, word, i })).filter((a) => a.word === 'fairy')];
+      let n = 0;
+      const flapAt = new Map<string, number>();
+      s.e.on((ev) => {
+        if (ev.type === 'anim' && !flapAt.has(ev.id)) flapAt.set(ev.id, n);
+      });
+      const rec = cast.map(() => ({ peak: 0, peakAt: 0, upAt: -1, bob: 0 }));
+      for (const a of cast) s.run(BODY.FLOAT_UP, { self: a.id });
+      s.settle(() => {
+        n++;
+        cast.forEach((a, j) => {
+          const y = s.ent(a.id).pos[1];
+          const r = rec[j];
+          if (y > 1e-6 && r.upAt < 0) r.upAt = n;
+          if (y > r.peak + 1e-9) {
+            r.peak = y;
+            r.peakAt = n;
+          }
+          r.bob = Math.max(r.bob, Math.abs(s.e.world.trans(a.id).ofs[1]));
+        });
+      });
+      cast.forEach((a, j) => {
+        const r = rec[j], h = s.h(a.id);
+        s.check(Math.abs(r.peak / (0.4 * h) - 1) < 0.02, `${a.word} rose ${(r.peak / h).toFixed(3)} of its height`);
+        // its 1.2 s to rise, counted in steps from the first that lifted it
+        s.check(Math.abs((r.peakAt - r.upAt + 1) * STEP_S - 1.2) <= STEP_S + 1e-9, `${a.word} took ${((r.peakAt - r.upAt + 1) * STEP_S).toFixed(3)} s to rise`);
+        s.check(r.bob <= 0.1 * h, `${a.word} bobbed ${(r.bob / h).toFixed(3)} h`);
+        s.check(Math.abs(s.ent(a.id).pos[1]) < 1e-6, `${a.word} did not come down`);
+        const wings = partsOfKind(s.fig(a.id), 'wing').length > 0;
+        const want = wings ? 'flap' : 'arms_up';
+        s.check(s.anims(a.id)[0] === want, `${a.word} played ${s.anims(a.id).join(', ')}, not ${want}`);
+        // flapping from the tick it starts rising (the anim is seen the step before the first lift is measured)
+        if (wings) s.check(flapAt.get(a.id) !== undefined && Math.abs(flapAt.get(a.id)! + 1 - r.upAt) <= 1, `${a.word} flapped at step ${flapAt.get(a.id)}, rose at ${r.upAt}`);
+      });
+    },
+  }),
+  bodyCase({
+    name: 'wave: every set person waves for the clip\'s time, the hand up above the shoulder and going side to side',
+    covers: ['WAVE'],
+    cast: claimants(BODY.WAVE),
+    todo: {
+      renamed:
+        "the gesture clips (figure/anim.ts) turn joints by their stock names, and samplePose does not map them through the figure's joint map as the gaits do: a renamed body holds the wave's time with its arms down",
+    },
+    play: (s, actors) => {
+      const held = actors.map((a) => gestureTimer(s, a.id, 'wave'));
+      for (const a of actors) s.run(BODY.WAVE, { self: a.id });
+      s.settle(() => held.forEach((g) => g.see()));
+      actors.forEach((a, j) => {
+        s.check(held[j].secs >= GESTURE_SECONDS.wave - STEP_S, `${a.word} waved ${held[j].secs.toFixed(2)} s`);
+        // the clip it plays, on its own figure: a palm up at its shoulder or above (to 0.05 h under it: the avatar's
+        // arms rest raised, and the clip's turns are added to them), and turning back and forth across; the clip moves
+        // the arm by its stock name, which a mirrored figure has on its other side, so either arm will do
+        const f = s.fig(a.id);
+        const clip = clipForGesture(f, 'wave');
+        if (!s.check(clip === 'wave', `${a.word} has no wave clip`)) return;
+        const dur = clipsOf(f).get(clip!)!.dur;
+        const best = (['L', 'R'] as const).map((side) => {
+          const arm = limbsOf(f).arms[side]!;
+          const hand = anchorsOf(f).list.find((x) => x.name === `hand${side}`)!;
+          let above = 0, turns = 0, lo = Infinity, hi = -Infinity, prev = NaN, dir = 0;
+          for (let i = 0; i <= 60; i++) {
+            const t = (i / 60) * dur;
+            const shoulder = solve(f, samplePose(f, clip!, t)).get(arm.upper)!.T;
+            const palm = clipPoint(f, clip!, t, hand.name);
+            if (palm[1] > shoulder[1] - 0.05 * f.heightM) {
+              above++;
+              lo = Math.min(lo, palm[0]);
+              hi = Math.max(hi, palm[0]);
+              const d = Math.sign(palm[0] - prev);
+              if (d && dir && d !== dir) turns++;
+              if (d) dir = d;
+            }
+            prev = palm[0];
+          }
+          return { above, turns, across: (hi - lo) / (hand.m?.reach ?? 0.5) };
+        }).sort((x, y) => y.above - x.above)[0];
+        s.check(best.above >= 30, `${a.word}'s palm is up at the shoulder ${best.above} of 61 samples`);
+        s.check(best.turns >= 4 && best.across >= 0.1, `${a.word}'s hand turned ${best.turns} times across ${best.across.toFixed(2)} reach`);
+      });
+    },
+  }),
+  bodyCase({
+    name: 'clap: every set person claps three times, the palms meeting in front of the chest',
+    covers: ['CLAP'],
+    cast: claimants(BODY.CLAP),
+    play: (s, actors) => {
+      const rec = actors.map(() => ({ meets: 0, open: true, ahead: Infinity }));
+      for (const a of actors) s.run(BODY.CLAP, { self: a.id });
+      s.settle(() =>
+        actors.forEach((a, j) => {
+          const L = s.at(a.id, 'handL'), R = s.at(a.id, 'handR');
+          const gapNow = dist(L, R) / s.hand(a.id);
+          const r = rec[j];
+          if (r.open && gapNow <= 0.15) {
+            r.meets++;
+            r.open = false;
+            const c = s.at(a.id, 'chest'), fwd = facingOf(s, a.id);
+            r.ahead = Math.min(r.ahead, ((L[0] + R[0]) / 2 - c[0]) * fwd[0] + ((L[2] + R[2]) / 2 - c[2]) * fwd[2]);
+          } else if (gapNow > 1) r.open = true;
+        }),
+      );
+      actors.forEach((a, j) => {
+        s.check(rec[j].meets === 3, `${a.word}'s palms met ${rec[j].meets} times`);
+        s.check(rec[j].ahead > 0, `${a.word} clapped behind its chest`);
+        s.check(!s.e.world.trans(a.id).ik, `${a.word} still holds a reach`);
+      });
+    },
+  }),
+  ...([
+    ['SALUTE', 'the right hand to the brow, or the temple where the brow is out of reach', ['brow', 'templeR']],
+    ['FACEPALM', 'the right palm on the face', ['face']],
+  ] as const).map(([key, what, to]) =>
+    bodyCase({
+      name: `${key.toLowerCase()}: every set person, ${what}, and lets go`,
+      covers: [key],
+      cast: claimants(BODY[key]),
+      play: (s, actors) => {
+        const near = actors.map((a) => closest(() => Math.min(...to.map((n) => dist(s.at(a.id, 'handR'), s.at(a.id, n))))));
+        for (const a of actors) s.run(BODY[key], { self: a.id });
+        s.settle(() => near.forEach((c) => c.see()));
+        actors.forEach((a, j) => {
+          s.check(near[j].min <= 0.15 * s.hand(a.id), `${a.word}'s ${key.toLowerCase()} stopped ${(near[j].min / s.hand(a.id)).toFixed(2)} hands from the ${to.join(' and ')}`);
+          s.check(!s.e.world.trans(a.id).ik, `${a.word} still holds the reach`);
+        });
+      },
+    }),
+  ),
+  bodyCase({
+    name: 'tip_hat: the farmer takes his hat by the brim, lifts and tips it with the hand on it, and puts it back on',
+    covers: ['TIP_HAT'],
+    cast: claimants(BODY.TIP_HAT),
+    play: (s, actors) => {
+      for (const a of actors) {
+        const f = s.fig(a.id);
+        const hat = partsOfKind(f, 'hat')[0];
+        const grip = s.anchors(a.id, 'grip').find((g) => hat.includes(g.on))!;
+        const rest = s.at(a.id, grip);
+        const size = Math.max(...(['w', 'h', 'd'] as const).map((u) => extentsOf(s.e, { k: 'part', id: a.id, parts: hat })?.[u] ?? 0));
+        const near = closest(() => dist(s.at(a.id, 'handR'), s.at(a.id, grip)));
+        let tip = 0, lift = 0, held = 0;
+        s.run(BODY.TIP_HAT, { self: a.id });
+        s.settle(() => {
+          near.see();
+          const p = s.ent(a.id).pose?.[hat[0]];
+          tip = Math.min(tip, p?.r?.[0] ?? 0);
+          lift = Math.max(lift, (p?.t?.[1] ?? 0) * s.k);
+          // the hand on the brim while the hat is up
+          if ((p?.r?.[0] ?? 0) <= -17.9 && dist(s.at(a.id, 'handR'), s.at(a.id, grip)) <= 0.15 * s.hand(a.id)) held++;
+        });
+        s.check(near.min <= 0.15 * s.hand(a.id), `the brim came no closer than ${(near.min / s.hand(a.id)).toFixed(2)} hands to ${a.word}'s palm`);
+        s.check(Math.abs(tip + 18) < 0.5, `${a.word}'s hat tipped ${tip.toFixed(1)} degrees`);
+        s.check(Math.abs(lift / (0.3 * size) - 1) < 0.05, `${a.word}'s hat lifted ${(lift / size).toFixed(3)} of its size`);
+        s.check(held * STEP_S >= 0.5, `${a.word}'s hand was on the tipped hat ${(held * STEP_S).toFixed(2)} s`);
+        s.check(dist(s.at(a.id, grip), rest) < 1e-3 * s.h(a.id) && !s.e.world.trans(a.id).ik, `${a.word}'s hat is not back on his head`);
+      }
+    },
+  }),
+  bodyCase({
+    name: 'handshake: every set person shakes hands with the woman (the man, for her), facing each other, and both let go',
+    covers: ['HANDSHAKE'],
+    cast: claimants(BODY.HANDSHAKE),
+    props: ['woman', 'man'],
+    extra: (w, i, x, p, k) => [thing(`b${i}`, w === 'woman' ? 'man' : 'woman', p(x + 1.2, 0, 1.6), { scale: k, yaw: 200 })],
+    play: (s, actors) => {
+      const rec = actors.map(() => ({ min: Infinity, facing: 1 }));
+      for (const a of actors) s.run(BODY.HANDSHAKE, { self: a.id, other: `b${a.i}` });
+      s.settle(() =>
+        actors.forEach((a, j) => {
+          const d = dist(s.at(a.id, 'handR'), s.at(`b${a.i}`, 'handR'));
+          if (d < rec[j].min) {
+            rec[j].min = d;
+            const f1 = facingOf(s, a.id), f2 = facingOf(s, `b${a.i}`);
+            rec[j].facing = f1[0] * f2[0] + f1[2] * f2[2];
+          }
+        }),
+      );
+      actors.forEach((a, j) => {
+        const b = `b${a.i}`;
+        s.check(rec[j].min <= 0.15 * Math.min(s.hand(a.id), s.hand(b)), `${a.word}'s and the ${s.ent(b).word}'s right hands came no closer than ${rec[j].min.toFixed(3)} m`);
+        // face to face, within about 35 degrees: the one taking the hand leans and turns to where it is held out
+        s.check(rec[j].facing < -0.8, `${a.word} and the ${s.ent(b).word} shook hands not facing each other (${rec[j].facing.toFixed(2)})`);
+        s.check(!s.e.world.trans(a.id).ik && !s.e.world.trans(b).ik, `${a.word} or the ${s.ent(b).word} still holds a hand out`);
+      });
+      s.check(s.e.occupancy.entries().length === 0, `reservations left: ${s.e.occupancy.entries().join(' ')}`);
+    },
+  }),
+  bodyCase({
+    name: 'hug: every set person hugs another of its kind, who hugs back, and the man hugs a dog: arms round the chest, a palm each side',
+    covers: ['HUG'],
+    cast: claimants(BODY.HUG),
+    props: ['dog'],
+    extra: (w, i, x, p, k) => [
+      thing(`b${i}`, w, p(x + 1.2, 0, 1.6), { scale: k, yaw: 200 }),
+      ...(w === 'man' ? [thing('d', 'dog', p(x - 1.5, 0, -4), { scale: k, yaw: 160 }), thing('m', 'man', p(x + 0.5, 0, -6), { scale: k })] : []),
+    ],
+    play: (s, actors) => {
+      const pairs = actors.map((a) => [a.id, `b${a.i}`]);
+      if (actors.some((a) => a.word === 'man')) pairs.push(['m', 'd']);
+      /** Both palms of `who` on `whom`'s chest part, one each side: the worse palm's gap, in hands, when they are. */
+      const around = (who: string, whom: string): number => {
+        const on = s.anchor(whom, 'chest').on;
+        const L = s.at(who, 'handL'), R = s.at(who, 'handR');
+        const c = s.point(whom, on, [0, 0, 0]), side = s.point(whom, on, [0.5, 0, 0]);
+        const ax: Vec3 = [side[0] - c[0], side[1] - c[1], side[2] - c[2]];
+        const across = (P: Vec3) => (P[0] - c[0]) * ax[0] + (P[1] - c[1]) * ax[1] + (P[2] - c[2]) * ax[2];
+        if (across(L) * across(R) >= 0) return Infinity;
+        return Math.max(boxGap(s, whom, on, L), boxGap(s, whom, on, R)) / s.hand(who);
+      };
+      const hug = pairs.map(([a, b]) => closest(() => around(a, b)));
+      const back = pairs.map(([a, b]) => closest(() => (s.fig(b).rig === 'biped' ? around(b, a) : 0)));
+      for (const [a, b] of pairs) s.run(BODY.HUG, { self: a, other: b });
+      s.settle(() => {
+        hug.forEach((c) => c.see());
+        back.forEach((c) => c.see());
+      });
+      pairs.forEach(([a, b], j) => {
+        s.check(hug[j].min <= 0.25, `${s.ent(a).word}'s arms came no closer than ${hug[j].min.toFixed(2)} hands round the ${s.ent(b).word}'s chest`);
+        s.check(back[j].min <= 0.25, `the ${s.ent(b).word} did not hug ${s.ent(a).word} back (${back[j].min.toFixed(2)} hands)`);
+        s.check(!s.e.world.trans(a).ik && !s.e.world.trans(b).ik, `${s.ent(a).word} or the ${s.ent(b).word} still holds the hug`);
+      });
+      s.check(s.e.occupancy.entries().length === 0, `reservations left: ${s.e.occupancy.entries().join(' ')}`);
+    },
+  }),
+  bodyCase({
+    name: 'bow: every set person bows from the waist, every quadruped play-bows, for the clip\'s time: the head or chest goes down, the feet stay down',
+    covers: ['BOW'],
+    cast: claimants(BODY.BOW),
+    todo: {
+      renamed:
+        "the gesture clips (figure/anim.ts) turn joints by their stock names, and samplePose does not map them through the figure's joint map as the gaits do: a renamed body holds the bow's time standing straight",
+    },
+    play: (s, actors) => {
+      const held = actors.map((a) => gestureTimer(s, a.id, 'bow'));
+      for (const a of actors) s.run(BODY.BOW, { self: a.id });
+      s.settle(() => held.forEach((g) => g.see()));
+      actors.forEach((a, j) => {
+        s.check(held[j].secs >= GESTURE_SECONDS.bow - STEP_S, `${a.word} bowed ${held[j].secs.toFixed(2)} s`);
+        const f = s.fig(a.id);
+        const clip = clipForGesture(f, 'bow');
+        if (!s.check(clip === 'bow', `${a.word} has no bow clip`)) return;
+        // its middle, on its own figure: a person's crown down, a quadruped's chest down and rump not
+        const mid = clipsOf(f).get(clip!)!.dur / 2;
+        const down = (n: string) => (clipPoint(f, clip!, 0, n)[1] - clipPoint(f, clip!, mid, n)[1]) / f.heightM;
+        if (f.rig === 'quad') {
+          s.check(down('chest') >= 0.15, `${a.word}'s chest went down ${down('chest').toFixed(3)} h`);
+          s.check(down('hip') <= 0.02, `${a.word}'s rump went down ${down('hip').toFixed(3)} h`);
+        } else s.check(down('top') >= 0.1, `${a.word}'s crown went down ${down('top').toFixed(3)} h`);
+        // the clip's angles and root drop are set for the stock proportions: on a re-proportioned body the same
+        // angles stand its feet up to a tenth of its height off (or into) the ground, so they are read on the others
+        const feet = anchorsOf(f).list.filter((x) => x.type === 'foot').map((x) => clipPoint(f, clip!, mid, x.name)[1] / f.heightM);
+        if (s.v !== 'reproportioned') s.check(feet.every((y) => Math.abs(y) <= 0.05), `${a.word}'s feet are at ${feet.map((y) => y.toFixed(3)).join(' ')} h in the bow`);
+      });
+    },
+  }),
+  bodyCase({
+    name: 'dance: a person dances its clip twice through and spins, a quadruped hops wagging and spins, the rest of the set\'s feet hop, spin and wobble',
+    covers: ['DANCE', 'DANCE_QUAD', 'DANCE_ANY'],
+    cast: claimants(BODY.DANCE, BODY.DANCE_QUAD, BODY.DANCE_ANY),
+    play: (s, actors) => {
+      const rec = actors.map((a) => ({ dance: gestureTimer(s, a.id, 'dance'), wag: gestureTimer(s, a.id, 'wag'), hop: 0, turn: 0, yaw: s.ent(a.id).yaw ?? 0 }));
+      // the verb as a call picks it: a person's, a quadruped's, else anything's on feet (rig-restricted first, §3.6)
+      for (const a of actors) {
+        const prog = s.e.programs.choose(s.e, 'dance', { self: a.id });
+        if (s.check(prog !== null, `${a.word} has no dance`)) s.run(prog!, { self: a.id });
+      }
+      s.settle(() =>
+        actors.forEach((a, j) => {
+          const r = rec[j];
+          r.dance.see();
+          r.wag.see();
+          r.hop = Math.max(r.hop, s.e.world.trans(a.id).ofs[1] / s.h(a.id));
+          const d = Math.abs((((s.ent(a.id).yaw ?? 0) - r.yaw + 540) % 360) - 180);
+          r.turn = Math.max(r.turn, d);
+        }),
+      );
+      actors.forEach((a, j) => {
+        const r = rec[j], rig = s.fig(a.id).rig;
+        // every dance turns the body right round and ends facing as it began
+        s.check(r.turn > 170, `${a.word} turned at most ${r.turn.toFixed(0)} degrees`);
+        s.check(Math.abs((((s.ent(a.id).yaw ?? 0) - r.yaw + 540) % 360) - 180) < 1e-6, `${a.word} ended facing another way`);
+        if (rig === 'biped') s.check(r.dance.secs >= 2 * GESTURE_SECONDS.dance - STEP_S, `${a.word} danced ${r.dance.secs.toFixed(2)} s`);
+        else s.check(r.hop >= 0.3, `${a.word} hopped ${r.hop.toFixed(2)} h`);
+        if (rig === 'quad') s.check(r.wag.secs >= GESTURE_SECONDS.wag - STEP_S, `${a.word} wagged ${r.wag.secs.toFixed(2)} s`);
+        else if (rig !== 'biped') s.check(s.anims(a.id).includes('wobble'), `${a.word} did not wobble`);
+      });
+    },
+  }),
+];
+
 /* ----- end 1d verbs: body ----- */
 
 /* ----- 1d verbs: things (ride, mount, dismount, melt, operate, press, toggle, switch, pull, turn, put_down, drop, carry, give, throw, catch, fetch, drink, push, roll, extinguish) ----- */

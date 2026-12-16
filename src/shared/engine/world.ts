@@ -4,7 +4,7 @@ import { figureOfEntity, parentAnchor, worldPos } from './transform';
 import { lerpAngle } from './facing';
 import { authorSocket } from '../figure/anchors';
 import { openingRot } from '../props/units';
-import { bindPoseHost, type ClipState, type IkHold, type PoseHost } from '../figure/pose';
+import { bindPoseHost, restFacing, type ClipState, type IkHold, type PoseHost } from '../figure/pose';
 import type { Figure } from '../figure/types';
 import { terrainField, type TerrainField, type TerrainSpec } from '../terrain/field';
 
@@ -304,10 +304,18 @@ export class WorldModel implements PoseHost {
     if (rot) child.rot = rot;
   }
 
-  /** Detach, keeping the current world position (and dropping a turn to fit an opening). */
+  /** Detach, keeping the current world position (and dropping a turn to fit an opening). One getting out of a seat
+   *  keeps the way it was drawn sitting, the seat's way, not the way it came at the seat. */
   detach(id: string): void {
     const e = this.entities.get(id);
     if (!e?.parent) return;
+    const parent = this.entities.get(e.parent);
+    const hit = parent && e.anchor?.startsWith('@') ? parentAnchor(parent, e.anchor.slice(1)) : null;
+    const fig = figureOfEntity(e);
+    if (parent && hit?.a.type === 'seat' && fig) {
+      const facing = restFacing(parent, hit.fig) + (authorSocket(hit.fig, hit.a.name)?.yaw ?? 0);
+      e.yaw = fig.view === 'side' ? facing - (e.flip ? 90 : -90) : facing;
+    }
     e.pos = this.worldPos(e);
     delete e.parent;
     delete e.anchor;
