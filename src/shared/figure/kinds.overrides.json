@@ -1,5 +1,6 @@
 {
   "button (mechanical)": { "cap": "button" },
+  "cup": { "torus2": "handle" },
   "microwave": { "box5": "button", "box6": "button", "box7": "button", "box8": "button", "box9": "button", "box10": "button", "box11": "button", "box12": "button", "box13": "button", "box14": "button" },
   "pool table": { "cyl7": "opening", "cyl8": "opening", "cyl9": "opening", "cyl17": "opening", "cyl18": "opening", "cyl19": "opening" }
 }

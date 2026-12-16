@@ -19,6 +19,8 @@ import zlib from 'node:zlib';
 import { CHUNKS } from '../src/shared/figure/catalog/index';
 import { getFigure } from '../src/shared/figure/items';
 import { ANCHORS_VERSION, checkContract, deriveAnchors, type AnchorSet, type FigAnchor } from '../src/shared/figure/anchors';
+// props feed the anchors (a sittable top, a mount's back, a container's rim) and gate the class contracts
+import '../src/shared/props/figureProps';
 import { AUTO_NAME, partKinds } from '../src/shared/figure/kinds';
 import { coerceParams, generate, type GenName } from '../src/shared/structure/index';
 import { checkStructureContract, structureAnchors } from '../src/shared/structure/anchors';
