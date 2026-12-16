@@ -27,6 +27,7 @@ import { GameSounds } from './audio/sounds';
 import { SOUND_MODES } from './audio/mixer';
 import { Traffic, setTrafficLook } from './traffic';
 import { DriveButton, DriveController, drawDistance, driveInput, townSprites } from './drive';
+import { queryOffers } from '../shared/engine/offers';
 
 declare global {
   interface Window {
@@ -42,6 +43,8 @@ declare global {
       drive: DriveController | null;
       /** Sculpt jobs done, models loaded from the device's cache, worker time (for profiling). */
       sculpt: typeof sculptStats;
+      /** What the actor can do nearby (design §2.6), for the console and the phone check. */
+      queryOffers: typeof queryOffers;
     };
   }
 }
@@ -259,7 +262,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   const onCommand = (text: string) => {
     store.pushUndo();
     sounds?.ui('send');
-    return runStream(`/api/worlds/${slug}/command`, { command: text, context: compactWorld(engine.world, targetId, 40, rigOf) }, 'thinking...', text);
+    return runStream(`/api/worlds/${slug}/command`, { command: text, context: compactWorld(engine, targetId, 40, rigOf) }, 'thinking...', text);
   };
   const onUndo = async () => {
     if (busy) {
@@ -342,7 +345,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   });
   if (new URLSearchParams(location.search).get('dev') === '1') {
     new DevConsole(hudRoot, (steps: Step[]) =>
-      void runStream(`/api/worlds/${slug}/script`, { steps, context: compactWorld(engine.world, targetId, 40, rigOf) }, 'script...').catch(() => engine.run(resolveStepsLocally(steps))),
+      void runStream(`/api/worlds/${slug}/script`, { steps, context: compactWorld(engine, targetId, 40, rigOf) }, 'script...').catch(() => engine.run(resolveStepsLocally(steps))),
     );
   }
 
@@ -505,7 +508,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   };
   requestAnimationFrame(loop);
   void sounds.mixer.load().then(refreshViewLabels);
-  window.__game = { world, engine, scene, player, store, camera: rig, sounds, traffic, drive, sculpt: sculptStats };
+  window.__game = { world, engine, scene, player, store, camera: rig, sounds, traffic, drive, sculpt: sculptStats, queryOffers };
 }
 
 /** Phones and tablets: coarse pointer, or touch points without hover. Touch laptops keep desktop controls. */

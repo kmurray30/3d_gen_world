@@ -274,9 +274,13 @@ export const CompactEntitySchema = z.object({
   /** Pieces it is made of that a command can name (hat, arm_r, tail...), and which have come off. */
   parts: z.array(z.string().max(32)).max(32).optional(),
   off: z.array(z.string().max(32)).max(32).optional(),
-  /** Code-drawn things: parts that can be operated (door, propeller, drawer, lamp) and where things go (slot, seat). */
-  movers: z.array(z.string().max(32)).max(16).optional(),
-  sockets: z.array(z.string().max(32)).max(12).optional(),
+  /** The world line (design §6.1): height, width and depth in metres; its anchors as
+   *  `name(type[, free|n/m][, 0..1][, part])`; what it is (props flags); and up to three verbs a person can do with
+   *  it now (offers, §2.6). */
+  size: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  anchors: z.array(z.string().max(40)).max(16).optional(),
+  flags: z.array(z.string().max(16)).max(8).optional(),
+  does: z.array(z.string().max(32)).max(3).optional(),
 });
 export const CompactWorldSchema = z.object({
   player: z.object({ pos: z.tuple([z.number(), z.number(), z.number()]), yaw: z.number() }),
