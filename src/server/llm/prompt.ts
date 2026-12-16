@@ -114,6 +114,14 @@ function bearing(yaw: number, dx: number, dz: number): string {
   return 'behind';
 }
 
+/** A size as the world line prints it: two significant digits. */
+const size = (v: number): string => String(v > 0 ? Number(v.toPrecision(2)) : 0);
+
+/**
+ * One thing's world line (design §6.1): `- toaster_1: toaster | 2m ahead | size 0.21x0.36x0.18m | anchors:
+ * slot(slot, free), slot2(slot, free), sliderL(slider, 0, lever), base, top | is: conductive, electric | does:
+ * insert, toast`, then its state, effects, look, the pieces that come off it and a building's parameters.
+ */
 function describe(e: CompactEntity, ctx: CompactWorld): string {
   const p = ctx.player.pos;
   const dx = e.pos[0] - p[0];
@@ -123,9 +131,13 @@ function describe(e: CompactEntity, ctx: CompactWorld): string {
   if (e.parent) parts.push(`on ${e.parent}`);
   else parts.push(`${dist}m ${bearing(ctx.player.yaw, dx, dz)}`);
   if (e.pos[1] > 0.3 && !e.parent) parts.push(`${Math.round(e.pos[1])}m up`);
+  if (e.size) parts.push(`size ${e.size.map(size).join('x')}m`);
+  if (e.anchors?.length) parts.push(`anchors: ${e.anchors.join(', ')}`);
+  if (e.flags?.length) parts.push(`is: ${e.flags.join(', ')}`);
+  if (e.does?.length) parts.push(`does: ${e.does.join(', ')}`);
   const flags = Object.entries(e.state ?? {})
     // a building's moving pieces show in its parts with their state instead
-    // the engine's own bookkeeping (taken-off pieces, mover states shown under moves:, acts, the town's markers)
+    // the engine's own bookkeeping (taken-off pieces, mover states shown in the anchors, acts, the town's markers)
     // is not something to set
     .filter(([k, v]) => v === true && !/^(off_|op_|act_|piece)/.test(k) && k !== 'stay' && k !== 'setup' && k !== 'afloat' && !(e.structure && (k.startsWith('open_') || k === 'door_open')))
     .map(([k]) => k);
@@ -136,8 +148,6 @@ function describe(e: CompactEntity, ctx: CompactWorld): string {
     const off = new Set(Object.entries(e.state ?? {}).filter(([k, v]) => k.startsWith('off_') && v === true).map(([k]) => k.slice(4)));
     parts.push(`parts: ${e.parts.map((p) => (off.has(p) ? `${p}(off)` : p)).join(', ')}`);
   }
-  if (e.movers?.length) parts.push(`moves: ${e.movers.join(', ')}`);
-  if (e.sockets?.length) parts.push(`holds: ${e.sockets.join(', ')}`);
   if (e.structure) {
     const shown = Object.entries(e.structure.params)
       .filter(([k, v]) => (typeof v === 'number' || typeof v === 'string' || typeof v === 'boolean') && !['random', 'label', 'parts', 'points'].includes(k))

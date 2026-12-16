@@ -19,6 +19,7 @@ import { Scheduler, type Script } from './scheduler';
 import { FallTask, makeTasks, type EmitRecord } from './tasks';
 import { Occupancy } from './occupancy';
 import { ProgramLibrary, bindProgram, type BoundProgram } from '../program/bind';
+import { LIBRARY } from '../program/library';
 import type { Program, Step2 } from '../program/schema';
 import type { ThingProps } from '../program/rel';
 import { runReach, type ReachArgs, type ReachTask } from './ik';
@@ -111,8 +112,9 @@ export class Engine {
   /** A thing's props (flags, material, unit) for program needs and conditions (§2.1): its figure's merged props, or
    *  a structure's from its parts (props/figureProps.ts). */
   props: (e: Entity) => ThingProps | null = (e) => entityProps(e);
-  /** The verbs `call` reaches (the verb library, §3.6). */
-  readonly programs = new ProgramLibrary();
+  /** The verbs `call` reaches and offers are made of (the verb library, §3.6): the shared verbs every engine
+   *  starts with (program/library.ts), and any added later. */
+  readonly programs = new ProgramLibrary(LIBRARY);
   /** Timed emitters `emit` steps registered, for the 1d kernel (no heat is simulated here). */
   readonly emitters: EmitRecord[] = [];
 

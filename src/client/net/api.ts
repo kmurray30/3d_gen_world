@@ -1,14 +1,12 @@
 import { figureOfEntity } from '../../shared/engine/transform';
 import { figureFor } from '../../shared/figure/items';
-import { anchorsOf, type AnchorType } from '../../shared/figure/anchors';
 import { FACE_KINDS, type Rig } from '../../shared/rig';
 import type { CompactWorld, StreamEvent } from '../../shared/schema';
-import type { WorldModel } from '../../shared/engine/world';
+import type { Engine } from '../../shared/engine/index';
+import { entityLine } from '../../shared/engine/world-line';
 import { renderHeight } from '../../shared/engine/sizing';
 import { describeParts } from '../../shared/structure/joints';
 import type { Entity } from '../../shared/types';
-
-const PLACES = new Set<AnchorType>(['seat', 'stand', 'slot', 'inside', 'pocket', 'hook', 'hand', 'mouth', 'top']);
 
 export interface ClientConfig {
   spriteVersion: string;
@@ -80,8 +78,12 @@ function structureParts(e: Entity): string[] | undefined {
   return parts.length ? parts.slice(0, 32) : undefined;
 }
 
-/** What the model gets to see: the nearest entities with rounded positions, no coordinates for the model to copy. */
-export function compactWorld(model: WorldModel, target?: string, limit = 40, rigOf: (file: string) => Rig | undefined = () => undefined): CompactWorld {
+/**
+ * What the model gets to see: the nearest entities with rounded positions, no coordinates for the model to copy,
+ * and each one's world line (design §6.1): its size, anchors, flags and what a person can do with it (offers).
+ */
+export function compactWorld(engine: Engine, target?: string, limit = 40, rigOf: (file: string) => Rig | undefined = () => undefined): CompactWorld {
+  const model = engine.world;
   const p = model.player.pos;
   const r1 = (v: number) => Math.round(v * 10) / 10;
   const entities = model
@@ -101,32 +103,16 @@ export function compactWorld(model: WorldModel, target?: string, limit = 40, rig
       effects: e.effects.length ? e.effects : undefined,
       structure: e.structure ? { gen: e.structure.gen, params: e.structure.params } : undefined,
       // a model lists the pieces that come off it (none: nothing to take off), a picture its cut-out pieces
-      parts: e.structure ? structureParts(e) : figureBits(e) ? figureBits(e)!.parts : partsOf(e.sprite.file ? rigOf(e.sprite.file) : undefined),
-      movers: figureBits(e)?.movers,
-      sockets: figureBits(e)?.sockets,
+      parts: e.structure ? structureParts(e) : figureOfEntity(e) ? figurePieces(e) : partsOf(e.sprite.file ? rigOf(e.sprite.file) : undefined),
+      ...entityLine(engine, e),
     }));
   return { player: { pos: [r1(p[0]), r1(p[1] - model.ground(p[0], p[2])), r1(p[2])], yaw: Math.round(model.player.yaw * 100) / 100 }, target, entities };
 }
 
-/** A code-drawn thing's pieces that come off, moving parts with their kind and state, and sockets with their kind. */
-function figureBits(e: Entity): { parts?: string[]; movers?: string[]; sockets?: string[] } | null {
+/** A code-drawn thing's pieces that come off (its moving parts and places are in its anchors). */
+function figurePieces(e: Entity): string[] | undefined {
   // the engine's own lookup: in the sprites Look things are pictures, with their cut-out pieces instead
   const fig = figureOfEntity(e);
-  if (!fig) return null;
-  const parts = fig.parts.filter((p) => p.piece && p.parent).map((p) => p.name).slice(0, 32);
-  const movers = fig.parts
-    .filter((p) => p.mover)
-    .map((p) => {
-      const st = e.state[`op_${p.name}`];
-      const on = typeof st === 'boolean' ? st : !!p.mover!.on;
-      const words: Record<string, [string, string]> = { swing: ['open', 'closed'], spin: ['on', 'off'], slide: ['out', 'in'], light: ['on', 'off'] };
-      return `${p.name} (${on ? words[p.mover!.kind][0] : words[p.mover!.kind][1]})`.slice(0, 32);
-    })
-    .slice(0, 16);
-  // the anchors an attach can name ("where"): seats, slots, insides, hooks, hands and the tops other than its top
-  const sockets = anchorsOf(fig)
-    .list.filter((a) => PLACES.has(a.type) && a.name !== 'top')
-    .map((a) => `${a.name} (${a.type})`.slice(0, 32))
-    .slice(0, 12);
-  return { ...(parts.length ? { parts } : {}), ...(movers.length ? { movers } : {}), ...(sockets.length ? { sockets } : {}) };
+  const parts = fig ? fig.parts.filter((p) => p.piece && p.parent).map((p) => p.name).slice(0, 32) : [];
+  return parts.length ? parts : undefined;
 }

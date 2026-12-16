@@ -48,7 +48,7 @@ function command(tick: number, text: string, target?: string): Act {
   return {
     tick,
     run: async (engine, at) => {
-      const context = compactWorld(engine.world, target, 40);
+      const context = compactWorld(engine, target, 40);
       const validator = new CommandValidator(vocab, context, undefined, text);
       const steps: ResolvedStep[] = [];
       for (const raw of mockScript(text, context)) {

@@ -1,0 +1,251 @@
+/**
+ * The shared verb library (design §3.6, §10): the built-in shared programs `call` reaches and offers (§2.6) are
+ * made of. 1b ships the stub verbs, sit, open and close, pick up and eat (a quadruped's rung before a person's),
+ * and the toaster's two verbs, insert and toast, which any thing with slots and a slider has; the 1d library fills
+ * in the rest. Every engine starts with these in `engine.programs`.
+ *
+ * They are the worked examples' programs (§10 examples 1 to 4 and 12), with three changes. A reach holds its pose
+ * until the next reach or `back` (engine/ik.ts), so every verb lets go where a person would: a person who bites a
+ * thing too big to hold straightens up after the bite. `close` is `open` run to 0. And `pick_up` takes a thing
+ * with no grip anchor (a slice of bread, an apple) by its top. Picking a thing up with both hands keeps them on
+ * it: the arms carry it at the chest until a later reach moves them.
+ */
+import type { Program } from './schema';
+
+/* ----- §10 example 1: the toaster's verbs (shared, so any slotted thing with a slider has them) ----- */
+
+/** Put a thing in the first free slot it fits (or one unit of it); too big, it hops onto the slotted thing and
+ *  bounces off when it is no more than three of its heights tall. */
+export const INSERT: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'insert',
+  roles: { self: { anchors: ['slot'] }, item: {} },
+  steps: [
+    {
+      op: 'if',
+      cond: { free: 'self@slot' },
+      then: [
+        {
+          op: 'if',
+          cond: { fits: 'item', into: 'self@slot', unit: true },
+          then: [{ op: 'attach', id: 'item', to: 'self', where: 'self@slot', unit: true }],
+          else: [
+            {
+              op: 'if',
+              cond: { cmp: [{ v: 1, u: 'h', of: 'item' }, '<=', { v: 3, u: 'h', of: 'self' }] },
+              then: [
+                { op: 'move', id: 'item', to: { anchor: 'self@top' }, style: 'hop' },
+                { op: 'anim', id: 'item', name: 'bounce' },
+                { op: 'move', id: 'item', to: { rel: 'front', of: 'self', dist: 'touch' }, style: 'hop' },
+              ],
+            },
+            { op: 'say', id: 'self', text: "Won't fit!" },
+          ],
+        },
+      ],
+      else: [{ op: 'say', id: 'self', text: 'Full!' }],
+    },
+  ],
+};
+
+/** Work the slider down, wait while the slots heat, and let it up: whatever is in the slots hops. */
+export const TOAST: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'toast',
+  roles: { self: { anchors: ['slot', 'slider'] } },
+  steps: [
+    { op: 'operate', id: 'self', part: 'self@slider', to: 1 },
+    { op: 'say', id: 'self', text: 'Tick tick tick...', dur: 2.5 },
+    { op: 'wait', dur: 3 },
+    { op: 'operate', id: 'self', part: 'self@slider', to: 0 },
+    {
+      op: 'par',
+      do: [
+        { op: 'anim', id: 'self@slot', name: 'hop' },
+        { op: 'say', id: 'self', text: 'Ding!', dur: 1.5 },
+      ],
+    },
+  ],
+};
+
+/* ----- §10 example 2: sit ----- */
+
+/** Take a free seat: hop up to one higher than 1.2 legs (fly, with wings), then sit in it. */
+export const SIT: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'sit',
+  roles: { self: { anchors: ['hip', 'foot'] }, target: { anchors: ['seat'] } },
+  steps: [
+    {
+      op: 'use',
+      id: 'self',
+      at: 'target@seat',
+      as: 's',
+      do: [
+        {
+          op: 'if',
+          cond: { cmp: [{ y: 's' }, '>', { v: 1.2, u: 'leg', of: 'self' }] },
+          then: [
+            {
+              op: 'if',
+              cond: { has: 'self', kind: 'wing' },
+              then: [{ op: 'move', id: 'self', to: { anchor: 's' }, style: 'fly' }],
+              else: [{ op: 'move', id: 'self', to: { anchor: 's' }, style: 'hop' }],
+            },
+          ],
+        },
+        { op: 'attach', id: 'self', to: 'target', where: 's' },
+      ],
+      else: [{ op: 'say', id: 'self', text: 'No room.' }],
+    },
+  ],
+};
+
+/* ----- §10 example 3: eat (the quadruped's rung first, §3.6) ----- */
+
+/** A quadruped walks up, bows to the food and takes it in its mouth (a holdable thing) or bites it. */
+export const EAT_QUAD: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'eat',
+  roles: { self: { rig: ['quad'], anchors: ['mouth'] }, item: { flags: ['edible'] } },
+  steps: [
+    {
+      op: 'use',
+      id: 'self',
+      at: 'item@base',
+      as: 'b',
+      do: [
+        { op: 'reach', id: 'self', limb: 'mouth', to: 'b', lean: true, hold: 0.4 },
+        {
+          op: 'if',
+          cond: { has: 'item', flag: 'holdable' },
+          then: [
+            { op: 'attach', id: 'item', to: 'self', where: 'self@mouth' },
+            { op: 'remove', id: 'item', how: 'pop' },
+          ],
+          else: [
+            { op: 'say', id: 'self', text: 'Munch!', dur: 1 },
+            { op: 'set', id: 'item', state: { bitten: true } },
+          ],
+        },
+        { op: 'reach', id: 'self', limb: 'mouth', back: true },
+      ],
+    },
+  ],
+};
+
+/** A person picks a holdable food up and brings it to the mouth; one too big to hold, they bend to bite. */
+export const EAT: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'eat',
+  roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'mouth'] }, item: { flags: ['edible'] } },
+  steps: [
+    {
+      op: 'if',
+      cond: { has: 'item', flag: 'holdable' },
+      then: [
+        { op: 'call', verb: 'pick_up', roles: { self: 'self', item: 'item' } },
+        { op: 'reach', id: 'self', limb: 'handR', to: 'self@mouth', bring: 'item', hold: 0.6 },
+        { op: 'say', id: 'self', text: 'Nom nom!', dur: 1.2 },
+        { op: 'remove', id: 'item', how: 'pop' },
+        { op: 'reach', id: 'self', limb: 'handR', back: true },
+      ],
+      else: [
+        {
+          op: 'use',
+          id: 'self',
+          at: 'item@top',
+          as: 't',
+          do: [
+            { op: 'reach', id: 'self', limb: 'mouth', to: 't', lean: true, hold: 0.5 },
+            { op: 'say', id: 'self', text: 'Nom!', dur: 1 },
+            { op: 'set', id: 'item', state: { bitten: true } },
+            // the bite done, they straighten up (§10 example 3 leaves them bent over it)
+            { op: 'reach', id: 'self', limb: 'mouth', back: true },
+          ],
+        },
+      ],
+    },
+  ],
+};
+
+/* ----- §10 example 4: open, and close ----- */
+
+/** Open or close by the primary grip (a door before a lid before a drawer...), the hand following it. */
+function openClose(verb: 'open' | 'close', to: 0 | 1): Program {
+  return {
+    v: 2,
+    class: 'shared',
+    verb,
+    roles: { self: { anchors: ['hand:r'] }, target: { anchors: ['grip'], flags: ['openable'] } },
+    steps: [
+      { op: 'pick', as: 'g', from: 'target@grip', by: 'primary', to: 'self' },
+      {
+        op: 'use',
+        id: 'self',
+        at: 'g',
+        do: [
+          { op: 'reach', id: 'self', limb: 'handR', to: 'g' },
+          {
+            op: 'par',
+            do: [
+              { op: 'operate', id: 'target', part: 'g', to, dur: 0.6, screens: true },
+              { op: 'reach', id: 'self', limb: 'handR', to: 'g', follow: true, dur: 0.6 },
+            ],
+          },
+          { op: 'reach', id: 'self', limb: 'handR', back: true },
+        ],
+      },
+    ],
+  };
+}
+export const OPEN: Program = openClose('open', 1);
+export const CLOSE: Program = openClose('close', 0);
+
+/* ----- §10 example 12: pick up ----- */
+
+/** Take the item at `at`: one wider than the chest in both hands, held there; else in the right hand. */
+function takeAt(at: string): Program['steps'][number] {
+  return {
+    op: 'use',
+    id: 'self',
+    at,
+    as: 'g',
+    do: [
+      {
+        op: 'if',
+        cond: { cmp: [{ v: 1, u: 'w', of: 'item' }, '>', { v: 1, u: 'w', of: 'self@chest' }] },
+        then: [
+          { op: 'reach', id: 'self', limb: 'hands', to: 'g', lean: true },
+          { op: 'attach', id: 'item', to: 'self', where: 'self@chest' },
+          // carried in both arms: the hands stay on it
+          { op: 'reach', id: 'self', limb: 'hands', to: 'g' },
+        ],
+        else: [
+          { op: 'reach', id: 'self', limb: 'handR', to: 'g', lean: true },
+          { op: 'attach', id: 'item', to: 'self', where: 'self@hand:r' },
+          { op: 'reach', id: 'self', limb: 'handR', back: true },
+        ],
+      },
+    ],
+  };
+}
+
+/** Pick a holdable thing up by its grip. A thing with no handle has no grip anchor yet (the class contract's grip
+ *  at the centre, §1.4, is not derived), so the hand goes to its top and the attach holds it by its centre. */
+export const PICK_UP: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'pick_up',
+  roles: { self: { anchors: ['hand:l', 'hand:r', 'chest'] }, item: { flags: ['holdable'] } },
+  steps: [{ op: 'if', cond: { has: 'item', anchor: 'grip' }, then: [takeAt('item@grip')], else: [takeAt('item@top')] }],
+};
+
+/** The whole library, in the order it is registered: a verb's rig-restricted programs win over general ones
+ *  whatever the order (ProgramLibrary.candidates), so the quadruped's eat is tried before the person's. */
+export const LIBRARY: readonly Program[] = [SIT, OPEN, CLOSE, PICK_UP, EAT_QUAD, EAT, INSERT, TOAST];
