@@ -26,6 +26,7 @@ import { sculptFor, sculptFrame, sculptPending } from './figure/cel';
 import { Interiors } from './interiors';
 import { FirstPersonArms } from './first-person';
 import { figureFor } from '../../shared/figure/items';
+import { PLAYER_BODY } from '../../shared/engine/body';
 
 /** How things with a code-drawn figure are shown: the original sprite, layered paper, folded origami, or 3D. */
 export type Look = 'sprites' | 'paper' | 'origami' | 'toon' | 'cel';
@@ -101,6 +102,9 @@ export class SceneView {
   private avatarFigure: FigureView | null = null;
   /** First person: the player's own arms, and whatever their hands hold. */
   private readonly arms: FirstPersonArms;
+  /** First person in the body a command moves (engine/body.ts): the eye is in it, so it is not drawn (its arms are,
+   *  by `updateHands`). */
+  hideBody = false;
   readonly effects: ParticleSystem;
   readonly bubbles: BubbleLayer;
   /** Fade structures standing between the camera and the avatar (third person and free camera only). */
@@ -439,6 +443,7 @@ export class SceneView {
           fv.seated = held?.type === 'seat';
         }
         fv.update(e, shownPos, cam.yaw, cam.pitch, solidView ? e.flip : this.resolveFlip(e, pos, byId, camState), model.transient.get(e.id)?.sq ?? 1, dt, lookAt, this.groundView);
+        if (this.hideBody && e.id === PLAYER_BODY) fv.root.visible = false;
         continue;
       }
       const oldFigure = this.figures.get(e.id);
@@ -459,6 +464,7 @@ export class SceneView {
       if (living) sq *= 1 + 0.015 * Math.sin(this.clock * 2.2 + phase);
       if (living && !e.parent && pos[1] - model.ground(pos[0], pos[2]) > 0.3) pos[1] += 0.08 * Math.sin(this.clock * 1.8 + phase);
       view.update(e, pos, cam.yaw, this.textures, this.resolveFlip(e, pos, byId, camState), sq, e.parent ? null : origamiKind(e.word), this.groundView, this.lifeOf(e, pos, model, dt, cam));
+      if (this.hideBody && e.id === PLAYER_BODY) view.root.visible = false;
     }
     this.hiddenIndoors = hiddenIndoors;
     this.terrain?.update(dt);
@@ -637,7 +643,12 @@ export class SceneView {
    * `moving` sways them with the walk.
    */
   updateHands(show: boolean, moving: boolean, cam: CameraPose, dt: number): void {
-    this.arms.update(this.avatarEntity, this.look, show, moving, cam, dt);
+    // in the body a command moves, its arms as it holds them, where they are (first-person.ts)
+    const body = this.labelModel?.get(PLAYER_BODY);
+    const at = body && this.labelModel ? this.labelModel.renderPos(body) : null;
+    const fig = body ? figureFor(body.word) : null;
+    const facing = body ? (this.figures.get(PLAYER_BODY)?.shownFacing ?? (fig ? restFacing(body, fig) : (body.yaw ?? 0))) : 0;
+    this.arms.update(body ?? this.avatarEntity, this.look, show, moving, cam, dt, body && at ? { at, facing } : null);
   }
 
   /**
@@ -670,7 +681,7 @@ export class SceneView {
     for (const hit of hits) {
       if (hit.distance > 40) break;
       const id = hit.object.userData.entityId as string | undefined;
-      if (!id || this.carried(id)) continue;
+      if (!id || this.carried(id) || id === PLAYER_BODY) continue;
       const piece = hit.object.userData.piece as string | undefined;
       if (piece && hit.uv) {
         // only where the piece is painted: its card is a rectangle, the piece inside it is not

@@ -7,8 +7,10 @@
  *  - hold: pick the thing up (the player's `hold`), or put down what they carry;
  *  - use: with something carried, the best verb the looked-at thing takes it in (`insert`: put it in; `eat` by a
  *    creature: feed it), else put it on top of the thing when that is not food and is wider; with empty hands, the thing's best verb of its own that
- *    binds ("Toaster: toast");
- *  - extra: eat what they carry when it is food, else throw it; with empty hands, call a creature over.
+ *    binds ("Toaster: toast"), else the best the player does to it themselves ("Sit on chair", "Open door", "Eat
+ *    toast": a command gives them a body to do it with, body.ts);
+ *  - extra: eat what they carry when it is food, else throw it; with empty hands, call a creature over, or what the
+ *    player does to the thing themselves when `use` is the thing's own verb.
  *
  * A verb runs as a typed command's `call` step would (logged, undoable, the same programs), with no LLM.
  */
@@ -72,6 +74,18 @@ function runnable(engine: Engine, o: Offer): boolean {
   return !!p && Object.keys(p.roles).every((r) => r in o.roles);
 }
 
+/** Verbs the player does that no button offers: picking up is the hold button's, and walking up to a thing is not
+ *  worth one. */
+const NOT_MINE = new Set(['pick_up', 'walk', 'run']);
+/** How a button says a verb the player does to a thing, where its plain words don't ("Sit on chair"). */
+const MINE: Record<string, string> = { sit: 'sit on', lie_down: 'lie on', climb: 'climb on', stand_on: 'stand on' };
+
+/** The player doing a verb to a thing themselves: the button, and its command ("i sit on the chair"). */
+function mine(o: Offer, name: string): PlannedAction {
+  const words = MINE[o.verb] ?? o.verb.replace(/_/g, ' ');
+  return { label: `${cap(words)} ${name}`, run: { kind: 'steps', text: `i ${words} the ${name}`, steps: [{ op: 'call', verb: o.verb, roles: o.roles }] } };
+}
+
 const WHY: Record<string, string> = {
   too_heavy: 'Too heavy to lift',
   too_big: 'Too big to carry',
@@ -116,10 +130,12 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
     }
   } else if (thing && !held) {
     const own = offers.find((o) => o.ok && o.verb !== 'pick_up' && o.roles.self === thing!.id && runnable(engine, o));
+    const me = offers.find((o) => o.ok && !NOT_MINE.has(o.verb) && o.roles.self === 'player' && Object.values(o.roles).includes(thing!.id) && runnable(engine, o));
     if (own) {
       const verb = own.verb.replace(/_/g, ' ');
       plan.use = { label: `${cap(tName)}: ${verb}`, run: { kind: 'steps', text: `the ${tName} does ${verb}`, steps: [{ op: 'call', verb: own.verb, roles: own.roles }] } };
-    }
+    } else if (me) plan.use = mine(me, tName);
+    if (own && me && !creature) plan.extra = mine(me, tName);
   }
 
   // extra: eat or throw what they carry, else call a creature over

@@ -31,6 +31,8 @@ import { planActions, runAction, type ActionSlot } from '../shared/engine/player
 import { anchorSetOf } from '../shared/program/rel';
 import { ActionBar } from './ui/actions';
 import { warmGaits } from '../shared/engine/gait';
+import { PLAYER_BODY, bodyEye, bodySpecFor } from '../shared/engine/body';
+import { Hijack, ridePitch } from './app/hijack';
 
 declare global {
   interface Window {
@@ -170,6 +172,10 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     return engine.playerGround;
   };
   scene.setAvatar(config.avatar ?? { word: 'you', sprite: defaultSprite('human'), heightM: 1.5 });
+  // a command that makes you do something moves a body like your avatar (engine/body.ts)
+  engine.bodySpec = bodySpecFor(config.avatar?.word, config.avatar?.heightM ?? 1.5);
+  const hijack = new Hijack();
+  let holdOn = false;
   if (!atlas) recordVisit(slug, engine.world.size);
   if (atlas) {
     hud.toast('Welcome to Everytown: every thing there is, real size, where you would find it. Shops downtown, the zoo and parks east, houses west, the airport and works north, the harbour south. Signposts and maps show the way; click anything to see what it does.', 'info', 11000);
@@ -491,7 +497,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     let ahead: { id: string; d: number } | null = null;
     for (const t of w.entities.values()) {
       // a thing inside another (the slice in the toaster's slot) is the other's: aim at the toaster
-      if (t.hidden || t.local || t.id === p.held || t.structure || insideOther(t)) continue;
+      if (t.hidden || t.local || t.id === p.held || t.structure || insideOther(t) || t.id === PLAYER_BODY || t.parent === PLAYER_BODY) continue;
       const q = w.worldPos(t);
       const dx = q[0] - p.pos[0], dz = q[2] - p.pos[2];
       const d = Math.hypot(dx, dz);
@@ -535,11 +541,26 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     player.pitchLimits = [lo, hi];
     let moving = false;
     let driving = !!drive?.active;
+    // a command moving your body: your walking fights it, and enough of that breaks free (app/hijack.ts)
+    const ride = driving ? 'none' : hijack.update(engine, dt, rig.drivesPlayer ? move : [0, 0], rig.drivesPlayer ? look : [0, 0]);
+    if (ride === 'free') hud.toast('You break free.', 'info', 1600);
+    else if (ride === 'resist') {
+      if (!holdOn) hud.toast('Hold on...', 'info', 1000);
+      holdOn = true;
+      scene.effects.shake = Math.max(scene.effects.shake, 0.1);
+    } else if (hijack.struggle === 0) holdOn = false;
     if (driving) {
       drive!.update(dt, driveInput(move, desktop.upAxis > 0));
       desktop.consumeJump();
       // the car can go away under you (a command removed it, an undo): on foot from here
       driving = !!drive?.active;
+    } else if (engine.body) {
+      // the body goes where the command takes it, and you with it; sat on something, you may look round
+      desktop.consumeJump();
+      if (!engine.hijacked && rig.drivesPlayer) {
+        p.yaw -= look[0] * sens;
+        p.pitch = Math.max(lo, Math.min(hi, p.pitch - look[1] * sens));
+      }
     } else if (rig.drivesPlayer) {
       const before: [number, number] = [p.pos[0], p.pos[2]];
       player.update(dt, move, look, sens, desktop.sprint, desktop.consumeJump());
@@ -553,7 +574,14 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       desktop.consumeJump();
       engine.collidePlayer();
     }
-    const cam = driving ? drive!.camera(dt, look, sens) : rig.update(dt, p, look, sens, { move, up: desktop.upAxis, fast: desktop.sprint });
+    // in first person you see through the body's eyes, looking where its hands go while it reaches
+    const eyeOf = () => {
+      const b = engine.body;
+      return b && rig.mode === 'first' && !driving ? bodyEye(b, engine.world.renderPos(b)) : null;
+    };
+    rig.eye = eyeOf();
+    if (rig.eye && engine.hijacked) p.pitch += (ridePitch(engine, rig.eye) - p.pitch) * Math.min(1, dt * 3);
+    const cam = driving ? drive!.camera(dt, look, sens) : rig.update(dt, p, engine.body ? [0, 0] : look, sens, { move, up: desktop.upAxis, fast: desktop.sprint });
     if (drive) driveButton?.set(drive.tick(dt), driving);
     if (!coarse) {
       if (desktop.locked) {
@@ -588,6 +616,16 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     // cars stay round what is drawn: the camera (it flies free of you in the free view)
     traffic?.update(dt, cam.pos);
     engine.update(dt);
+    // the body moved this frame: the eye goes with it
+    if (rig.mode === 'first' && !driving) {
+      const eye = eyeOf();
+      if (eye) {
+        cam.pos = eye;
+        cam.yaw = p.yaw;
+        cam.pitch = p.pitch;
+      }
+    }
+    scene.hideBody = rig.mode === 'first' && !driving && !!engine.body;
     // gaits and the offer table fill in a little each frame, so a first walk or a first query near new things
     // never stalls a frame mid-play
     warmGaits(engine, 1);
@@ -599,7 +637,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     }
     scene.setTerrain(engine.world.terrain);
     scene.sync(engine.world, dt, cam);
-    scene.updateAvatar(p, rig.showsAvatar && !driving, moving, faceDir, cam, dt);
+    scene.updateAvatar(p, rig.showsAvatar && !driving && !engine.body, moving, faceDir, cam, dt);
     scene.updateHands(rig.mode === 'first' && !driving, moving && player.onGround, cam, dt);
     scene.updateFades(cam, p, rig.mode !== 'first' || driving);
     scene.render(cam, dt);

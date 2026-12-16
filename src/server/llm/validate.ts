@@ -5,7 +5,8 @@
  * one at a time.
  *
  * Every `Id`, `Ref`, `Role` and `RoleValue` field is walked, through `par`, `if`, `each`, `use` and conditions
- * (streamed.ts), and each role part mapped: `player` stays the player (there is no player entity to name), the ref
+ * (streamed.ts), and each role part mapped: `player` stays the player (the client gives them a body to move when a
+ * step makes them its actor, engine/body.ts; their anchors are checked on a person's), the ref
  * of a thing the command spawns, builds or takes off becomes its allocated id, a world entity id stays, and so does
  * a name bound by `pick`, `each` or `use … as` inside its step; anything else drops the step. A `call` resolves
  * through the ladder (gen/ladder.ts, §4.1) when the validator has one: a library verb whose needs are met stays as
@@ -20,7 +21,7 @@
 import type { CompactWorld, StreamEvent, WordResolution } from '../../shared/schema';
 import { Step2Schema, type Program, type Step2, type StepOf } from '../../shared/program/schema';
 import { LIBRARY } from '../../shared/program/library';
-import { ACTS_ON_THING, MAX_ID, eachStep, holdsOp, picked, walkStep, withRole, type RefSite, type StepResolutions } from '../../shared/program/streamed';
+import { MAX_ID, eachStep, holdsOp, picked, walkStep, withRole, type RefSite, type StepResolutions } from '../../shared/program/streamed';
 import { guarded } from '../../shared/program/bind';
 import { structureNamed } from '../../shared/program/rel';
 import { ANCHOR_REF, anchorsOf, isAnchorType, parseAnchorRef, resolveIn, type AnchorRef, type AnchorSet, type FigAnchor } from '../../shared/figure/anchors';
@@ -35,7 +36,8 @@ import type { ModelHook } from '../gen/models';
 import type { ModelDelivery } from '../../shared/figure/model';
 import type { Vocab } from '../vocab';
 import { isLibraryVerb, phraseOf, type Ladder, type Rung } from '../gen/ladder';
-import { factsOf, requestEngine, type Fact } from '../gen/world';
+import { bodyRoles, factsOf, requestEngine, type Fact } from '../gen/world';
+import { BODY_WORD } from '../../shared/engine/body';
 import type { Engine } from '../../shared/engine/index';
 
 export interface Validated {
@@ -77,6 +79,9 @@ interface Known {
 }
 
 type Anchors = { fig: Figure | null; set: AnchorSet; structure?: Structure };
+
+/** The player, whose anchors are a person's (the body the client gives them). */
+const PLAYER_KNOWN: Known = { word: BODY_WORD, kind: 'human' };
 
 /** Why a step is dropped. */
 class Drop extends Error {}
@@ -269,7 +274,7 @@ export class CommandValidator {
       }
       const self = c.roles.self?.split('.')[0];
       const res = await this.hooks!.ladder.resolve(
-        { verb: c.verb, roles: { ...c.roles }, phrase, engine: this.dryEngine(), ...(this.hooks!.seed ? { seed: this.hooks!.seed } : {}) },
+        { verb: c.verb, roles: bodyRoles(c.roles), phrase, engine: this.dryEngine(), ...(this.hooks!.seed ? { seed: this.hooks!.seed } : {}) },
         {
           onJob: async () => {
             if (!this.hooks?.emit || !self || self === 'player') return;
@@ -423,12 +428,8 @@ export class CommandValidator {
     const r = parseAnchorRef(ref);
     if (!r) throw new Drop(`${site.op} ${site.field}: "${ref}" is not a reference`);
     if (site.names.has(r.role)) return ref;
-    if (r.role === 'player') {
-      if (ref !== 'player') throw new Drop(`${site.op} ${site.field}: the player has no anchors (${ref})`);
-      if (site.cls === 'occupant' && ACTS_ON_THING.has(site.op)) throw new Drop(`${site.op}: a command cannot ${site.op} the player`);
-      if (site.op === 'attach' && site.field === 'to') throw new Drop('attach: nothing can be attached to the player');
-      return ref;
-    }
+    // the player is an actor like anyone (their body, a person's anchors), and narration when they say something
+    if (r.role === 'player') return ref === 'player' ? ref : this.checked(ref, r, site, warns, PLAYER_KNOWN);
     const id = this.refs.get(r.role) ?? (this.known.has(r.role) ? r.role : null);
     if (!id) throw new Drop(`${site.op} ${site.field}: unknown id "${r.role}"`);
     const mapped = id === r.role ? ref : withRole(ref, id);
@@ -437,11 +438,11 @@ export class CommandValidator {
 
   /** A mapped reference checked as the engine will bind it (bind.ts `checkRef`, rel.ts `resolveRef`), repaired, or
    *  the step dropped. */
-  private checked(ref: string, r: AnchorRef, site: RefSite, warns: string[]): string {
+  private checked(ref: string, r: AnchorRef, site: RefSite, warns: string[], known?: Known): string {
     if (r.name === undefined && r.type === undefined && r.kind === undefined) return ref;
     // test and set fields, fallbacks and guarded branches are resolved when their step starts
     if (site.cls === 'test' || site.cls === 'set' || site.fallback || guarded(r, site.guards)) return ref;
-    const e = this.known.get(r.role)!;
+    const e = known ?? this.known.get(r.role)!;
     const what = `${site.op} ${ref}`;
     const got = this.anchorsOf(r.role, e);
     // a building we could not build again: the client checks it

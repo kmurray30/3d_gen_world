@@ -2,7 +2,9 @@
  * The request's world on the server (design §4.8): a headless engine made from the world line the client sent (and
  * the things a command spawns before a step), so the ladder can dry-bind a `call` against it before streaming it.
  * It holds what binding reads: each thing's word (its figure and anchors), kind, scale, state and, for a building,
- * its structure. Positions are the world line's, rounded; attachments are not rebuilt.
+ * its structure. Positions are the world line's, rounded; attachments are not rebuilt. A person stands in for the
+ * player where they stand (the body a command that makes them do something gives them, engine/body.ts), so a call
+ * whose actor is the player binds here as it will there: `bodyRoles` names it for them.
  */
 import { getFigure } from '../../shared/figure/items';
 import { labEngine, labThing } from '../../shared/engine/lab';
@@ -10,6 +12,7 @@ import type { Engine } from '../../shared/engine/index';
 import type { CompactWorld } from '../../shared/schema';
 import type { Structure } from '../../shared/structure/types';
 import type { Entity, Kind, Vec3 } from '../../shared/types';
+import { BODY_WORD, PLAYER_BODY } from '../../shared/engine/body';
 
 /** What the server knows about one thing in a request. */
 export interface Fact {
@@ -27,7 +30,7 @@ export interface Fact {
 
 /** The facts of a request's world line. */
 export function factsOf(ctx: CompactWorld): Fact[] {
-  return ctx.entities.map((e) => ({ id: e.id, word: e.word, kind: e.kind, pos: e.pos, ...(e.state ? { state: e.state } : {}), ...(e.size ? { size: e.size } : {}), h: e.h }));
+  return ctx.entities.filter((e) => e.id !== PLAYER_BODY).map((e) => ({ id: e.id, word: e.word, kind: e.kind, pos: e.pos, ...(e.state ? { state: e.state } : {}), ...(e.size ? { size: e.size } : {}), h: e.h }));
 }
 
 /** One thing as an entity: a code-drawn figure at the scale its size says, a building, or a picture. */
@@ -48,7 +51,15 @@ export function entityOf(f: Fact, near: Vec3 = [0, 0, 0]): Entity {
 /** A headless engine holding the request's things (its verb library only: cached programs are bound one by one). */
 export function requestEngine(facts: readonly Fact[], player: Vec3 = [0, 0, 0]): Engine {
   return labEngine(
-    facts.map((f) => entityOf(f, player)),
+    [...facts.map((f) => entityOf(f, player)), labThing(PLAYER_BODY, BODY_WORD, [player[0], 0, player[2]], { label: 'you' })],
     { player: [player[0], 1.6, player[2]] },
   );
+}
+
+/** A call's roles with the player's body playing the player's (`player`, `player.hint`), for binding on a request
+ *  engine; the step itself keeps `player`, which the client's engine gives its own body. */
+export function bodyRoles(roles: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [r, v] of Object.entries(roles)) out[r] = v === 'player' || v.startsWith('player.') ? PLAYER_BODY + v.slice(6) : v;
+  return out;
 }

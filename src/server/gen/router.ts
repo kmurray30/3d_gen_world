@@ -18,7 +18,8 @@
  *   do-word     = does | do | performs | starts
  *   particle    = up | down | on | off | in | out | at | to | into | onto | with | over | from
  *
- * A noun phrase names a thing when it equals its word or its id (spaces for underscores, "dog_1" or "dog 1"). The
+ * A noun phrase names a thing when it equals its word or its id (spaces for underscores, "dog_1" or "dog 1"); a
+ * subject "I", "me" or "myself" is the player, whose body the client's engine moves ("I pick up the cheese"). The
  * verb words are joined with `_` after the first one is made a stem ("eats" -> eat, "carries" -> carry,
  * "picks up" -> pick_up, "does a rain dance" -> rain_dance); a trailing particle is tried with and without
  * ("sits on" -> sit_on, then sit).
@@ -26,13 +27,15 @@
 import type { CompactWorld } from '../../shared/schema';
 import type { Program, Step2 } from '../../shared/program/schema';
 import { LIBRARY } from '../../shared/program/library';
-import { factsOf, requestEngine } from './world';
+import { bodyRoles, factsOf, requestEngine } from './world';
 import { isLibraryVerb, type CallResolution, type Ladder } from './ladder';
 
 const DETERMINERS = new Set(['the', 'a', 'an', 'my', 'that', 'this', 'his', 'her', 'its', 'their', 'some']);
 const DO_WORDS = new Set(['does', 'do', 'performs', 'perform', 'starts', 'start']);
 const PARTICLES = new Set(['up', 'down', 'on', 'off', 'in', 'out', 'at', 'to', 'into', 'onto', 'with', 'over', 'from', 'by', 'around']);
 /** Words that are never a verb: a sentence with these is not "subject verb object" (it goes to the LLM). */
+/** A subject that is the player ("you" is not: a command to the game is not about the game). */
+const ME = new Set(['i', 'me', 'myself']);
 const NOT_VERBS = new Set(['and', 'then', 'while', 'but', 'is', 'are', 'was', 'becomes', 'turns', 'gets', 'very', 'slowly', 'quickly', 'happily']);
 
 /** A verb's stem from its third-person or plain form: eats -> eat, carries -> carry, catches -> catch. */
@@ -140,7 +143,7 @@ export class Router {
     const cached = this.ladder.cachedVerbs();
     let engine: ReturnType<typeof requestEngine> | null = null;
     for (const p of ps) {
-      const self = one(p.subject);
+      const self = ME.has(p.subject) ? 'player' : one(p.subject);
       if (!self) continue;
       const obj = p.object !== undefined ? one(p.object) : undefined;
       if (obj === null) continue;
@@ -151,7 +154,7 @@ export class Router {
         if (roles.length !== 1) continue;
         const call: Record<string, string> = { self, ...(obj !== undefined ? { [roles[0]]: obj } : {}) };
         engine ??= requestEngine(factsOf(ctx), ctx.player.pos);
-        const res = this.ladder.fast({ verb, roles: call, engine, ...(seed ? { seed } : {}) });
+        const res = this.ladder.fast({ verb, roles: bodyRoles(call), engine, ...(seed ? { seed } : {}) });
         if (!res) continue;
         const step: Step2 = { op: 'call', verb: res.verb, roles: call, ...(res.hash && !res.library ? { prog: res.hash } : {}) };
         const programs = res.library || !res.program || !res.hash ? [] : [...(res.deps ?? []), { hash: res.hash, body: res.program }];

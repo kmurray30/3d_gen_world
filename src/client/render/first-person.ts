@@ -1,6 +1,9 @@
 import * as THREE from 'three';
-import type { Entity } from '../../shared/types';
+import type { Entity, PartPose, Vec3 } from '../../shared/types';
+import type { Figure } from '../../shared/figure/types';
 import { figureFor, registerFigure } from '../../shared/figure/items';
+import { framesOf } from '../../shared/figure/pose';
+import { apply, mul, toEuler, transpose } from '../../shared/figure/math';
 import type { CameraPose } from '../app/camera';
 import { FigureView } from './figure/view';
 import { ARM_SWAY, armStance, armsFigure, hasArms } from './figure/arm-stance';
@@ -21,6 +24,10 @@ export const SETTLE = 0.2;
  * the camera in a little scene of their own that is drawn over the world after the world's depth is cleared, so a
  * hand never goes into a wall. `rig` turns and places the figure for the stance; `bob` sways it as the player walks
  * and lags it a little as they turn (by ARM_SWAY); `holder` follows the camera exactly.
+ *
+ * In the body a command moves (engine/body.ts) the arms are its arms instead: each part turned as the body's is
+ * (its reach, its walk, its seat: `mirrorPose`), standing where the body stands and drawn among the world (not over
+ * it), so a hand that reaches for the cheese goes out to the cheese and takes it, as seen from the body's eyes.
  */
 export class FirstPersonArms {
   private readonly scene = new THREE.Scene();
@@ -41,6 +48,8 @@ export class FirstPersonArms {
   private walk = 0;
   private sway = 0;
   private lastYaw: number | null = null;
+  /** Drawn as the body's own arms, where they are (see the class note), rather than in the stance. */
+  private inBody = false;
 
   /** `camera`: the world's, which the arms ride; `lights`: copies of the world's lights on the 3D figures, so the
    *  arms are lit like the rest of the avatar. */
@@ -60,7 +69,7 @@ export class FirstPersonArms {
    * Show the arms of `avatar` (when `show`, and it has a person's arms) in the look of the world (the paper and the
    * sprites looks use folded paper), swaying with the walk while `moving`.
    */
-  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, dt: number): void {
+  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, dt: number, body: { at: Vec3; facing: number } | null = null): void {
     // the screen's shape is watched while the arms are hidden too, so they come back in the stance for it
     const shape = `${this.camera.aspect}|${this.camera.fov}`;
     this.steady = shape === this.shape ? this.steady + dt : 0;
@@ -90,6 +99,25 @@ export class FirstPersonArms {
       this.rig.add(this.view.root);
       this.stanceFor = '';
     }
+    if (body) {
+      // the body's arms as it holds them, at its feet point, turned the way it is drawn facing
+      this.inBody = true;
+      this.stanceFor = '';
+      this.holder.position.set(body.at[0], body.at[1], body.at[2]);
+      this.holder.rotation.set(0, (body.facing * Math.PI) / 180, 0);
+      this.bob.position.set(0, 0, 0);
+      this.rig.position.set(0, 0, 0);
+      this.rig.rotation.set(0, 0, 0);
+      this.rig.scale.setScalar(1);
+      const e: Entity = { ...avatar, id: 'player-arms', word: fig.key, pose: mirrorPose(avatar, person, fig), state: {}, sim: undefined, yaw: 0, flip: false, hidden: false, alpha: 1 };
+      this.view.camDistance = 0;
+      this.view.priority = 0;
+      this.view.update(e, [0, 0, 0], cam.yaw, cam.pitch, false, 1, dt, null);
+      this.lastYaw = null;
+      this.holder.visible = true;
+      return;
+    }
+    this.inBody = false;
     // the stance for the screen's exact shape and field of view: at once when there is none, else once a new shape
     // has held for SETTLE (see there)
     if (shape !== this.stanceFor && (!this.stanceFor || this.steady >= SETTLE)) {
@@ -129,7 +157,8 @@ export class FirstPersonArms {
    * thousands of corners by their bones, milliseconds of work: fine for a click, too slow to do every frame.
    */
   covers(ndcX: number, ndcY: number): boolean {
-    if (!this.holder.visible) return false;
+    // the body's arms are among the world, so a click there is on what they reach for
+    if (!this.holder.visible || this.inBody) return false;
     this.ride();
     this.scene.updateMatrixWorld();
     this.ray.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
@@ -146,20 +175,43 @@ export class FirstPersonArms {
   /** Draw the arms over what is already drawn, riding the camera exactly (its shake included). */
   render(renderer: THREE.WebGLRenderer, fog: THREE.Scene['fog']): void {
     if (!this.holder.visible) return;
-    this.ride();
+    if (!this.inBody) this.ride();
     this.scene.fog = fog;
     const auto = renderer.autoClear;
     renderer.autoClear = false;
-    renderer.clearDepth();
+    // the body's arms are where they are in the world: behind what is in front of them
+    if (!this.inBody) renderer.clearDepth();
     renderer.render(this.scene, this.camera);
     renderer.autoClear = auto;
   }
 
-  /** Bring the arms to where the camera is now. */
+  /** Bring the arms to where the camera is now (in the stance; the body's arms stand where the body does). */
   private ride(): void {
     this.holder.position.copy(this.camera.position);
     this.holder.quaternion.copy(this.camera.quaternion);
   }
+}
+
+/**
+ * The part poses that turn the arms figure's parts (armsFigure: the arms re-hung from the shoulders, in a pose of
+ * their own) to exactly where the body's are as the engine poses it now (its reach, its clip, its seat): each part's
+ * turn from its parent, and its place on it, made the body's. Solving the arms with them gives the body's arm frames.
+ */
+export function mirrorPose(body: Entity, person: Figure, arms: Figure): Record<string, PartPose> {
+  const frames = framesOf(body, person);
+  const out: Record<string, PartPose> = {};
+  for (const p of arms.parts) {
+    const f = frames.get(p.name);
+    if (!f) continue;
+    const pf = p.parent ? frames.get(p.parent) : undefined;
+    const inv = pf ? transpose(pf.R) : null;
+    const R = inv ? mul(inv, f.R) : f.R;
+    const T = inv && pf ? apply(inv, [f.T[0] - pf.T[0], f.T[1] - pf.T[1], f.T[2] - pf.T[2]]) : f.T;
+    const e = toEuler(R);
+    const rot = p.rot ?? [0, 0, 0];
+    out[p.name] = { r: [e[0] - rot[0], e[1] - rot[1], e[2] - rot[2]], t: [T[0] - p.at[0], T[1] - p.at[1], T[2] - p.at[2]] };
+  }
+  return out;
 }
 
 /**

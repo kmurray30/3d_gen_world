@@ -56,6 +56,8 @@ export class CameraRig {
   /** The free camera's own state, kept between visits. */
   private readonly free: CameraPose = { pos: [0, 3, 6], yaw: 0, pitch: -0.3 };
   private dist = ANGLES[1].dist;
+  /** Where first person's eye is instead of the player's head: the eyes of the body a command moves (engine/body.ts). */
+  eye: Vec3 | null = null;
   private down = ANGLES[1].down * DEG;
 
   /** Pitch limits the player controller should apply in the current mode (radians). */
@@ -125,7 +127,7 @@ export class CameraRig {
     const p = this.pose;
     if (this.mode === 'first') {
       this.pitchGoal = null;
-      p.pos = [player.pos[0], player.pos[1] + PLAYER_EYE_HEIGHT, player.pos[2]];
+      p.pos = this.eye ? [...this.eye] : [player.pos[0], player.pos[1] + PLAYER_EYE_HEIGHT, player.pos[2]];
       p.yaw = player.yaw;
       p.pitch = player.pitch;
       return p;

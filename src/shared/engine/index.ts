@@ -5,7 +5,7 @@ import { getFigure } from '../figure/items';
 import { findPart, pieceFigure, restFacing } from '../figure/pose';
 import { reactionFor } from '../figure/anim';
 import type { FigPart, Figure } from '../figure/types';
-import { v1AnchorName } from '../figure/anchors';
+import { anchorsOf, v1AnchorName } from '../figure/anchors';
 import { entityProps } from '../props/figureProps';
 import { resolveFigureWord, unitLabel } from '../props/units';
 import { apply as applyM, solve as solveFigure } from '../figure/math';
@@ -39,6 +39,7 @@ import { Parts, round } from '../structure/build';
 import { findMovers, findPieceName, moverState, movers, pieceParts, wantedState, type Mover } from '../structure/joints';
 import type { Structure } from '../structure/types';
 import type { Cause, WarnCode } from './codes';
+import { BODY_WORD, PLAYER_BODY, bodyEntity, bodyRefs, playerYawOf, type BodySpec } from './body';
 
 /** What an event says, before the engine stamps it with its cause. */
 export type EngineEventBody =
@@ -72,6 +73,8 @@ export const STEP_S = 1 / 30;
  *  thing's id), throw it, or eat it. A program that takes it (puts it in the toaster, a dog that eats it) takes it
  *  out of their hands by itself. */
 export type ReleaseHow = 'drop' | 'throw' | 'eat' | 'place';
+/** How the player takes their body back from a command: fighting it off, or getting up from where it sits. */
+export type FreeHow = 'struggle' | 'stand';
 /** Where a carried thing rides: held up before the eyes (this high above the feet), this far out, a little below
  *  where the player looks (radians), so in first person it shows low in the middle of the view between the hands
  *  (drawn over the world) rather than behind them; the angle stays between `lo` and `hi`. */
@@ -130,6 +133,10 @@ export class Engine {
   readonly programs = new ProgramLibrary(LIBRARY);
   /** Timed emitters `emit` steps registered, for the 1d kernel (no heat is simulated here). */
   readonly emitters: EmitRecord[] = [];
+  /** The person the player's body is (body.ts): the client sets the avatar's. */
+  bodySpec: BodySpec = { word: BODY_WORD, heightM: 1.75 };
+  /** The commands driving the player's body: while one runs, the body is theirs. */
+  private readonly hijacks = new Set<string>();
 
   constructor(world: World) {
     this.world = new WorldModel(world);
@@ -881,6 +888,7 @@ export class Engine {
     this.notePlayer();
     this.time += dt;
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
+    this.driveBody(dt);
     this.carry();
     // this tick's reservations, granted together in sorted holder id order (§1.8)
     this.occupancy.flush();
@@ -940,6 +948,13 @@ export class Engine {
     if (l && l.pos[0] === p.pos[0] && l.pos[1] === p.pos[1] && l.pos[2] === p.pos[2] && l.yaw === p.yaw && l.pitch === p.pitch) return;
     this.loggedPlayer = { pos: [...p.pos], yaw: p.yaw, pitch: p.pitch };
     this.log.push(this.tick, { type: 'player', pos: [...p.pos], yaw: p.yaw, pitch: p.pitch });
+  }
+
+  /** The engine moved the player itself (following their body), which a replay does the same: not an input. */
+  private notedPlayer(): void {
+    if (!this.log || !this.loggedPlayer) return;
+    const p = this.world.player;
+    this.loggedPlayer = { pos: [...p.pos], yaw: p.yaw, pitch: this.loggedPlayer.pitch };
   }
 
   /** Put the player somewhere (a replay does; the client moves `world.player` itself and it is logged each step). */
@@ -1013,12 +1028,22 @@ export class Engine {
    * dropped with a coded warning (thrown under ANCHORS_STRICT).
    */
   append(script: Script, step: ResolvedStep | Step2, res?: StepResolutions): void {
+    // a step that makes the player do something gives them a body first (logged before the step, so a replay makes
+    // the same one), and it names the body where it names them doing it (body.ts)
+    let st = step as Step2;
+    let hijack = false;
+    if (script.lang === 2 && !script.finished) {
+      let m = bodyRefs(st, this.world.has(PLAYER_BODY), this.needsBody);
+      if (m.acts && !this.world.has(PLAYER_BODY) && this.embody()) m = bodyRefs(st, true, this.needsBody);
+      if (this.world.has(PLAYER_BODY)) st = m.step;
+      hijack = m.acts && this.world.has(PLAYER_BODY);
+    }
     if (this.inputs.get(script.id) === script) this.record({ type: 'step', id: script.id, step: structuredClone(step), ...(res ? { res: structuredClone(res) } : {}) });
     if (script.lang === 1) {
       this.scheduler.append(script, step as ResolvedStep);
       return;
     }
-    const st = step as Step2;
+    if (hijack) this.hijacks.add(script.id);
     const made = (this.streamMade.get(script) ?? new Set<string>()) as Set<string>;
     this.streamMade.set(script, made);
     const roles: Record<string, string> = {};
@@ -1100,6 +1125,7 @@ export class Engine {
 
   cancelAll(): void {
     this.scheduler.cancelAll();
+    this.hijacks.clear();
     this.occupancy.clear();
     this.emitters.length = 0;
     this.reserved.clear();
@@ -1224,13 +1250,153 @@ export class Engine {
     if (p && e.anchor?.startsWith('@') && /^(hand|chest|mouth)/.test(e.anchor.slice(1))) return false;
     if (w.player.held) this.release('drop');
     this.record({ type: 'hold', id });
-    // whatever moved it stops: it is in the player's hands now
+    this.takeIntoHands(id);
+    return true;
+  }
+
+  /** Into the player's hands, whatever moved it stopping (a hold, or a body handing back what it held). */
+  private takeIntoHands(id: string): void {
+    const w = this.world;
     for (const s of [...this.scheduler.scripts.values()]) for (const t of s.running) if (t.entity === id && (t.channel === 'xz' || t.channel === 'y')) this.scheduler.cancel(s.id);
     w.detach(id);
     w.player.held = id;
     this.carry();
     this.emit({ type: 'attach', id, to: 'player' });
+  }
+
+  /* ----- the player's body (body.ts) ----- */
+
+  /** The player's body while a command has given them one. */
+  get body(): Entity | undefined {
+    return this.world.get(PLAYER_BODY);
+  }
+
+  /** Whether a command is driving the player's body now (not just sitting it on something). */
+  get hijacked(): boolean {
+    this.pruneHijacks();
+    return this.hijacks.size > 0 && this.world.has(PLAYER_BODY);
+  }
+
+  /** Who plays the player for a program's needs: their body, else a person like the one they would get (the action
+   *  buttons ask whether "sit on the chair" would run before there is a body). */
+  playerStandIn(): Entity {
+    const b = this.world.get(PLAYER_BODY);
+    if (b) return b;
+    const spec = this.bodySpec;
+    if (this.standIn?.word !== spec.word || this.standIn.heightM !== spec.heightM) this.standIn = { word: spec.word, heightM: spec.heightM, e: bodyEntity(spec, [0, 0, 0], 0, 0) };
+    return this.standIn.e;
+  }
+  private standIn: { word: string; heightM: number; e: Entity } | null = null;
+
+  private pruneHijacks(): void {
+    for (const id of this.hijacks) if (!this.scheduler.scripts.has(id)) this.hijacks.delete(id);
+  }
+
+  /** Whether a verb's role needs a body (anchors, a rig or kinds of part in one of its programs), so the player
+   *  playing it gets one. */
+  private readonly needsBody = (verb: string, role: string): boolean =>
+    this.programs.candidates(verb).some((p) => {
+      const n = p.roles[role];
+      return !!n && !!(n.anchors?.length || n.rig?.length || n.kinds?.length);
+    });
+
+  /**
+   * Give the player a body where they stand, facing where they look, with what they carry in its right hand. A
+   * step that makes them do something does this itself; a replay does it from the log. False when they have one
+   * already, or the world is full.
+   */
+  embody(spec: BodySpec = this.bodySpec): boolean {
+    const w = this.world;
+    if (w.has(PLAYER_BODY)) return false;
+    this.record({ type: 'embody', word: spec.word, heightM: spec.heightM });
+    const p = w.player;
+    const b = bodyEntity(spec, p.pos, p.yaw, this.time);
+    if (!w.add(b)) {
+      this.warn('WORLD_FULL', `world is full (${w.size}): no body for the player`);
+      return false;
+    }
+    this.hijacks.clear();
+    this.emit({ type: 'spawn', id: b.id });
+    const held = p.held ? w.get(p.held) : undefined;
+    delete p.held;
+    const fig = figureOfEntity(b);
+    const hand = fig ? anchorsOf(fig).list.find((a) => a.type === 'hand' && a.side === 'r') : undefined;
+    if (held && hand && w.attach(held.id, b.id, `@${hand.name}`)) this.emit({ type: 'attach', id: held.id, to: b.id });
     return true;
+  }
+
+  /**
+   * The player takes their body back: `struggle` fights the command off (what drives the body stops, and they
+   * stand where it is); `stand` gets up from where it sits (it stands up, and then they have it back). Logged.
+   */
+  free(how: FreeHow): boolean {
+    const b = this.world.get(PLAYER_BODY);
+    if (!b) return false;
+    this.record({ type: 'free', how });
+    this.pruneHijacks();
+    if (how === 'stand' && !this.hijacks.size && b.parent) {
+      const prog = this.programs.choose(this, 'stand_up', { self: b.id });
+      const s = prog ? this.runProgram(prog, { self: b.id }, { id: `stand_${this.nextKey()}`, cause: { actor: 'player', verb: 'stand_up' } }) : null;
+      if (s) {
+        this.hijacks.add(s.id);
+        return true;
+      }
+    }
+    for (const id of [...this.hijacks]) this.scheduler.cancel(id);
+    for (const ch of ['xz', 'y'] as const) {
+      const root = this.scheduler.claimantRoot(b.id, ch);
+      if (root) this.scheduler.cancel(root);
+    }
+    this.world.detach(b.id);
+    this.disembody();
+    return true;
+  }
+
+  /** Each step: the player goes where the body goes, turning the way it faces while a command drives it; once no
+   *  command does and it sits on nothing, they have it back. */
+  private driveBody(dt: number): void {
+    const w = this.world;
+    const b = w.get(PLAYER_BODY);
+    if (!b) {
+      this.hijacks.clear();
+      return;
+    }
+    this.pruneHijacks();
+    const moved = this.scheduler.isClaimed(b.id, 'xz') || this.scheduler.isClaimed(b.id, 'y');
+    if (!this.hijacks.size && !b.parent && !moved) {
+      this.disembody();
+      return;
+    }
+    const at = w.worldPos(b);
+    const p = w.player;
+    p.pos = [at[0], at[1], at[2]];
+    if (this.hijacks.size) {
+      const want = playerYawOf(b);
+      p.yaw += Math.atan2(Math.sin(want - p.yaw), Math.cos(want - p.yaw)) * Math.min(1, dt * 8);
+    }
+    this.notedPlayer();
+  }
+
+  /** The player has their place back from the body: where it stands, facing its way, carrying what its hands hold
+   *  (the first by id); it is gone. */
+  private disembody(): void {
+    const w = this.world;
+    const b = w.get(PLAYER_BODY);
+    if (!b) return;
+    const at = w.worldPos(b);
+    const yaw = playerYawOf(b);
+    const held = w
+      .children(b.id)
+      .filter((c) => !c.hidden && /^@(hand|chest)/.test(c.anchor ?? ''))
+      .sort((x, y) => (x.id < y.id ? -1 : 1))[0];
+    if (held) w.detach(held.id);
+    this.hijacks.clear();
+    this.removeEntity(b.id);
+    const p = w.player;
+    p.pos = [at[0], at[1], at[2]];
+    p.yaw = yaw;
+    if (held) this.takeIntoHands(held.id);
+    this.notedPlayer();
   }
 
   /**

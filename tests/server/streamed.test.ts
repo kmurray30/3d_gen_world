@@ -350,22 +350,37 @@ describe('streamed commands (§3.10, §6.4, §9)', () => {
     expect(e.world.get(id)!.scale).toBe(2);
   });
 
-  it('keeps the player as the player: narration for a say, never a thing a step acts on', async () => {
+  it('keeps the player as the player: narration for a say, and an actor with a person\'s anchors (their body moves)', async () => {
     const e = engineOf(KITCHEN());
     const r = await validate(e, [
       { op: 'say', id: 'player', text: 'Hello.' },
       { op: 'move', id: 'cat_1', to: { rel: 'near', of: 'player' } },
       { op: 'move', id: 'player', to: { rel: 'near', of: 'cat_1' } },
-      { op: 'attach', id: 'cat_1', to: 'player' },
+      { op: 'attach', id: 'cat_1', to: 'player', where: 'player@hand:r' },
+      { op: 'reach', id: 'player', limb: 'handR', to: 'cat_1' },
       { op: 'move', id: 'cat_1', to: { anchor: 'player.handR' } },
+      { op: 'move', id: 'cat_1', to: { anchor: 'player.wing' } },
       { op: 'move', id: 'ghost_1', to: { rel: 'near', of: 'player' } },
     ]);
     expect(r.steps).toEqual([
       { op: 'say', text: 'Hello.' },
       { op: 'move', id: 'cat_1', to: { rel: 'near', of: 'player' } },
+      { op: 'move', id: 'player', to: { rel: 'near', of: 'cat_1' } },
+      { op: 'attach', id: 'cat_1', to: 'player', where: 'player@hand:r' },
+      { op: 'reach', id: 'player', limb: 'handR', to: 'cat_1' },
+      { op: 'move', id: 'cat_1', to: { anchor: 'player.handR' } },
     ]);
-    expect(r.errors).toHaveLength(4);
-    expect(r.errors[3]).toContain('unknown id "ghost_1"');
+    expect(r.errors).toHaveLength(2);
+    expect(r.errors[0]).toContain('man (player)');
+    expect(r.errors[1]).toContain('unknown id "ghost_1"');
+  });
+
+  it('accepts the player as a call\'s actor, bound on a person standing in for them', async () => {
+    const e = engineOf(KITCHEN());
+    const cat = e.world.list().find((x) => x.word === 'cat')!.id;
+    const r = await validate(e, [{ op: 'call', verb: 'hug', roles: { self: 'player', other: cat } }]);
+    expect(r.errors).toEqual([]);
+    expect(r.steps).toEqual([{ op: 'call', verb: 'hug', roles: { self: 'player', other: cat } }]);
   });
 
   it('drops a step that does not parse as a v2 step (strict objects, no v1 places)', async () => {
