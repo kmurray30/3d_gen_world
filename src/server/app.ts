@@ -14,6 +14,8 @@ import { VoteService } from './gen/votes';
 import { fillRoutes, offersRoutes } from './routes/offers';
 import { Filler } from './gen/fill';
 import { setOwnerCheck } from './owner';
+import { pairingRoutes } from './routes/pairing';
+import { ladderResolver } from './gen/pairing';
 import { ModelService } from './gen/models';
 import { townWorld } from '../shared/city/town';
 import { extraWords, type TownWord, type Tag } from '../shared/city/items';
@@ -106,6 +108,7 @@ export function createApp(deps: AppDeps): Hono {
   app.use('/api/worlds/*', requireAuth(deps.auth));
   app.use('/api/worlds', requireAuth(deps.auth));
   app.use('/api/models/*', requireAuth(deps.auth));
+  app.use('/api/models', requireAuth(deps.auth));
   // the animation viewer's ratings (see README, "Animation viewer")
   app.use('/api/anim-ratings', requireAuth(deps.auth));
   app.use('/api/anim-ratings/*', requireAuth(deps.auth));
@@ -170,6 +173,9 @@ export function createApp(deps: AppDeps): Hono {
   // the owner's routes (bulk fill, the pairing run) use the owner cookie (§4.5)
   setOwnerCheck((c) => isOwner(c, deps.auth));
   app.route('/api/admin/fill', fillRoutes(filler));
+  // the pairing harness (§8.4 1f): owner only
+  app.use('/api/admin/pairing', requireAuth(deps.auth));
+  app.route('/api/admin/pairing', pairingRoutes({ isOwner: (c) => isOwner(c, deps.auth), provider: deps.provider, model: deps.provider.name, resolve: ladderResolver(ladder), log: process.env.VITEST ? undefined : (m) => console.log(m) }));
   app.route(
     '/api/worlds',
     commandRoutes({

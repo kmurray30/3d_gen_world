@@ -1,6 +1,6 @@
 import type { CompactWorld } from '../../shared/schema';
 import type { Program, Step2 } from '../../shared/program/schema';
-import type { JobMeta } from './provider';
+import type { JobMeta, JudgeItem } from './provider';
 
 /**
  * Canned v2 scripts for MOCK_LLM=1 (§3.10, §6.2): picked by command keywords, with ids filled in from the world
@@ -323,5 +323,26 @@ function mockProgram(meta: Extract<JobMeta, { job: 'program' }>, _messages: Read
         { op: 'say', id: 'self', text: `*${phrase}*`.slice(0, 120), dur: 1.5 },
       ],
     },
+  };
+}
+
+/* ----- the pairing judge (§8.4 1f, gen/pairing.ts) ----- */
+
+/** Small creatures the mock judge thinks absurd doing a person's thing to something (a ladybug opening a fridge). */
+const TINY = new Set(['ladybug', 'butterfly', 'spider', 'goldfish']);
+const PERSON_VERBS = new Set(['sit', 'open', 'close', 'pick_up', 'insert', 'toast', 'push', 'pull', 'throw', 'carry', 'ride', 'mount', 'operate', 'press', 'toggle', 'switch', 'turn', 'give', 'drink']);
+
+/**
+ * What the mock judge answers (MOCK_LLM=1): every pairing is sensible unless nothing happened when it played, or
+ * a tiny creature does a person's verb (a goldfish sitting on the sofa). Enough for tests to see both verdicts; the
+ * real judge reads the prompt (llm/judge-prompt.ts).
+ */
+export function mockJudge(items: readonly JudgeItem[]): unknown {
+  return {
+    verdicts: items.map((it) => {
+      if (!it.trace.length) return { id: it.id, sensible: false, why: 'nothing visibly happened' };
+      if (TINY.has(it.actor) && PERSON_VERBS.has(it.verb)) return { id: it.id, sensible: false, why: `a ${it.actor} cannot ${it.verb.replace(/_/g, ' ')} a ${it.target}` };
+      return { id: it.id, sensible: true, why: 'plausible' };
+    }),
   };
 }

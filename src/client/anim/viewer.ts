@@ -44,6 +44,9 @@ export async function startAnimViewer(canvas: HTMLCanvasElement, hudRoot: HTMLEl
   document.title = 'Animations - Paper World';
   const config = await fetchConfig().catch(() => null);
   if (config?.needsPasscode && !config.authed) await askPasscode(hudRoot);
+  // the programs and models modes (1f): every offer on the set, and the generated models, to rate fast
+  const mode = new URLSearchParams(location.search).get('mode');
+  if (mode === 'programs' || mode === 'models') return (await import('./programs')).startProgramsViewer(canvas, hudRoot, mode, config);
   const words = new WordIndex();
   // a rating of a click past the end of a word's act (the act has since lost entries) is left out everywhere
   const ratings = new RatingStore((w) => words.clicks(w));
@@ -915,6 +918,7 @@ const PANEL_HTML = `
   <div class="anim-top">
     <a class="anim-home" href="/" title="Back to the start">&larr;</a>
     <h1>Animations</h1>
+    <nav class="pv-modes" aria-label="Viewer mode"><a href="/anim" aria-current="page">Clicks</a><a href="/anim?mode=programs">Programs</a><a href="/anim?mode=models">Models</a></nav>
     <div class="anim-search">
       <input type="search" name="anim-search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" aria-label="Search words" />
       <ul class="anim-suggest" role="listbox" hidden></ul>

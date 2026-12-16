@@ -129,6 +129,14 @@ export class ModelService {
     return s ? { word: s.word, hash: s.hash, body: s.body, anchors: s.anchors } : null;
   }
 
+  /** Every model not retired, live or trial, for anyone (the viewer's models list, 1f): newest first by word. */
+  list(): Array<ModelDelivery & { status: GenModelRow['status']; requester: string | null; at: number }> {
+    const out: Array<ModelDelivery & { status: GenModelRow['status']; requester: string | null; at: number }> = [];
+    for (const word of [...this.byWord.keys()].sort())
+      for (const s of this.byWord.get(word) ?? []) if (s.status !== 'retired') out.push({ word: s.word, hash: s.hash, body: s.body, anchors: s.anchors, status: s.status, requester: s.requester, at: s.at });
+    return out;
+  }
+
   /** The models a world's things need (every generated word it contains that it may see), for its load. */
   deliveriesFor(words: Iterable<string>, slug: string): ModelDelivery[] {
     const out: ModelDelivery[] = [];
