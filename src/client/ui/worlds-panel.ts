@@ -34,6 +34,7 @@ export class WorldsPanel {
       <div class="worlds-head"><h2>Worlds</h2><button type="button" class="x" aria-label="Close">&times;</button></div>
       <div class="new-row">
         <button type="button" class="primary new-world">+ New world</button>
+        <button type="button" class="primary new-phase1" title="The 89 things the new engine is built on, in stations along one avenue">+ Phase 1 demo</button>
         <button type="button" class="primary new-village" title="A meadow with houses, a fenced yard, a gingerbread house, a witch's hut, a lighthouse and a bunker to explore">+ New village</button>
         <button type="button" class="primary new-gallery" title="Every code-drawn thing as its sprite, a paper cutout and 3D, side by side">+ Visuals demo</button>
         <button type="button" class="primary open-atlas" title="Every thing there is, real size, where you'd find it">Everytown</button>
@@ -70,6 +71,7 @@ export class WorldsPanel {
     };
 
     el.querySelector('.new-world')!.addEventListener('click', () => void busy('Creating a world...', () => this.handlers.onNew()));
+    el.querySelector('.new-phase1')!.addEventListener('click', () => void busy('Setting up the Phase 1 demo...', () => this.handlers.onNew('phase1')));
     el.querySelector('.new-village')!.addEventListener('click', () => void busy('Building the village...', () => this.handlers.onNew('village')));
     el.querySelector('.new-gallery')!.addEventListener('click', () => void busy('Setting up the gallery...', () => this.handlers.onNew('gallery')));
     el.querySelector('.open-atlas')!.addEventListener('click', () => location.assign('/town'));

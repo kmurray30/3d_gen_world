@@ -6,6 +6,7 @@ import { generateVillage } from '../village';
 import { makeEntity, type PresetItem, type SpriteResolver } from './make-entity';
 import type { Figure } from '../figure/types';
 import { FIGURE_KEYS, getFigure } from '../figure/items';
+import { demoWorld } from '../demo-world';
 
 export { makeEntity, type PresetItem, type SpriteResolver } from './make-entity';
 
@@ -98,10 +99,11 @@ export function galleryWorld(slug: string, resolve: SpriteResolver, decals: Deca
   return { slug, rev: 1, player: { pos: [0, 0, 0], yaw: 0, pitch: 0 }, entities, createdAt: now, preset: 'gallery' };
 }
 
-export const PRESET_NAMES = ['meadow', 'village', 'gallery'] as const;
+export const PRESET_NAMES = ['meadow', 'village', 'gallery', 'phase1'] as const;
 export type PresetName = (typeof PRESET_NAMES)[number];
 
 export function presetWorld(preset: string | undefined, slug: string, resolve: SpriteResolver, decals: DecalResolver, seed?: number, now = Date.now()): World {
   if (preset === 'gallery') return galleryWorld(slug, resolve, decals, now);
+  if (preset === 'phase1') return demoWorld(slug, resolve, decals, now);
   return preset === 'village' ? villageWorld(slug, resolve, decals, seed ?? (Math.floor(Math.random() * 1e9) + 1), now) : starterWorld(slug, resolve, now);
 }

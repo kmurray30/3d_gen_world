@@ -13,7 +13,7 @@ export interface HudHandlers {
   onSound?: () => void;
 }
 
-export type StartChoice = 'village' | 'gallery' | 'town' | 'anim' | 'meadow' | 'continue';
+export type StartChoice = 'phase1' | 'village' | 'gallery' | 'town' | 'anim' | 'meadow' | 'continue';
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -215,6 +215,7 @@ export class Hud {
       const modal = document.createElement('div');
       modal.className = 'modal';
       modal.innerHTML = `<div class="card start"><h2>Paper World</h2><p>Say something and it happens. Where to?</p>
+        <button type="button" data-start="phase1" class="start-btn phase1"><b>Phase 1 demo</b><span>The 89 things the new engine is built on, in stations: a kitchen, seats, doors, switches, rides, critters, and a house to set on fire. Each step of Phase 1 shows up here first.</span></button>
         <button type="button" data-start="village" class="start-btn village"><b>Story village</b><span>Houses to walk into, villagers, a witch's hut and a lighthouse. Type what happens next.</span></button>
         <button type="button" data-start="gallery" class="start-btn gallery"><b>Visuals demo</b><span>Things drawn by code, each as its old sprite, a paper cutout and 3D. Click them to make them react.</span></button>
         <button type="button" data-start="town" class="start-btn atlas"><b>Everytown</b><span>Every thing there is, real size, where you'd find it: shops, houses, a zoo, an airport, a castle. Click anything to see what it does.</span></button>

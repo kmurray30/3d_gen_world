@@ -1,0 +1,1369 @@
+[
+ {
+  "word": "you",
+  "covers": [
+   "AVATAR",
+   "DEMO-combat"
+  ],
+  "why": "Avatar. Plain kit biped, 1.81 m (crown 1.784); clicks point and wink."
+ },
+ {
+  "word": "man",
+  "covers": [
+   "AVATAR",
+   "BODY-biped",
+   "BODY-sizes",
+   "CLASS-biped",
+   "ANCHOR-mouth",
+   "MEASURE-units",
+   "MEASURE-start",
+   "BIND-needs",
+   "STEP-anim",
+   "STEP-each",
+   "STEP-reach",
+   "VERB-move",
+   "VERB-gesture",
+   "OCC-catch",
+   "GAIT-biped",
+   "GAIT-froude",
+   "GAIT-slip",
+   "GAIT-seated",
+   "GAIT-held",
+   "IK-solver",
+   "IK-clap",
+   "IK-salute",
+   "IK-facepalm",
+   "IK-handshake",
+   "IK-crouch",
+   "IK-carry",
+   "REACT-dmg",
+   "REACT-caught",
+   "REACT-undirected",
+   "FLAG-alive",
+   "MAT-organic",
+   "GEN-rung1",
+   "GEN-rung2-3",
+   "GEN-rung4",
+   "GEN-router",
+   "GEN-ratings",
+   "MIND-ow",
+   "DET-digest",
+   "EX2",
+   "EX3",
+   "EX8",
+   "EX9",
+   "EX12",
+   "EX13",
+   "EX14",
+   "DEMO-mind-control",
+   "DEMO-ritual",
+   "DEMO-combat",
+   "IK-bite-top"
+  ],
+  "why": "Avatar and the reference body of §7.4, §9 and example 13 (hips 0.648 m); the sitter, catcher and rain dancer; the 0.25x and 3x subject."
+ },
+ {
+  "word": "woman",
+  "covers": [
+   "AVATAR",
+   "STEP-anim",
+   "STEP-each",
+   "VERB-gesture",
+   "GAIT-biped",
+   "IK-clap",
+   "IK-facepalm",
+   "IK-handshake",
+   "EX8",
+   "EX14",
+   "DEMO-ritual"
+  ],
+  "why": "Avatar. Second adult biped (1.69 m) for clap, facepalm, handshake and the group ritual."
+ },
+ {
+  "word": "boy",
+  "covers": [
+   "AVATAR",
+   "IK-solver",
+   "IK-salute",
+   "IK-bite-top",
+   "EX3",
+   "DEMO-ritual"
+  ],
+  "why": "Avatar. Big-headed child (1.46 m): salute reach, floor pick-up, the watermelon bite; the bunk bed click puts him on top."
+ },
+ {
+  "word": "girl",
+  "covers": [
+   "AVATAR",
+   "STEP-each",
+   "EX14",
+   "DEMO-ritual"
+  ],
+  "why": "Avatar. Child biped (1.39 m) for the rain dance and the ritual."
+ },
+ {
+  "word": "baby",
+  "covers": [
+   "BODY-biped",
+   "BODY-sizes",
+   "CLASS-biped",
+   "VERB-pickup",
+   "IK-solver",
+   "IK-salute",
+   "IK-crouch",
+   "EX3",
+   "IK-bite-top"
+  ],
+  "why": "Smallest kit person (0.74 m, hips 0.245): brow out of reach, pick-up and bite from the floor; hand sockets hand and handL to rename."
+ },
+ {
+  "word": "fairy",
+  "covers": [
+   "BODY-sizes",
+   "BODY-tiny",
+   "WINGS",
+   "CLASS-biped",
+   "ANCHOR-rename",
+   "SUB-scripts",
+   "COND-has",
+   "VERB-sit",
+   "VERB-move",
+   "GAIT-froude",
+   "GAIT-cadence",
+   "GAIT-seated",
+   "EX2",
+   "EX6",
+   "EX13",
+   "FIX-shrink"
+  ],
+  "why": "Tiny winged biped (0.233 m, hips 0.075): float_up, flutter above 4 Hz, flies to seats; its hand socket is 3.9 hand widths off (the shrink fix)."
+ },
+ {
+  "word": "angel",
+  "covers": [
+   "SUB-scripts",
+   "VERB-move",
+   "EX6"
+  ],
+  "why": "Large winged biped (1.89 m, crown 1.754): float_up rises 0.70 m; flap and hover clips."
+ },
+ {
+  "word": "giant",
+  "covers": [
+   "BODY-biped",
+   "BODY-sizes",
+   "BODY-giant",
+   "STEP-emit",
+   "GAIT-froude",
+   "REACT-percept",
+   "EVENTS",
+   "SIZE-classes",
+   "DEMO-giant"
+  ],
+  "why": "Huge biped (6.11 m, hips 2.22): measures, Froude speed and reach at the big end; the Phase 2 town stomper."
+ },
+ {
+  "word": "farmer",
+  "covers": [
+   "BODY-biped",
+   "MEASURE-crown",
+   "COND-has",
+   "VERB-gesture",
+   "IK-tip-hat",
+   "MIND-flee",
+   "MIND-extinguish",
+   "MIND-idle",
+   "EX8",
+   "EX16",
+   "DEMO-mind-control",
+   "DEMO-villager-sword"
+  ],
+  "why": "Villager NPC: box 2.246 m over crown 1.804 (held pitchfork), a worn hat for tip_hat and %hat; flees fire, fetches water, gets the sword."
+ },
+ {
+  "word": "blacksmith",
+  "covers": [
+   "ANCHOR-top",
+   "DEMO-crafting"
+  ],
+  "why": "His anvil keeps an author top, topR2 (§9); hot light mover; a built-in held hammer; light crafting."
+ },
+ {
+  "word": "dolly",
+  "covers": [
+   "BODY-tiny",
+   "BODY-toy",
+   "STEP-set",
+   "GAIT-cadence",
+   "FLAG-holdable",
+   "FLAG-soft",
+   "PROPS-infer"
+  ],
+  "why": "Rigged toy biped (0.306 m, hips 0.102): holdable, not alive; wingless, so it hops above 4 Hz; the only set.expression click."
+ },
+ {
+  "word": "dog",
+  "covers": [
+   "BODY-quad",
+   "CLASS-quad",
+   "ANCHOR-mouth",
+   "BIND-needs",
+   "BIND-class",
+   "BIND-variants",
+   "BIND-streamed",
+   "STEP-anim",
+   "STEP-reach",
+   "COND-near",
+   "COND-chance",
+   "VERB-throw",
+   "VERB-eat",
+   "GAIT-quad",
+   "GAIT-slip",
+   "IK-solver",
+   "IK-bow",
+   "REACT-percept",
+   "FLAG-alive",
+   "GEN-rung4",
+   "GEN-router",
+   "GEN-offers",
+   "MIND-fetch",
+   "MIND-idle",
+   "EX3",
+   "EX14",
+   "EX16"
+  ],
+  "why": "Builtin quad (0.59 m): bows to eat, fetches, wags (dog_1%tail streamed); 1b's 'a dog'."
+ },
+ {
+  "word": "cat",
+  "covers": [
+   "MEASURE-crown",
+   "IK-bow",
+   "MIND-flee",
+   "MIND-look"
+  ],
+  "why": "Quad with box 0.445 m over crown 0.365 (1.22x); eats from the floor, looks at noise, flees fire."
+ },
+ {
+  "word": "horse",
+  "covers": [
+   "BODY-quad",
+   "CLASS-mount",
+   "ANCHOR-seat-top",
+   "STEP-call",
+   "COND-cmp",
+   "VERB-sit",
+   "VERB-ride",
+   "OCC-preempt",
+   "GAIT-quad",
+   "GAIT-seated",
+   "IK-bow",
+   "FLAG-rideable",
+   "GEN-keys",
+   "EX2"
+  ],
+  "why": "The mount: rideable alive quad (1.8 m), back seat 1.314 m, above 1.2 legs so the man hops on; eats from the floor."
+ },
+ {
+  "word": "tabby",
+  "covers": [
+   "BODY-quad",
+   "BODY-quad-kit",
+   "CLASS-quad",
+   "ANCHOR-mouth",
+   "ANCHOR-merge",
+   "MEASURE-crown",
+   "MEASURE-whole-body",
+   "STEP-remove",
+   "MIND-fetch"
+  ],
+  "why": "Kit quad with an author mouth socket on its head (merges with the snout tip); box 0.495 over crown 0.314 (1.58x); remove fly_away."
+ },
+ {
+  "word": "dragon",
+  "covers": [
+   "BODY-dragon",
+   "WINGS",
+   "CLASS-quad"
+  ],
+  "why": "Dragon rig, huge (7.5 m long), four wing parts; its fire effect is visual until props.emits gives it heat."
+ },
+ {
+  "word": "duck",
+  "covers": [
+   "BODY-bird",
+   "WINGS",
+   "CLASS-bird",
+   "ANCHOR-mouth",
+   "GAIT-bird",
+   "GAIT-slip",
+   "FLAG-floats"
+  ],
+  "why": "The bird plan: two legs, two wings, a beak; walks or hops; floats."
+ },
+ {
+  "word": "butterfly",
+  "covers": [
+   "BODY-bug6",
+   "BODY-joint-map",
+   "WINGS",
+   "CLASS-bug",
+   "MEASURE-crown",
+   "GAIT-tripod"
+  ],
+  "why": "Six-legged bug with a head part and wings (tripod gait); box 0.046 m over crown 0.021 (2.19x)."
+ },
+ {
+  "word": "spider",
+  "covers": [
+   "BODY-bug8",
+   "BODY-joint-map",
+   "CLASS-bug",
+   "GAIT-wave",
+   "GAIT-slip",
+   "EX13",
+   "FIX-uid"
+  ],
+  "why": "Eight-legged bug: 16 two-part leg parts (leg0L1...), no head part; wave gait; q-numbered part names (the uid fix)."
+ },
+ {
+  "word": "goldfish",
+  "covers": [
+   "BODY-fish",
+   "CLASS-fish-snake",
+   "GAIT-swim-slither"
+  ],
+  "why": "Fish plan: no head part, so head is the front third; swims by distance."
+ },
+ {
+  "word": "snake",
+  "covers": [
+   "BODY-snake",
+   "CLASS-fish-snake",
+   "STEP-pose",
+   "GAIT-swim-slither",
+   "EX13",
+   "FIX-uid"
+  ],
+  "why": "Snake plan: L is half its 1.63 m length; slithers; q-numbered part names (the uid fix)."
+ },
+ {
+  "word": "ladybug",
+  "covers": [
+   "BODY-prop-creature",
+   "CLASS-prop-creature",
+   "FLAG-alive"
+  ],
+  "why": "Prop-rig creature (1.2 cm) with a head and wings: the alive prop contract; scales its wings by pose."
+ },
+ {
+  "word": "toaster",
+  "covers": [
+   "CLASS-every",
+   "CLASS-appliance",
+   "CLASS-assembly",
+   "KIND-lexicon",
+   "ANCHOR-slot",
+   "ANCHOR-slider",
+   "ANCHOR-rename",
+   "ANCHOR-rehost",
+   "ANCHOR-merge",
+   "ANCHOR-openings",
+   "MEASURE-units",
+   "BIND-type",
+   "BIND-fields",
+   "BIND-variants",
+   "BIND-streamed",
+   "STEP-spawn",
+   "STEP-set",
+   "STEP-attach",
+   "STEP-operate",
+   "STEP-remove",
+   "STEP-basic",
+   "STEP-if",
+   "COND-fits",
+   "COND-free",
+   "COND-state",
+   "COND-cmp",
+   "VERB-insert",
+   "OCC-slots",
+   "REACT-toast",
+   "REACT-shock",
+   "REACT-inert",
+   "REACT-heat",
+   "FLAG-conductive",
+   "FLAG-electric",
+   "SIZE-classes",
+   "PROPS-infer",
+   "PROPS-emits",
+   "CODEMOD-names",
+   "GEN-rung0",
+   "GEN-rung1",
+   "GEN-validate",
+   "GEN-offers",
+   "EX1",
+   "FIX-names",
+   "FIX-harness",
+   "TOASTER-tests",
+   "DEMO-toaster"
+  ],
+  "why": "The showpiece: 2 root slot sockets at z ±0.036 (2 slots, not 4), lever slider 0.09 m; setup spawns 2 slices; click 1 toasts, click 2 burns."
+ },
+ {
+  "word": "slice of bread",
+  "covers": [
+   "MEASURE-whole-body",
+   "COND-meter",
+   "VERB-insert",
+   "VERB-eat",
+   "REACT-toast",
+   "REACT-becomes",
+   "FLAG-toastable",
+   "FLAG-edible",
+   "MAT-organic",
+   "GEN-resolve",
+   "EX1",
+   "TOASTER-tests",
+   "DEMO-toaster"
+  ],
+  "why": "Toastable food that becomes toast, then burnt toast; the insert subject; hops out of a slot when inert."
+ },
+ {
+  "word": "toast",
+  "covers": [
+   "REACT-toast",
+   "REACT-becomes",
+   "FLAG-toastable",
+   "TOASTER-tests"
+  ],
+  "why": "What bread becomes (becomes.toast); toastable too, so more heat makes burnt toast; butter piece."
+ },
+ {
+  "word": "burnt toast",
+  "covers": [
+   "REACT-toast",
+   "TOASTER-tests"
+  ],
+  "why": "What toast becomes at brown 1.0 (becomes.burn), with smoke."
+ },
+ {
+  "word": "cheese",
+  "covers": [
+   "CLASS-holdable",
+   "STEP-detach",
+   "VERB-insert",
+   "IK-bring",
+   "REACT-melt",
+   "FLAG-meltable",
+   "FLAG-edible",
+   "PROPS-infer",
+   "UNIT-fit",
+   "GEN-resolve",
+   "EX1",
+   "DEMO-toaster"
+  ],
+  "why": "Meltable food with a slice piece: the unit rung, a slot turned to fit (§9), call melt(self)."
+ },
+ {
+  "word": "paper",
+  "covers": [
+   "REACT-burn",
+   "FIRE-spread",
+   "FLAG-flammable",
+   "MAT-wood",
+   "UNIT-fit",
+   "EX1",
+   "EX10"
+  ],
+  "why": "Its sheet piece goes into a slot turned to fit (§9); ignites first."
+ },
+ {
+  "word": "smart phone",
+  "covers": [
+   "ANCHOR-light",
+   "COND-fits",
+   "REACT-spark",
+   "MAT-metal",
+   "UNIT-fit",
+   "EX1"
+  ],
+  "why": "A phone goes into a slot turned to fit (§9); screen light; electronics spark when wet."
+ },
+ {
+  "word": "watermelon",
+  "covers": [
+   "COND-fits",
+   "VERB-eat",
+   "IK-bite-top",
+   "FLAG-edible",
+   "UNIT-refuse",
+   "EX3"
+  ],
+  "why": "Too big to hold (medium, box 0.512 m across): a person bites its 0.262 m top (the man on a 0.76 m table; UNREACHABLE for him on the floor, where the boy and the baby reach it); using its top is never refused for size; a slice of it is refused by a slot."
+ },
+ {
+  "word": "cup",
+  "covers": [
+   "CLASS-container",
+   "CLASS-holdable",
+   "ANCHOR-mouth",
+   "ANCHOR-grip",
+   "BIND-needs",
+   "STEP-set",
+   "STEP-drop",
+   "STEP-if",
+   "STEP-reach",
+   "STEP-use",
+   "STEP-call",
+   "COND-held",
+   "COND-logic",
+   "VERB-pickup",
+   "VERB-eat",
+   "GAIT-held",
+   "IK-bring",
+   "FLAG-drinkable",
+   "FLAG-breakable",
+   "FLAG-container",
+   "FLAG-pourable",
+   "MAT-brittle",
+   "EX3",
+   "EX12"
+  ],
+  "why": "Rim at (0, 0.1, 0) and handle torus at x 0.057 (example 3): drink, bring, grip; set.tilt click."
+ },
+ {
+  "word": "ash",
+  "covers": [
+   "REACT-burn"
+  ],
+  "why": "What a burnt thing becomes (remove and spawn ash); embers light mover."
+ },
+ {
+  "word": "snowball",
+  "covers": [
+   "MEASURE-start",
+   "STEP-set",
+   "REACT-melt",
+   "REACT-becomes",
+   "EVENTS",
+   "FLAG-meltable",
+   "FLAG-rollable",
+   "FLAG-cold",
+   "MAT-wax-ice"
+  ],
+  "why": "Ice: melts into a puddle (becomes.melt), cold; its click grows it with set.scale, so measures are read at task start."
+ },
+ {
+  "word": "puddle",
+  "covers": [
+   "VERB-extinguish",
+   "REACT-extinguish",
+   "REACT-freeze",
+   "REACT-becomes",
+   "FLAG-liquid",
+   "MAT-organic"
+  ],
+  "why": "Liquid: the melt product of ice; freezes at 0 °C; water for extinguish."
+ },
+ {
+  "word": "microwave",
+  "covers": [
+   "CLASS-appliance",
+   "CLASS-assembly",
+   "KIND-llm",
+   "ANCHOR-inside",
+   "ANCHOR-spinner",
+   "STEP-basic",
+   "REACT-heat"
+  ],
+  "why": "Inside socket on its turntable, door hinge, turntable spinner; no named control, so its 3x3 keypad (box5-box13) needs the kinds batch."
+ },
+ {
+  "word": "refrigerator",
+  "covers": [
+   "CLASS-openable",
+   "ANCHOR-seat-top",
+   "ANCHOR-inside",
+   "ANCHOR-hinge",
+   "ANCHOR-grip",
+   "ANCHOR-rename",
+   "BIND-type",
+   "STEP-operate",
+   "STEP-pick",
+   "STEP-use",
+   "VERB-open",
+   "OPEN-door",
+   "OPEN-keys",
+   "OPEN-primary",
+   "OPEN-approach",
+   "FLAG-openable",
+   "GEN-keys",
+   "EX4"
+  ],
+  "why": "Door −110° about y and freezer slider 0.42 m: pick by primary and the fridge_1.slider hint; shelf socket renamed inside; false seat on top."
+ },
+ {
+  "word": "lamp",
+  "covers": [
+   "ANCHOR-light",
+   "VERB-operate",
+   "FLAG-electric",
+   "FIX-lights"
+  ],
+  "why": "Bulb light mover: lights in every look (§8.3)."
+ },
+ {
+  "word": "candle",
+  "covers": [
+   "ANCHOR-light",
+   "ANCHOR-emit",
+   "VERB-extinguish",
+   "REACT-melt",
+   "REACT-heat",
+   "FIRE-spread",
+   "EVENTS",
+   "FLAG-meltable",
+   "FLAG-hot",
+   "MAT-wax-ice",
+   "PROPS-emits",
+   "DEMO-fire"
+  ],
+  "why": "Wax flame: a hot emitter, meltable, light mover; a small fire source."
+ },
+ {
+  "word": "lantern",
+  "covers": [
+   "CLASS-holdable",
+   "ANCHOR-hook",
+   "ANCHOR-emit",
+   "FLAG-hot",
+   "FIX-names"
+  ],
+  "why": "The set's only hook socket, on its handle part (the catalog has three); flame light; handle for the exact-name fix."
+ },
+ {
+  "word": "chair",
+  "covers": [
+   "CLASS-seating",
+   "ANCHOR-seat",
+   "ANCHOR-rehost",
+   "ANCHOR-merge",
+   "BIND-type",
+   "BIND-variants",
+   "STEP-attach",
+   "STEP-remove",
+   "STEP-if",
+   "STEP-use",
+   "VERB-sit",
+   "OCC-top",
+   "OCC-preempt",
+   "REACT-burn",
+   "FLAG-flammable",
+   "FLAG-sittable",
+   "MAT-wood",
+   "SIZE-classes",
+   "CODEMOD-names",
+   "GEN-rung0",
+   "GEN-router",
+   "GEN-keys",
+   "GEN-validate",
+   "GEN-offers",
+   "EX2"
+  ],
+  "why": "Seat socket at 0.50 m on a 0.92 m chair: a ball rests on the seat (§9); click spawns a man and seats him; 1b's 'a chair'."
+ },
+ {
+  "word": "bench",
+  "covers": [
+   "CLASS-seating",
+   "ANCHOR-seat",
+   "OCC-seats",
+   "STRUCT-typed",
+   "EX2"
+  ],
+  "why": "Seat part 1.6 m across at 0.455 m: floor(across ÷ 0.45) gives 3 slots. Structure word: typed, the bench generator builds a seatless structure.",
+  "structure": {
+   "gen": "bench",
+   "params": {},
+   "seed": 7
+  }
+ },
+ {
+  "word": "stool",
+  "covers": [
+   "CLASS-seating",
+   "KIND-lexicon",
+   "ANCHOR-seat",
+   "ANCHOR-spinner",
+   "ANCHOR-collide",
+   "EX2"
+  ],
+  "why": "Seat socket at 0.48 m and a spin mover named seat: a part named like an anchor."
+ },
+ {
+  "word": "sofa",
+  "covers": [
+   "CLASS-seating",
+   "KIND-piece",
+   "ANCHOR-seat",
+   "ANCHOR-rename",
+   "BIND-fields",
+   "SUB-scripts",
+   "STEP-pick",
+   "STEP-use",
+   "COND-free",
+   "VERB-sit",
+   "OCC-seats",
+   "OCC-preempt",
+   "FLAG-soft",
+   "MAT-wood",
+   "SIZE-classes",
+   "EX2"
+  ],
+  "why": "Seat sockets seat1-seat3 at x −0.55, 0, 0.55: 0 to 4 sitters in one tick, NO_SLOT for the fourth; pillow piece."
+ },
+ {
+  "word": "rock",
+  "covers": [
+   "CLASS-every",
+   "ANCHOR-seat-top",
+   "MEASURE-whole-body",
+   "FLAG-sittable",
+   "MAT-brittle",
+   "EX2",
+   "DEMO-telekinesis"
+  ],
+  "why": "Sittable top at its full 0.58 m height; stone never burns; a telekinesis target."
+ },
+ {
+  "word": "bunk bed",
+  "covers": [
+   "ANCHOR-top",
+   "ANCHOR-rename",
+   "STEP-attach",
+   "FLAG-climbable"
+  ],
+  "why": "Two author tops: the top bunk absorbs top, the bottom bunk becomes topL2 (§9); click seats a boy on top."
+ },
+ {
+  "word": "door",
+  "covers": [
+   "VERB-open",
+   "OPEN-door"
+  ],
+  "why": "1b's 'a door': one door mover −100° about y."
+ },
+ {
+  "word": "wooden gate",
+  "covers": [
+   "COND-state",
+   "EX4"
+  ],
+  "why": "Named in example 4: one mover named door, −100° about y."
+ },
+ {
+  "word": "steel gate",
+  "covers": [
+   "STEP-operate",
+   "OPEN-gate",
+   "OPEN-fanout",
+   "CODEMOD-fanout",
+   "MIND-wired",
+   "EX16",
+   "DEMO-buttons"
+  ],
+  "why": "Mirrored gateL and gateR, both reached by 'gates'; the gate a wired button opens."
+ },
+ {
+  "word": "french doors",
+  "covers": [
+   "OPEN-fanout",
+   "CODEMOD-fanout"
+  ],
+  "why": "doorL and doorR both open on one click of 'door' (§9)."
+ },
+ {
+  "word": "dresser",
+  "covers": [
+   "CLASS-openable",
+   "KIND-lexicon",
+   "ANCHOR-top",
+   "ANCHOR-slider",
+   "OPEN-drawer",
+   "OPEN-keys",
+   "EX4"
+  ],
+  "why": "Four drawer sliders, 0.3 m along z (the slider-z key); an author top socket."
+ },
+ {
+  "word": "mailbox",
+  "covers": [
+   "CLASS-container",
+   "CLASS-structure",
+   "CLASS-assembly",
+   "ANCHOR-inside",
+   "STEP-attach",
+   "STRUCT-hinge",
+   "STRUCT-burn",
+   "STRUCT-open",
+   "STRUCT-typed",
+   "FLAG-container",
+   "CODEMOD-names",
+   "EX4"
+  ],
+  "why": "Inside socket and a setup that attaches a letter; door and flag swing movers. Structure word: typed, the mailbox generator builds door and flag hinge joints and no inside.",
+  "structure": {
+   "gen": "mailbox",
+   "params": {},
+   "seed": 7
+  }
+ },
+ {
+  "word": "laptop",
+  "covers": [
+   "CLASS-openable",
+   "KIND-lexicon",
+   "ANCHOR-hinge",
+   "VERB-open",
+   "OPEN-lid",
+   "OPEN-keys",
+   "OPEN-screens",
+   "REACT-spark",
+   "FLAG-openable",
+   "GEN-keys",
+   "EX4"
+  ],
+  "why": "Lid −105° about x (the horizontal-hinge key) with the screen under it, which follows."
+ },
+ {
+  "word": "package",
+  "covers": [
+   "CLASS-openable",
+   "ANCHOR-inside",
+   "STEP-spawn",
+   "STEP-remove",
+   "OPEN-flap",
+   "OPEN-fanout",
+   "IK-carry",
+   "CODEMOD-fanout",
+   "FIX-refs"
+  ],
+  "why": "Flaps flapF and flapB from 'flap'; inside socket; its 'gift' ref is used by a later click (the refs fix)."
+ },
+ {
+  "word": "trapdoor",
+  "covers": [
+   "ANCHOR-hinge",
+   "OPEN-hatch"
+  ],
+  "why": "The only hatch: −105° about x."
+ },
+ {
+  "word": "photo booth",
+  "covers": [
+   "CLASS-seating",
+   "ANCHOR-rename",
+   "OPEN-curtain"
+  ],
+  "why": "The only curtain: slider 0.55 m; its seat socket is named stool."
+ },
+ {
+  "word": "leather jacket",
+  "covers": [
+   "ANCHOR-slider",
+   "OPEN-zip",
+   "OPEN-keys",
+   "FLAG-wearable",
+   "MAT-soft"
+  ],
+  "why": "The only zip: slider 0.34 m along y (the slider-y key); wearable."
+ },
+ {
+  "word": "box of chocolates",
+  "covers": [
+   "ANCHOR-openings",
+   "OPEN-lid"
+  ],
+  "why": "Lid 78° about x; truffle piece; opening fixture: no openings (§8.4)."
+ },
+ {
+  "word": "camcorder",
+  "covers": [
+   "ANCHOR-openings",
+   "OPEN-screens"
+  ],
+  "why": "Screen swings −90° about y (a screen on a moved part); rec light; opening fixture: none."
+ },
+ {
+  "word": "light switch",
+  "covers": [
+   "KIND-controls",
+   "STEP-operate",
+   "VERB-operate",
+   "OPER-toggle",
+   "MAT-soft",
+   "SIZE-classes",
+   "EX4",
+   "DEMO-buttons"
+  ],
+  "why": "Toggle: rocker 16° about x; pilot light."
+ },
+ {
+  "word": "lever",
+  "covers": [
+   "KIND-controls",
+   "VERB-operate",
+   "OPER-pull",
+   "EX4"
+  ],
+  "why": "Pull: lever 11° about z (the pry-bar of example 4)."
+ },
+ {
+  "word": "door knob",
+  "covers": [
+   "KIND-piece",
+   "KIND-controls",
+   "ANCHOR-slider",
+   "VERB-operate",
+   "OPER-turn",
+   "EX4"
+  ],
+  "why": "Turn: latch slider 0.015 m; knob piece."
+ },
+ {
+  "word": "button (mechanical)",
+  "covers": [
+   "KIND-llm",
+   "KIND-controls",
+   "ANCHOR-slider",
+   "STEP-call",
+   "VERB-operate",
+   "OPER-press",
+   "CODEMOD-targeted",
+   "MIND-wired",
+   "EX4",
+   "EX16",
+   "DEMO-buttons"
+  ],
+  "why": "Press: no mover, a 4 cm cap gets a derived 16 mm slider; its cap pose move lands in cyl1 (a targeted move); the in-game button."
+ },
+ {
+  "word": "car",
+  "covers": [
+   "CLASS-vehicle",
+   "ANCHOR-seat-top",
+   "ANCHOR-hinge",
+   "ANCHOR-wheel",
+   "ANCHOR-rehost",
+   "ANCHOR-derive-fail",
+   "VERB-ride",
+   "OPEN-door",
+   "OPEN-primary",
+   "OPEN-approach",
+   "WHEEL-helper",
+   "WHEEL-counts",
+   "WHEEL-derive",
+   "REACT-magnet",
+   "FLAG-magnetic",
+   "PROPS-mass",
+   "CODEMOD-fanout",
+   "DET-local",
+   "EX4",
+   "EX11",
+   "DEMO-telekinesis",
+   "DEMO-magnetism"
+  ],
+  "why": "Four wheels r 0.33 (10 m turns them 10 / r); door −65° about y; seat socket; false seat on its roof; pulls a free magnet; local traffic."
+ },
+ {
+  "word": "kick scooter",
+  "covers": [
+   "CLASS-vehicle",
+   "ANCHOR-stand",
+   "ANCHOR-wheel",
+   "MEASURE-units",
+   "STEP-pose",
+   "STEP-roll",
+   "VERB-ride",
+   "VERB-move",
+   "WHEEL-helper",
+   "WHEEL-roll",
+   "WHEEL-counts",
+   "FLAG-rideable",
+   "CODEMOD-measures",
+   "EX5"
+  ],
+  "why": "Example 5: deck stand, wheels r 0.07, rolls 1.23 m and turns them 1,007°; ride pushes with a foot."
+ },
+ {
+  "word": "scooter",
+  "covers": [
+   "STEP-move",
+   "GEN-sense",
+   "EX15"
+  ],
+  "why": "'e-scooter' fuzzy-matches it (example 15); two in-line wheels r 0.1; slide move click."
+ },
+ {
+  "word": "hoverboard (real)",
+  "covers": [
+   "KIND-llm",
+   "STEP-pose",
+   "WHEEL-counts",
+   "GEN-sense",
+   "EX15"
+  ],
+  "why": "'hoverboard' maps to it (example 15); two side-by-side wheels r 0.085; leds light; no named deck."
+ },
+ {
+  "word": "hoverboard (sci-fi)",
+  "covers": [
+   "CLASS-vehicle",
+   "ANCHOR-stand",
+   "WHEEL-counts",
+   "GEN-sense",
+   "EX15"
+  ],
+  "why": "The Jev sense pick when floating (example 15); a board stand and no wheels."
+ },
+ {
+  "word": "skateboard",
+  "covers": [
+   "KIND-llm",
+   "ANCHOR-stand",
+   "ANCHOR-derive-fail",
+   "WHEEL-derive"
+  ],
+  "why": "Stored upright (board 0.8 m tall): a derivation failure with a fixture; four unnamed wheel cylinders."
+ },
+ {
+  "word": "biplane",
+  "covers": [
+   "CLASS-vehicle",
+   "ANCHOR-spinner",
+   "ANCHOR-rename",
+   "BIND-streamed"
+  ],
+  "why": "Propeller spinner (biplane_1.spinner); pilot seat socket renamed seat; two wheels r 0.32."
+ },
+ {
+  "word": "dump truck",
+  "covers": [
+   "ANCHOR-wheel",
+   "BIND-streamed",
+   "WHEEL-helper",
+   "WHEEL-counts"
+  ],
+  "why": "Six wheels r 0.56; bed hinge −45° (dump_truck_1.bed); door and seat."
+ },
+ {
+  "word": "pool table",
+  "covers": [
+   "KIND-llm",
+   "ANCHOR-top",
+   "ANCHOR-pocket",
+   "ANCHOR-openings",
+   "MEASURE-units",
+   "BIND-class",
+   "STEP-pose",
+   "STEP-pick",
+   "STEP-roll",
+   "WHEEL-ball",
+   "CODEMOD-measures",
+   "EX7"
+  ],
+  "why": "Example 7: six unnamed pocket parts (cyl7-9, cyl17-19), cue ball r 0.0285; top socket; false seat on its rim."
+ },
+ {
+  "word": "declaration of independence",
+  "covers": [
+   "BIND-streamed",
+   "CODEMOD-measures"
+  ],
+  "why": "Quill piece: declaration_of_independence_1_quill, a 35-character id, binds as a role (§9)."
+ },
+ {
+  "word": "bottle",
+  "covers": [
+   "KIND-piece",
+   "STEP-detach",
+   "VERB-throw",
+   "REACT-break",
+   "FLAG-breakable",
+   "MAT-brittle",
+   "EX9"
+  ],
+  "why": "The throw test's glass (§9 says 'a glass', which is no word); cork piece."
+ },
+ {
+  "word": "tennis ball",
+  "covers": [
+   "CLASS-holdable",
+   "MEASURE-whole-body",
+   "BIND-guarded",
+   "STEP-drop",
+   "STEP-reach",
+   "COND-held",
+   "VERB-pickup",
+   "VERB-throw",
+   "OCC-top",
+   "OCC-catch",
+   "GAIT-held",
+   "IK-crouch",
+   "REACT-bounce",
+   "REACT-inert",
+   "REACT-caught",
+   "FLAG-holdable",
+   "FLAG-rollable",
+   "FLAG-throwable",
+   "MAT-soft",
+   "MIND-fetch",
+   "EX9",
+   "EX12",
+   "DEMO-telekinesis"
+  ],
+  "why": "Picked up from the floor (§9), thrown, caught, fetched; bounces; rests on a chair seat."
+ },
+ {
+  "word": "football",
+  "covers": [
+   "ANCHOR-openings",
+   "VERB-pickup",
+   "IK-crouch",
+   "REACT-bounce",
+   "FLAG-throwable",
+   "IK-carry"
+  ],
+  "why": "Picked up from the floor (§9); opening fixture: none; bounces; 0.22 m across, wider than the baby's 0.14 m chest, so the baby carries it in both hands."
+ },
+ {
+  "word": "tree",
+  "covers": [
+   "ANCHOR-collide",
+   "REACT-burn",
+   "REACT-budget",
+   "FIRE-spread",
+   "FLAG-flammable",
+   "FLAG-climbable",
+   "MAT-organic",
+   "DET-digest",
+   "EX10",
+   "DEMO-fire"
+  ],
+  "why": "Has a part named top, a canonical anchor name; burns and spreads fire; climbable."
+ },
+ {
+  "word": "bucket",
+  "covers": [
+   "CLASS-container",
+   "ANCHOR-grip",
+   "COND-near",
+   "VERB-extinguish",
+   "REACT-extinguish",
+   "EVENTS",
+   "FLAG-pourable",
+   "MIND-extinguish",
+   "EX10",
+   "EX16",
+   "FIX-names",
+   "DEMO-fire"
+  ],
+  "why": "Handle part (swing 75° about x): exact names keep hand from reaching handle; its click sprays water_spray, a wet source that puts fires out."
+ },
+ {
+  "word": "magnet",
+  "covers": [
+   "STEP-move",
+   "STEP-emit",
+   "COND-mat",
+   "REACT-magnet",
+   "EVENTS",
+   "FLAG-magnet",
+   "PROPS-infer",
+   "PROPS-emits",
+   "EX11",
+   "DEMO-magnetism"
+  ],
+  "why": "Example 11: emits at @base, radius 10 h = 1.16 m; pulls the nail and stacks; spawn, slide move, fade."
+ },
+ {
+  "word": "nail",
+  "covers": [
+   "COND-mat",
+   "REACT-magnet",
+   "REACT-shock",
+   "FLAG-conductive",
+   "FLAG-magnetic",
+   "MAT-metal",
+   "PROPS-mass",
+   "EX11",
+   "DEMO-magnetism",
+   "DEMO-crafting"
+  ],
+  "why": "Magnetic, conductive metal with a 0.045 m slider; crafting."
+ },
+ {
+  "word": "sword",
+  "covers": [
+   "ANCHOR-grip",
+   "ANCHOR-tip",
+   "ANCHOR-collide",
+   "REACT-dmg",
+   "EVENTS",
+   "FLAG-sharp",
+   "DEMO-combat",
+   "DEMO-crafting",
+   "DEMO-villager-sword"
+  ],
+  "why": "Blade, tip and grip parts (anchor names as part names); combat and the villager with a sword."
+ },
+ {
+  "word": "piggy bank",
+  "covers": [
+   "ANCHOR-slot",
+   "STEP-spawn",
+   "COND-fits",
+   "VERB-insert",
+   "OCC-slots",
+   "CODEMOD-fail",
+   "UNIT-refuse"
+  ],
+  "why": "A second slot (root socket, 3 cm), not electric; its click spawns a penny whose attach fails the fit test."
+ },
+ {
+  "word": "hat",
+  "covers": [
+   "CLASS-hat",
+   "ANCHOR-grip",
+   "FLAG-wearable"
+  ],
+  "why": "The hat class: its part named hat is the 0.34 m brim, where the grip goes; click tips it."
+ },
+ {
+  "word": "house",
+  "covers": [
+   "CLASS-every",
+   "CLASS-structure",
+   "STEP-streamed",
+   "COND-meter",
+   "VERB-open",
+   "VERB-extinguish",
+   "OPEN-door",
+   "STRUCT-door",
+   "STRUCT-window",
+   "STRUCT-top",
+   "STRUCT-props",
+   "STRUCT-burn",
+   "STRUCT-open",
+   "STRUCT-typed",
+   "REACT-extinguish",
+   "REACT-budget",
+   "FIRE-spread",
+   "DET-digest",
+   "EX4",
+   "EX10",
+   "DEMO-fire",
+   "DEMO-giant"
+  ],
+  "why": "Structure word: typed, the house generator (pinned: plank walls, seed 7) builds a drawn door and windows with wood props; the fire-spread digest includes it. The house figure has no movers or sockets.",
+  "structure": {
+   "gen": "house",
+   "params": {
+    "wallMat": "plank"
+   },
+   "seed": 7
+  }
+ },
+ {
+  "word": "well",
+  "covers": [
+   "CLASS-structure",
+   "STRUCT-slide",
+   "STRUCT-stretch",
+   "STRUCT-props"
+  ],
+  "why": "Structure word: typed, the well generator builds a bucket slide joint with a rope stretch and a crank hinge that follow it. The well figure has no movers.",
+  "structure": {
+   "gen": "well",
+   "params": {},
+   "seed": 7
+  }
+ },
+ {
+  "word": "lamppost",
+  "covers": [
+   "STRUCT-light",
+   "STRUCT-props",
+   "REACT-undirected",
+   "DEMO-giant"
+  ],
+  "why": "Structure word: typed, the lamppost generator builds a lamp light joint; rain on it is undirected exposure.",
+  "structure": {
+   "gen": "lamppost",
+   "params": {},
+   "seed": 7
+  }
+ },
+ {
+  "word": "wall",
+  "covers": [
+   "BIND-fields",
+   "BIND-guarded",
+   "STEP-detach",
+   "STRUCT-top",
+   "STRUCT-typed",
+   "REACT-break",
+   "EX9"
+  ],
+  "why": "Structure word: typed, the fence generator (stone, 1.6 m) builds a wall with no chest, so a throw lands at its top and a thrown bottle breaks on it. The wall figure's click detaches its brick piece.",
+  "structure": {
+   "gen": "fence",
+   "params": {
+    "length": 6,
+    "style": "stone",
+    "height": 1.6
+   },
+   "seed": 7
+  }
+ },
+ {
+  "word": "fountain",
+  "covers": [
+   "ANCHOR-emit",
+   "STRUCT-shrink"
+  ],
+  "why": "Structure word: typed, the fountain generator builds a water shrink joint (no anchor, operated by name). The fountain figure's click shrinks its jet and drip parts.",
+  "structure": {
+   "gen": "fountain",
+   "params": {},
+   "seed": 7
+  }
+ },
+ {
+  "word": "store",
+  "covers": [
+   "ANCHOR-stand",
+   "STRUCT-door",
+   "STRUCT-window",
+   "STRUCT-flat-roof",
+   "STRUCT-props",
+   "DEMO-giant"
+  ],
+  "why": "Structure word: typed, the house generator with the store's params builds a flat concrete roof, also a stand, whose 2.9 m slab is the top, not the 3.25 m parapet. The store figure has door and light movers and a counter top socket.",
+  "structure": {
+   "gen": "house",
+   "params": {
+    "w": 6,
+    "d": 5,
+    "stories": 1,
+    "wallMat": "plaster",
+    "wallColor": "#bfe3f7",
+    "roof": "flat",
+    "roofMat": "concrete",
+    "roofColor": "#7a7f85",
+    "sign": "STORE"
+   },
+   "seed": 7
+  }
+ }
+]

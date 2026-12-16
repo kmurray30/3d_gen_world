@@ -166,6 +166,7 @@ body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
 .start-btn { font: inherit; text-align: left; display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; border: 3px solid var(--ink); border-radius: 12px; cursor: pointer; background: #fff; }
 .start-btn b { font-size: 18px; }
 .start-btn span { font-size: 14px; opacity: .85; }
+.start-btn.phase1 { background: #ffe08a; }
 .start-btn.village { background: #bfe3f7; }
 .start-btn.gallery { background: #f7c9e0; }
 .start-btn.meadow { background: #d9f2c4; }

@@ -94,7 +94,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       const last = lastWorld();
       const known = last ? listWorlds().find((w) => w.slug === last) : undefined;
       const choice = await hud.chooseStart(known ? displayName(known) : null);
-      if (choice === 'village' || choice === 'gallery') {
+      if (choice === 'phase1' || choice === 'village' || choice === 'gallery') {
         const pick = await presetWorldSlug(choice);
         fresh = pick.created;
         history.replaceState(null, '', `/w/${pick.slug}${location.search}`);
@@ -111,7 +111,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     }
     if (!atlas) ({ world, created } = await openWorld());
     created ||= fresh;
-    if (world.preset === 'village' || world.preset === 'gallery') rememberPresetWorld(world.preset, world.slug);
+    if (world.preset === 'phase1' || world.preset === 'village' || world.preset === 'gallery') rememberPresetWorld(world.preset, world.slug);
   } catch (e) {
     hud.toast(`${(e as Error).message}. Playing offline.`, 'error', 6000);
     world = starterWorld('local', (_word, kind) => defaultSprite(kind));
@@ -159,15 +159,12 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   if (atlas) {
     hud.toast('Welcome to Everytown: every thing there is, real size, where you would find it. Shops downtown, the zoo and parks east, houses west, the airport and works north, the harbour south. Signposts and maps show the way; click anything to see what it does.', 'info', 11000);
   } else if (created || takeFreshFlag(slug)) {
-    hud.toast(
-      world.preset === 'gallery'
-        ? 'The visuals demo. Each thing stands three times: its old sprite, a paper cutout, and 3D. Click or tap them to make them react.'
-        : world.preset === 'village'
-          ? 'Welcome to the village. Walk into the houses, climb the bunker. V switches the view, L the look.'
-          : 'New world. The menu has Worlds to switch, and Copy link to share this one.',
-      'info',
-      7000,
-    );
+    const welcome: Record<string, string> = {
+      phase1: 'The Phase 1 demo: the 89 things the new engine is built on. Walk up the avenue: the kitchen, seats, doors and switches, rides, critters, and a house to set on fire at the far end. Click things, or type what happens.',
+      gallery: 'The visuals demo. Each thing stands three times: its old sprite, a paper cutout, and 3D. Click or tap them to make them react.',
+      village: 'Welcome to the village. Walk into the houses, climb the bunker. V switches the view, L the look.',
+    };
+    hud.toast(welcome[world.preset ?? ''] ?? 'New world. The menu has Worlds to switch, and Copy link to share this one.', 'info', world.preset === 'phase1' ? 10000 : 7000);
   }
   const leave = async (): Promise<void> => {
     if (busy) throw new Error('Wait for the current command to finish first.');

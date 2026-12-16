@@ -2,6 +2,11 @@
  * Worlds this device has opened. There are no accounts, so the list lives in localStorage; the link (/w/<slug>)
  * is the real key and works anywhere. Pure helpers here are unit tested; the network helpers are thin.
  */
+import { DEMO_LAYOUT } from '../../shared/demo-world';
+
+/** The demo worlds the start screen and the worlds panel open. */
+export type DemoPreset = 'village' | 'gallery' | 'phase1';
+
 export interface KnownWorld {
   slug: string;
   /** Local nickname; the slug is used when unset. */
@@ -101,20 +106,24 @@ export async function worldExists(slug: string): Promise<boolean> {
   return true;
 }
 
+/** Where this device remembers its world for a demo preset; a new layout of the Phase 1 demo gets a new key, so
+ *  the start screen builds the new layout instead of reopening the old one. */
+const presetKey = (preset: string) => (preset === 'phase1' ? `pw.preset.phase1.${DEMO_LAYOUT}` : `pw.preset.${preset}`);
+
 /** The demo worlds this device made, so the start screen reopens them instead of making a new one each time. */
 export function rememberPresetWorld(preset: string, slug: string): void {
   try {
-    localStorage.setItem(`pw.preset.${preset}`, slug);
+    localStorage.setItem(presetKey(preset), slug);
   } catch {
     /* ignore */
   }
 }
 
 /** This device's world for a demo preset (reused while it exists), or a new one. */
-export async function presetWorldSlug(preset: 'village' | 'gallery'): Promise<{ slug: string; created: boolean }> {
+export async function presetWorldSlug(preset: DemoPreset): Promise<{ slug: string; created: boolean }> {
   let known: string | null = null;
   try {
-    known = localStorage.getItem(`pw.preset.${preset}`);
+    known = localStorage.getItem(presetKey(preset));
   } catch {
     /* ignore */
   }
