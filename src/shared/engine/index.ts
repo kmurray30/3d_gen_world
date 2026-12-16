@@ -40,7 +40,7 @@ import { Parts, round } from '../structure/build';
 import { findMovers, findPieceName, moverState, movers, pieceParts, wantedState, type Mover } from '../structure/joints';
 import type { Structure } from '../structure/types';
 import type { Cause, WarnCode } from './codes';
-import { BODY_WORD, PLAYER_BODY, bodyEntity, bodyRefs, playerYawOf, type BodySpec } from './body';
+import { BODY_WORD, PLAYER_BODY, bodyEntity, bodyRefs, castPlayer, isPersonWord, playerYawOf, type BodySpec } from './body';
 
 /** What an event says, before the engine stamps it with its cause. */
 export type EngineEventBody =
@@ -212,7 +212,7 @@ export class Engine {
     // words that fit the reaction. Nothing turns to face the player when clicked: it acts where it stands
     const fig = figureOfEntity(e);
     if (fig) {
-      if (this.act(id)) {
+      if (this.act(id, true)) {
         this.emit({ type: 'poke', id });
         return true;
       }
@@ -380,8 +380,9 @@ export class Engine {
 
   /**
    * Run a code-drawn thing's act for a click: the next entry of its click cycle. False when it has none.
+   * `byPlayer`: the player clicked it (a poke), so an act of someone getting on it is theirs (body.ts castPlayer).
    */
-  act(id: string): boolean {
+  act(id: string, byPlayer = false): boolean {
     const e = this.world.get(id);
     const fig = e ? figureOfEntity(e) : null;
     const v2 = fig?.act?.v2?.click;
@@ -395,6 +396,13 @@ export class Engine {
       // a figure with v2 programs runs them (§3.6): the next of its cycle, bound to it
       e.state.act_n = (n + 1) % v2.length;
       const sid = `act_${id}_${this.nextKey()}`;
+      // clicked by the player, an act of someone getting on it (the top bunk, the seat) is theirs, in their body
+      const mine = byPlayer ? castPlayer(v2[n % v2.length], id, isPersonWord) : null;
+      if (mine) {
+        this.playAsPlayer(mine, sid);
+        this.actScripts.set(id, sid);
+        return true;
+      }
       const cause: Cause = { cmd: sid, actor: id, verb: 'click' };
       const s = this.withCause(cause, () => this.runBound(e, v2[n % v2.length], sid, cause));
       if (s) this.actScripts.set(id, sid);
@@ -945,7 +953,7 @@ export class Engine {
   }
 
   private record(input: LogInput): void {
-    if (!this.log) return;
+    if (!this.log || this.muted) return;
     this.notePlayer();
     this.log.push(this.tick, input);
   }
@@ -1001,6 +1009,31 @@ export class Engine {
     e.pos = [...pos];
     e.yaw = yaw;
     e.flip = false;
+  }
+
+  /** Inside something logged on its own that a replay does again (a click's act): nothing more is logged. */
+  private muted = 0;
+
+  /**
+   * Steps the player does themselves, set off by a click (logged on its own: a replay's click sets them off the
+   * same way): run as a command of theirs, which gives them a body as any does, but not logged.
+   */
+  private playAsPlayer(steps: Step2[], sid: string): Script {
+    this.muted++;
+    try {
+      const s = this.scheduler.start(sid);
+      s.cause = this.causeFor(s.id, { actor: 'player', verb: 'click' });
+      s.lang = 2;
+      s.streamed = true;
+      s.cls = 'thing';
+      s.verb = 'command';
+      s.t0 = this.time;
+      for (const st of steps) this.append(s, st);
+      this.seal(s);
+      return s;
+    } finally {
+      this.muted--;
+    }
   }
 
   /** The time of day, changed by hand. */

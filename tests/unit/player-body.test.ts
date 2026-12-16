@@ -8,7 +8,9 @@ import type { Engine } from '../../src/shared/engine/index';
 import type { Step2 } from '../../src/shared/program/schema';
 import { CommandLog, replay } from '../../src/shared/engine/log';
 import { digest } from '../../src/shared/engine/digest';
-import { PLAYER_BODY, bodyRefs, bodySpecFor } from '../../src/shared/engine/body';
+import { PLAYER_BODY, bodyRefs, bodySpecFor, boxRound, castPlayer, headroom, inBoxes, isPersonWord, partBoxes } from '../../src/shared/engine/body';
+import type { Vec3 } from '../../src/shared/types';
+import { getFigure } from '../../src/shared/figure/items';
 import { planActions, runAction } from '../../src/shared/engine/player-actions';
 import { queryOffers } from '../../src/shared/engine/offers';
 import { resolvePlayerCollisions } from '../../src/shared/engine/collide';
@@ -175,6 +177,100 @@ describe('the action buttons do what the player does themselves', () => {
     expect(e.body).toBeDefined();
     settle(e);
     expect(e.body?.parent).toBe('ch');
+  });
+});
+
+describe('one of them: the player is never cloned', () => {
+  /** Everyone in the world who is a person. */
+  const people = (e: Engine) => e.world.list().filter((x) => isPersonWord(x.word));
+
+  it('sat on the bunk bed, clicking it climbs the top bunk themselves: no boy who looks just like them', () => {
+    const e = world(thing('bb', 'bunk bed', [0, 0, 3]));
+    e.world.player.pos = [0, 0, 6];
+    const w = warnings(e);
+    runAction(e, planActions(e, 'bb').use!.run!);
+    settle(e);
+    expect(e.body?.parent).toBe('bb');
+    // the bunk bed's act (a boy climbs to the top bunk) is the player's when they click it
+    expect(e.poke('bb')).toBe(true);
+    let most = 0;
+    for (let i = 0; i < 100; i++) {
+      run(e, 0.1);
+      most = Math.max(most, people(e).length);
+    }
+    expect(most).toBe(1);
+    expect(people(e)[0].id).toBe(PLAYER_BODY);
+    expect(e.body).toMatchObject({ parent: 'bb', anchor: '@top' });
+    expect(e.hijacked).toBe(false);
+    // they walk off: up and handed back, nobody left on the bed
+    expect(e.free('stand')).toBe(true);
+    untilFree(e);
+    expect(e.world.has(PLAYER_BODY)).toBe(false);
+    expect(people(e)).toEqual([]);
+    expect(w.codes().filter((c) => c !== 'EMPTY')).toEqual([]);
+  });
+
+  it('a second command that wants a body while it has one uses that one, and it hands back once', () => {
+    const e = kitchen();
+    command(e, 'i sit on the chair', { op: 'call', verb: 'sit', roles: { self: 'player', target: 'ch' } });
+    settle(e);
+    command(e, 'i jump', { op: 'anim', id: 'player', name: 'jump' } as Step2);
+    command(e, 'i sit on the chair', { op: 'call', verb: 'sit', roles: { self: 'player', target: 'ch' } });
+    for (let i = 0; i < 60; i++) {
+      run(e, 0.1);
+      expect(e.world.list().filter((x) => x.id === PLAYER_BODY || x.word === 'man')).toHaveLength(1);
+    }
+    expect(e.body?.parent).toBe('ch');
+    e.free('stand');
+    untilFree(e);
+    expect(e.world.list().filter((x) => x.word === 'man')).toEqual([]);
+  });
+
+  it('clicking the chair sits the player in it; an act of someone coming out of a door stays a stranger', () => {
+    const e = kitchen();
+    e.poke('ch');
+    expect(e.body).toBeDefined();
+    settle(e);
+    expect(e.body?.parent).toBe('ch');
+    expect(e.world.list().filter((x) => x.word === 'man')).toHaveLength(1);
+    const chair = getFigure('chair')!.act!.v2!.click[0];
+    expect(castPlayer(chair, 'ch', isPersonWord)?.[0]).toMatchObject({ op: 'move', id: 'player', to: { of: 'ch' } });
+    const door = { ...chair, steps: [{ op: 'operate', id: 'self', part: 'self.door', to: 'open' } as Step2, ...chair.steps] };
+    expect(castPlayer(door, 'ch', isPersonWord)).toBeNull();
+    const dog = { ...chair, steps: [{ ...chair.steps[0], word: 'dog' } as Step2, ...chair.steps.slice(1)] };
+    expect(castPlayer(dog, 'ch', isPersonWord)).toBeNull();
+  });
+
+  it('replays a click the player acts out to the same digest, logging only the click', () => {
+    const live = world(thing('bb', 'bunk bed', [0, 0, 3]));
+    live.world.player.pos = [0, 0, 6];
+    const w0 = live.snapshot();
+    live.startLog(new CommandLog());
+    live.poke('bb');
+    run(live, 6);
+    const log = live.log!;
+    expect(log.entries.map((x) => x.type)).not.toContain('embody');
+    const want = digest(live.world);
+    expect(digest(replay(w0, log, { idle: false }).world)).toBe(want);
+  });
+});
+
+describe('the room over a seat', () => {
+  it('finds the top bunk over the bottom one, open sky over the top, and the space between the decks', () => {
+    const e = world(thing('bb', 'bunk bed', [0, 0, 3]));
+    const bb = e.world.get('bb')!;
+    const at = e.world.worldPos(bb);
+    const parts = partBoxes(bb, at);
+    const over = headroom(parts, at[0], at[2], 0.7);
+    expect(over).toBeGreaterThan(0.9);
+    expect(over).toBeLessThan(1.6);
+    expect(headroom(parts, at[0], at[2], 1.7)).toBe(Infinity);
+    expect(headroom(parts, at[0] + 5, at[2], 0.7)).toBe(Infinity);
+    // between the decks is in no part, but in the box round the bed
+    const between: Vec3 = [at[0], (over + 0.6) / 2, at[2]];
+    expect(inBoxes(parts, between, 0)).toBe(false);
+    expect(inBoxes([boxRound(parts)], between)).toBe(true);
+    expect(inBoxes([boxRound(parts)], [at[0], 1, at[2] + 3])).toBe(false);
   });
 });
 
