@@ -17,7 +17,7 @@
  * votes) is 1f.
  */
 import { anchorsOf, type AnchorSet } from '../../shared/figure/anchors';
-import { checkModel, compileModel, isGeneratedWord, MODEL_VERSION, modelKey, ModelSchema, type Model, type ModelDelivery } from '../../shared/figure/model';
+import { checkModel, compileModel, isGeneratedWord, mendModel, MODEL_VERSION, modelKey, ModelSchema, type Model, type ModelDelivery } from '../../shared/figure/model';
 import { DEFAULT_HEIGHT_M, defaultSprite } from '../../shared/engine/sizing';
 import { resolveFigureWord } from '../../shared/props/units';
 import type { WordResolution } from '../../shared/schema';
@@ -220,7 +220,9 @@ export class ModelService {
       job.tokens_in += r.usage.tokensIn;
       job.tokens_out += r.usage.tokensOut;
       job.cost_usd += costUsd(this.provider.name, r.usage.tokensIn, r.usage.tokensOut);
-      const read = readModelAnswer(r.text, word);
+      const answer = readModelAnswer(r.text, word);
+      // where a kit puts its joints is the builder's: extras floating off them are slid on (mendModel)
+      const read = answer.error ? answer : { ...answer, raw: mendModel(answer.raw) };
       const model = read.error ? null : ModelSchema.safeParse(read.raw);
       if (read.error) problems = [read.error];
       else {

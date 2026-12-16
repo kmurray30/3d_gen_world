@@ -456,6 +456,51 @@ const CONTRACT_HINT: Record<string, string> = {
 };
 
 /**
+ * Mend what an answer cannot know: where the builder puts a kit's joints. An extra hung on a kit joint (antlers on a
+ * quadruped's head) that floats is slid, with the extras under it, the shortest way until it touches. Its own parts'
+ * places are the answer's, so a gap between them is still a fault. Returns the raw answer, mended where it could be.
+ */
+export function mendModel(raw: unknown): unknown {
+  const parsed = ModelSchema.safeParse(raw);
+  if (!parsed.success) return raw;
+  const model = parsed.data;
+  let g: ReturnType<typeof restGeometry>;
+  try {
+    g = restGeometry(buildModel(model));
+  } catch {
+    return raw;
+  }
+  const own = new Set(model.parts.map((p) => p.name));
+  const shift = new Map<string, Vec3>();
+  for (const p of model.parts) {
+    if (!p.parent || own.has(p.parent)) continue;
+    const a = g.world.get(p.name);
+    const b = g.world.get(p.parent);
+    if (!a || !b || boxGap(a, b) <= 0.01 * model.h) continue;
+    const d: Vec3 = [0, 0, 0];
+    for (let i = 0; i < 3; i++) {
+      if (a.min[i] > b.max[i]) d[i] = b.max[i] - a.min[i];
+      else if (a.max[i] < b.min[i]) d[i] = b.min[i] - a.max[i];
+    }
+    shift.set(p.name, d.map((v) => v / model.h) as Vec3);
+  }
+  if (!shift.size) return raw;
+  // an extra's own children move with it
+  const parentOf = new Map(model.parts.map((p) => [p.name, p.parent]));
+  const moveOf = (name: string): Vec3 | undefined => {
+    for (let n: string | undefined = name; n && own.has(n); n = parentOf.get(n)) if (shift.has(n)) return shift.get(n);
+    return undefined;
+  };
+  const out = structuredClone(raw) as { parts: Array<Record<string, unknown>> };
+  for (const rp of out.parts) {
+    const d = moveOf(rp.name as string);
+    if (!d) continue;
+    for (const k of ['at', 'pivot'] as const) if (Array.isArray(rp[k])) rp[k] = (rp[k] as number[]).map((v, i) => v + d[i]);
+  }
+  return out;
+}
+
+/**
  * The model job's shape checks (§4.6): it parses and builds; at most 40 parts (the schema); every part within 2%
  * of h of its parent's box, and the whole thing one piece; its height within ±40% of h; every swing's pivot on an
  * edge of its part's box; the class contract its rig and props put it in (§1.4); declared anchors within 0.25 host

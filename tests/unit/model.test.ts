@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
-import { buildModel, checkModel, compileModel, modelHash, ModelSchema, parseModel, type Model } from '../../src/shared/figure/model';
+import { buildModel, checkModel, compileModel, mendModel, modelHash, ModelSchema, parseModel, type Model } from '../../src/shared/figure/model';
 import { figureFor } from '../../src/shared/figure/items';
 import { propsOf } from '../../src/shared/props/figureProps';
 import { checkContract, anchorsOf } from '../../src/shared/figure/anchors';
@@ -154,5 +154,20 @@ describe('part kinds a real model strays into', () => {
     expect(by.get('light')).toBe('lamp');
     expect(by.get('hubR')).toBeUndefined();
     expect(checkModel(seg).ok).toBe(true);
+  });
+});
+
+describe('mending what the answer cannot know', () => {
+  it('antlers floating above a kit head are slid down onto it, with their tines; the body is left alone', () => {
+    const jack = structuredClone(mockModel('jackalope')) as { parts: Array<{ name: string; at: number[] }> };
+    for (const p of jack.parts) p.at = [p.at[0], p.at[1] + 0.25, p.at[2]];
+    expect(checkModel(jack).ok).toBe(false);
+    const mended = mendModel(jack) as typeof jack;
+    expect(checkModel(mended).problems).toEqual([]);
+    const at = (m: typeof jack, n: string) => m.parts.find((p) => p.name === n)!.at;
+    // the tine kept its place on its antler
+    expect(at(mended, 'tineL')[1] - at(mended, 'antlerL')[1]).toBeCloseTo(at(jack, 'tineL')[1] - at(jack, 'antlerL')[1], 6);
+    // a model with nothing floating comes back as it was
+    expect(mendModel(mockModel('segway'))).toEqual(mockModel('segway'));
   });
 });
