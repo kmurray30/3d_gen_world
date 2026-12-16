@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import type { Kind } from '../shared/types';
 import type { WordResolution } from '../shared/schema';
 import { DEFAULT_HEIGHT_M, defaultSprite } from '../shared/engine/sizing';
+import { resolveFigureWord, unitKey } from '../shared/props/units';
 
 export interface ManifestWord {
   f: string | null;
@@ -25,7 +26,9 @@ export interface Manifest {
 const ARTICLES = /^(a|an|the|some|my|your|his|her|their|our|this|that)\s+/;
 const FUZZY_MIN = 0.9;
 
-export type MatchKind = 'exact' | 'alias' | 'tail' | 'fuzzy';
+/** exact: a figure key or a vocabulary word; unit: a unit of one ("slice of cheese", design §2.7); alias; then the
+ *  guesses, tail and fuzzy. */
+export type MatchKind = 'exact' | 'unit' | 'alias' | 'tail' | 'fuzzy';
 
 /** The vocabulary: which words have sprites, their sizes, and how to map what people (and the model) say onto them. */
 export class Vocab {
@@ -81,9 +84,18 @@ export class Vocab {
     return this.resolveWordHow(input, kindHint)?.how ?? null;
   }
 
+  /**
+   * One order with the engine and the validator (design §2.7): the exact figure key ("slice of bread", an act-only
+   * prop, is itself), the unit rung ("slice of cheese", "cheese slice" are `cheese#slice`), then the vocabulary's
+   * exact, alias, tail and fuzzy rungs.
+   */
   resolveWordHow(input: string, kindHint?: Kind): { word: string; how: MatchKind } | null {
     const w = Vocab.normalize(input);
     if (!w) return null;
+    const raw = input.toLowerCase().replace(/[“”"']/g, '').replace(/[.,!?;:]+$/g, '').replace(/\s+/g, ' ').trim();
+    for (const k of raw === w ? [w] : [raw, w]) if (!k.includes('#') && getFigure(k)) return { word: k, how: 'exact' };
+    const unit = unitKey(w);
+    if (unit) return { word: unit, how: 'unit' };
     const direct = this.lookup(w, kindHint);
     if (direct) return { word: direct, how: 'exact' };
     for (const f of singularForms(w)) {
@@ -151,6 +163,12 @@ export class Vocab {
 
   entry(word: string): WordResolution {
     const m = this.words[word];
+    // a figure with no vocabulary row (an act-only prop, a unit): built from the figure
+    if (!m) {
+      const own = resolveFigureWord(word);
+      if (own) return own;
+      return { word, sprite: defaultSprite('object'), kind: 'object', heightM: DEFAULT_HEIGHT_M.object, solid: true, huge: false, placeholder: true };
+    }
     // a word with a code-drawn figure is the figure's real size (the vocabulary's heights are rough)
     const fig = getFigure(word);
     const heightM = fig ? Math.round(fig.heightM * 1000) / 1000 : m.hm;

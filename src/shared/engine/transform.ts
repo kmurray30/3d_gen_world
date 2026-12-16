@@ -6,6 +6,7 @@ import { anchorWorld } from '../figure/pose';
 import { anchorByName, anchorsOf, sinkDepth, type FigAnchor } from '../figure/anchors';
 import type { Figure } from '../figure/types';
 import { structureAnchors } from '../structure/anchors';
+import { rotPlacement } from '../props/units';
 
 /**
  * A thing the engine simulates as a solid model: its yaw is simply the way it faces (no turning its face to the
@@ -88,7 +89,9 @@ export function anchorOffset(parent: Entity, anchor: Entity['anchor'], childRel?
     const { at, n } = anchorWorld(parent, hit.fig, hit.a);
     if (!child) return at;
     if (HOLDERS.has(hit.a.type)) return holdOffset(at, n, child);
-    const h = renderHeight(child);
+    // a thing turned to fit (a sheet on edge) sinks by its turned height
+    const cf = child.rot ? figureOfEntity(child) : null;
+    const h = cf && child.rot ? rotPlacement(cf, child.rot).height * child.scale : renderHeight(child);
     // (an inside's point is its floor: a mug stands on the microwave's turntable)
     if (hit.a.type === 'slot' || hit.a.type === 'pocket') return [at[0], at[1] - sinkDepth(hit.a, h, parent.scale), at[2]];
     if (hit.a.type === 'hook') return [at[0], at[1] - h, at[2]];

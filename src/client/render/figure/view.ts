@@ -19,11 +19,14 @@ import { CelFigure, sculptFor, unwantSculpt } from './cel';
 import { celShadowTexture } from '../textures';
 import { applyOverrides, partOverrides, restFacing } from '../../../shared/figure/pose';
 import { crownHeight } from '../../../shared/engine/sizing';
+import { rotPlacement } from '../../../shared/props/units';
 
 export type FigureStyle = 'paper' | 'origami' | 'toon' | 'cel';
 const DEG = Math.PI / 180;
 const SHADOW = new THREE.CircleGeometry(0.5, 28).rotateX(-Math.PI / 2);
 const UP = new THREE.Vector3(0, 1, 0);
+const TURN = new THREE.Euler();
+const QTURN = new THREE.Quaternion();
 /** No clip at all: the rest pose. */
 const STILL: Pose = { j: {}, root: [0, 0, 0], rootRot: [0, 0, 0] };
 
@@ -219,6 +222,18 @@ export class FigureView {
     return e.scale;
   }
 
+  /** A turn to fit an opening (Entity.rot, design §2.7): where it pivots and how high that is, or null. */
+  private turn(e: Entity): { centre: Vec3; lift: number } | null {
+    return e.rot ? rotPlacement(this.fig, e.rot) : null;
+  }
+
+  /** Apply Entity.rot inside the tilt already on `inner` (yaw is the pivot's). */
+  private turnInner(rot: Vec3 | undefined): void {
+    if (!rot) return;
+    TURN.set(rot[0] * DEG, rot[1] * DEG, rot[2] * DEG, 'XYZ');
+    this.inner.quaternion.multiply(QTURN.setFromEuler(TURN));
+  }
+
   update(e: Entity, pos: Vec3, camYaw: number, camPitch: number, flip: boolean, sq: number, dt: number, lookAt: [number, number] | null, ground?: GroundView): void {
     void camYaw;
     void camPitch;
@@ -285,17 +300,24 @@ export class FigureView {
     this.bank += ((orbit ? -18 : 0) - this.bank) * Math.min(1, dt * 3);
     if (this.paper) {
       this.paper.update(pose, expr);
-      if (this.paper2) {
-        this.paper2.update(pose, expr);
-        this.paper2.group.position.y = -this.fig.heightM / 2;
-      }
+      this.paper2?.update(pose, expr);
       // stand upright in the entity's paper plane, like every cutout; scripted tilts rotate about the middle
       const h = this.fig.heightM * s;
+      const turn = this.turn(e);
       this.pivot.rotation.set(0, yawDeg * DEG, 0, 'YXZ');
-      this.pivot.position.y = h / 2;
+      this.pivot.position.y = turn ? turn.lift * s : h / 2;
       this.inner.rotation.set(0, 0, (e.tilt * Math.PI) / 180, 'YXZ');
+      this.turnInner(e.rot);
       this.inner.position.set(0, 0, 0);
-      this.paper.group.position.y = -this.fig.heightM / 2;
+      if (turn) {
+        const c = turn.centre;
+        this.paper.group.position.set(-c[0], -c[1], -c[2]);
+        // the cross cutout is turned a quarter about y: its own frame's centre
+        this.paper2?.group.position.set(-c[2], -c[1], c[0]);
+      } else {
+        this.paper.group.position.set(0, -this.fig.heightM / 2, 0);
+        this.paper2?.group.position.set(0, -this.fig.heightM / 2, 0);
+      }
       this.inner.scale.set(flip ? -s : s, s * sq, s);
     } else if (this.toon) {
       if (this.style === 'cel') {
@@ -337,10 +359,17 @@ export class FigureView {
       this.pivot.position.y = 0;
       // tilts (pouring, falling over) rotate about the middle
       const h = this.fig.heightM * s;
-      this.inner.position.set(0, h / 2, 0);
+      const turn = this.turn(e);
+      this.inner.position.set(0, turn ? turn.lift * s : h / 2, 0);
       this.inner.rotation.set(0, 0, ((e.tilt + this.bank) * Math.PI) / 180);
+      this.turnInner(e.rot);
       this.inner.scale.set(s, s * sq, s);
-      this.toon.group.position.y += -this.fig.heightM / 2;
+      if (turn) {
+        const c = turn.centre;
+        this.toon.group.position.x -= c[0];
+        this.toon.group.position.y -= c[1];
+        this.toon.group.position.z -= c[2];
+      } else this.toon.group.position.y += -this.fig.heightM / 2;
     }
     // shadow: an oval the size of the footprint on the ground under the thing, tilted with the slope, fading as
     // the thing rises
