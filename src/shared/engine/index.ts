@@ -6,6 +6,7 @@ import { findPart, pieceFigure, restFacing } from '../figure/pose';
 import { reactionFor } from '../figure/anim';
 import type { FigPart, Figure } from '../figure/types';
 import { anchorsOf, v1AnchorName } from '../figure/anchors';
+import { kindOf } from '../figure/kinds';
 import { entityProps } from '../props/figureProps';
 import { resolveFigureWord, unitLabel } from '../props/units';
 import { apply as applyM, solve as solveFigure } from '../figure/math';
@@ -676,8 +677,8 @@ export class Engine {
   private detachFigurePiece(e: Entity, fig: Figure, part: string, newId: string): string | null {
     const p = findPart(fig, part);
     // a part hung from the figure's root comes off only when its author made it a piece and the rest stays
-    // (the declaration's quill), never the body itself
-    const root = !!p && !p.parent && (!p.piece || !fig.parts.some((q) => !q.parent && q.name !== p.name));
+    // (the declaration's quill), or when it is a wheel (a car's wheel rolls off); never the body itself
+    const root = !!p && !p.parent && (!(p.piece || kindOf(fig, p.name) === 'wheel') || !fig.parts.some((q) => !q.parent && q.name !== p.name));
     if (!p || e.state[`off_${p.name}`] === true || root) return null;
     // a part of a piece that is already off came off with it
     const byName = new Map(fig.parts.map((q) => [q.name, q]));
@@ -779,7 +780,11 @@ export class Engine {
     if (owner) {
       delete owner.state[`off_${pid}`];
       this.emit({ type: 'stateChange', id: owner.id, key: `off_${pid}`, value: false });
-      this.run([{ op: 'anim', id: owner.id, name: 'bounce', times: 1 }], `rule_reattach_${this.nextKey()}`);
+      // a head put back on: the body comes round and gets up
+      const fig = figureOfEntity(owner);
+      const k = fig ? kindOf(fig, pid) : undefined;
+      const up = owner.state.knocked_out === true && (k === 'head' || k === 'neck');
+      this.run([...(up ? [{ op: 'set' as const, id: owner.id, state: { knocked_out: false }, dur: 0.5 }] : []), { op: 'anim', id: owner.id, name: 'bounce', times: 1 }], `rule_reattach_${this.nextKey()}`);
     }
     return true;
   }

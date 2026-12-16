@@ -6,8 +6,8 @@
  *  - material: each part's kind or name stem votes with its volume (a wheel is rubber, a screen glass, a creature's
  *    body flesh); parts with no meaning in their name vote for the material the word's own stems name ("wooden
  *    gate", "leather jacket", "toaster"), else for their colour's material at half weight;
- *  - flags follow from the material and the kinds: edible from food, holdable from a size of small or less and not
- *    alive, sittable from a seat, openable from an opener that moves, rideable from wheels plus a stand or a seat
+ *  - flags follow from the material and the kinds: edible from food, holdable from a size of small or less (or a
+ *    long thin thing's girth, a spear's or a broom's) and not alive, sittable from a seat, openable from an opener that moves, rideable from wheels plus a stand or a seat
  *    (or a quadruped big enough to carry a person), alive from any rig but `prop` (the batch flags prop-rig
  *    creatures and unflags rigged toys);
  *  - the size class from the largest extent of the rest box; the unit from a part named like one serving
@@ -293,7 +293,7 @@ function infer(fig: Figure): RuleFacts {
   const rideable = !creature ? wheels && (stand || seat) : fig.rig === 'quad' && fig.heightM >= 1.2;
   if (rideable) flags.add('rideable');
   if (seat && !rideable && !creature) flags.add('sittable');
-  if (small && !creature) flags.add('holdable');
+  if ((small || heldByGirth(box)) && !creature) flags.add('holdable');
   const wearVol = vols.filter((x) => {
     const k = kindOf(x.part);
     return k && familyOf(k) === 'wear';
@@ -336,6 +336,18 @@ function infer(fig: Figure): RuleFacts {
   };
   const building = !creature && any(BUILDINGS);
   return { props, volumes: vols.map((x) => ({ part: x.part, vol: x.vol, mat: x.mat ?? main })), box, building };
+}
+
+/** How thick a long thing may be and still go in a hand (its girth: the middle one of its three sides), and how
+ *  long it may be: a spear, a broom, a cane, a whip or a stick is held by its middle or its handle, whatever its
+ *  length. */
+export const HAND_GIRTH_M = 0.45;
+export const HAND_LENGTH_M = 2.6;
+/** Whether a box (metres) is a long thin thing a hand closes round: its girth no more than HAND_GIRTH_M, its
+ *  length no more than HAND_LENGTH_M. */
+export function heldByGirth(box: readonly number[]): boolean {
+  const s = [...box].sort((a, b) => a - b);
+  return s[1] <= HAND_GIRTH_M && s[2] <= HAND_LENGTH_M;
 }
 
 /** Hollow things weigh 0.3 of their solid volume: containers, vehicles, appliances, buildings. */

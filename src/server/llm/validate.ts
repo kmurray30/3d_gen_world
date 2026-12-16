@@ -26,6 +26,7 @@ import { guarded } from '../../shared/program/bind';
 import { structureNamed } from '../../shared/program/rel';
 import { ANCHOR_REF, anchorsOf, isAnchorType, parseAnchorRef, resolveIn, type AnchorRef, type AnchorSet, type FigAnchor } from '../../shared/figure/anchors';
 import { figureFor } from '../../shared/figure/items';
+import { isPartKind, lexiconKind } from '../../shared/figure/kinds';
 import type { Figure } from '../../shared/figure/types';
 import { structureAnchors } from '../../shared/structure/anchors';
 import { movers, pieceNames } from '../../shared/structure/joints';
@@ -119,6 +120,8 @@ const PART_OF_ID = new Set(['operate', 'pose', 'detach', 'reattach']);
  */
 export function spellRefs(raw: unknown, fixed: string[]): unknown {
   const fix = (v: string): string => {
+    const k = kindRef(v);
+    if (k) return k;
     if (ANCHOR_REF.test(v)) return v;
     const t = v.trim();
     let m = /^([A-Za-z0-9_]{1,64})\s*@\s*([A-Za-z0-9_]{1,40})(:[lrc])?$/.exec(t);
@@ -166,6 +169,23 @@ export function spellRefs(raw: unknown, fixed: string[]): unknown {
     return o;
   };
   return walk(raw);
+}
+
+/**
+ * A part by kind written with a word the kinds lexicon reads rather than the kind itself, or with its side run on:
+ * `baby_1%armR` is `baby_1%upper_arm:r`, `man_1%arm_l` is `man_1%upper_arm:l`, `dog_1%paw` is `dog_1%foot`. A word
+ * that is no kind at all (`cheese_1%slice`) is the part of that name, `cheese_1.slice`. Null when the reference
+ * is not `role%word` or is fine as it is.
+ */
+export function kindRef(v: string): string | null {
+  // a side is a capital run on (armR) or a letter after _ or : (arm_l, arm:r)
+  const m = /^\s*([A-Za-z0-9_]{1,64})%([A-Za-z_]{2,24}?)(?:([LRC])|[_:]([lrcLRC]))?(\.[a-z]{2,8})?\s*$/.exec(v);
+  if (!m || (ANCHOR_REF.test(v) && parseAnchorRef(v))) return null;
+  const [, role, word, cap, low, sub] = m;
+  const side = cap ?? low;
+  const kind = isPartKind(word.toLowerCase()) ? word.toLowerCase() : lexiconKind(word);
+  const out = kind ? `${role}%${kind}${side ? `:${side.toLowerCase()}` : ''}${sub ?? ''}` : `${role}.${word}${side ?? ''}`;
+  return ANCHOR_REF.test(out) && parseAnchorRef(out) ? out : null;
 }
 
 /** The raw value at a schema issue's path, to show what was wrong. */

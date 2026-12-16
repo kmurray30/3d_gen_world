@@ -27,7 +27,9 @@ export class Idle {
   constructor(private readonly engine: Engine) {}
 
   private living(e: Entity): boolean {
-    return (e.kind === 'animal' || e.kind === 'human' || e.kind === 'humanoid') && !e.hidden && !e.parent && this.engine.world.onGround(e);
+    // one knocked out, asleep or frozen stays where it lies
+    const down = e.state.knocked_out === true || e.state.asleep === true || e.state.frozen === true;
+    return (e.kind === 'animal' || e.kind === 'human' || e.kind === 'humanoid') && !down && !e.hidden && !e.parent && this.engine.world.onGround(e);
   }
 
   tick(): void {

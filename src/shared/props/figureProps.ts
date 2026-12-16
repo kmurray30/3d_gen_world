@@ -14,7 +14,7 @@ import type { Figure } from '../figure/types';
 import { figureFor, getFigure } from '../figure/items';
 import { setTraitSource, type AnchorTraits } from '../figure/anchors';
 import { thingProps } from '../structure/anchors';
-import { baseWord, defaultMass, ruleFacts } from './infer';
+import { baseWord, defaultMass, heldByGirth, ruleFacts } from './infer';
 import { PropsOverrideSchema, PropsSchema, sizeClass, sortFlags, type Flag, type Props, type PropsOverride } from './schema';
 import gen from './props.gen.json';
 import overrides from './props.overrides.json';
@@ -99,6 +99,11 @@ function merge(fig: Figure, word: string): Props {
     for (const f of drop ?? []) flags.delete(f);
     out.flags = sortFlags(flags);
   }
+  // a small creature is picked up like a thing (a cat, a snake, a baby): one no thicker than a person's arms go
+  // round, or a person-shaped one shorter than a child; whether it is light enough is the lifter's (canLift)
+  if (out.flags.includes('alive') && !out.flags.includes('holdable') && !o?.drop?.includes('holdable') && smallCreature(fig, facts.box)) {
+    out.flags = sortFlags(new Set<Flag>([...out.flags, 'holdable']));
+  }
   for (const k of ['parts', 'unit', 'becomes', 'emits', 'mass', 'conf'] as const) if (out[k] === undefined) delete out[k];
   // an empty map or list (a hand edit clearing the batch's) is none
   if (out.parts && !Object.keys(out.parts).length) delete out.parts;
@@ -106,6 +111,16 @@ function merge(fig: Figure, word: string): Props {
   if (out.emits && !out.emits.length) delete out.emits;
   if (out.mass === undefined) out.mass = defaultMass(fig, out);
   return out;
+}
+
+/** How thick a creature may be to be picked up (the middle one of its sides, metres), and how tall a person-shaped
+ *  one (a baby, a doll, a fairy; not a girl, who is carried another way). */
+export const CREATURE_GIRTH_M = 1;
+export const CREATURE_BIPED_M = 1;
+function smallCreature(fig: Figure, box: readonly number[]): boolean {
+  if (fig.rig === 'biped') return fig.heightM < CREATURE_BIPED_M;
+  const s = [...box].sort((a, b) => a - b);
+  return s[1] < CREATURE_GIRTH_M;
 }
 
 const byFigure = new WeakMap<Figure, Props>();
@@ -128,14 +143,15 @@ export function propsForFigure(fig: Figure): Props {
 /** Flags a unit cannot keep from its owner: they belong to the owner's shape (its seat, its wheels, its rim). */
 const SHAPE_FLAGS = new Set<Flag>(['container', 'openable', 'sittable', 'rideable', 'climbable', 'wearable', 'rollable']);
 
-/** A unit's props: its owner's (material, flags, becomes, emits) with its own size class and mass. */
+/** A unit's props: its owner's (material, flags, becomes, emits) with its own size class and mass. A piece that
+ *  came off a creature (a head, an arm, a tail) is no longer alive: a thing to pick up like any other. */
 function unitProps(piece: Figure, ownerKey: string): Props {
   const owner = getFigure(ownerKey);
   const of = owner ? propsForFigure(owner) : merge(piece, baseWord(ownerKey));
   const facts = ruleFacts(piece);
   const size = sizeClass(Math.max(...facts.box));
-  const flags = new Set<Flag>(of.flags.filter((f) => !SHAPE_FLAGS.has(f)));
-  if ((size === 'tiny' || size === 'small') && !flags.has('alive')) flags.add('holdable');
+  const flags = new Set<Flag>(of.flags.filter((f) => !SHAPE_FLAGS.has(f) && f !== 'alive' && f !== 'holdable'));
+  if (size === 'tiny' || size === 'small' || heldByGirth(facts.box)) flags.add('holdable');
   const out: Props = { mat: of.mat, flags: sortFlags(flags), size };
   if (of.parts) {
     const own = new Set(piece.parts.map((p) => p.name));
@@ -144,8 +160,17 @@ function unitProps(piece: Figure, ownerKey: string): Props {
   }
   if (of.becomes) out.becomes = of.becomes;
   if (of.emits) out.emits = of.emits;
-  // a slice is solid, whatever its owner's fill
-  out.mass = defaultMass(piece, { ...out, flags: out.flags.filter((f) => f !== 'electric') }, false);
+  // a slice is solid, whatever its owner's fill; a piece of a thing whose real mass is known (a man's 78 kg, not
+  // the 180 his part volumes come to) weighs its share of that, and a creature's piece (a cartoon head is big) at
+  // most its box's share of its owner's box
+  let mass = defaultMass(piece, { ...out, flags: out.flags.filter((f) => f !== 'electric') }, false);
+  const whole = owner ? defaultMass(owner, of) : 0;
+  if (owner && of.mass !== undefined && whole > of.mass) mass *= of.mass / whole;
+  if (owner && of.mass !== undefined && of.flags.includes('alive')) {
+    const vol = (b: readonly number[]) => Math.max(1e-9, b[0] * b[1] * b[2]);
+    mass = Math.min(mass, of.mass * Math.min(1, vol(facts.box) / vol(ruleFacts(owner).box)));
+  }
+  out.mass = Math.max(1e-4, Math.round(mass * 1e4) / 1e4);
   return out;
 }
 
