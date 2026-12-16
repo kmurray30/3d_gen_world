@@ -1,17 +1,26 @@
 import type { Entity, Vec3 } from '../types';
-import type { AnimAction, EffectAction, MoveAction, OperateAction, PoseAction, ReattachAction, RemoveAction, ResolvedAction, ResolvedBuild, ResolvedDetach, ResolvedSet, ResolvedSpawn, SayAction } from '../schema';
+import type { AnimAction, EffectAction, MoveAction, OperateAction, PoseAction, ReattachAction, RemoveAction, ResolvedAction, ResolvedBuild, ResolvedDetach, ResolvedSet, ResolvedSpawn, SayAction, WordResolution } from '../schema';
 import type { Anchor, PartPose } from '../types';
+import type { Figure } from '../figure/types';
 import { figureOfEntity, isSolidFigure, topPoint } from './transform';
-import { AnchorError, anchorsStrict, parseAnchorRef, resolveAnchor, v1AnchorName, type AnchorType, type FigAnchor } from '../figure/anchors';
-import { findPart, restFacing } from '../figure/pose';
+import { AnchorError, anchorRest, anchorsOf, anchorsStrict, parseAnchorRef, resolveAnchor, v1AnchorName, type AnchorType, type FigAnchor } from '../figure/anchors';
+import { findPart, framesOf, restFacing, subtree, toWorldAxes } from '../figure/pose';
 import { principalExtents } from '../props/units';
+import { canonicalCompare, partKinds, restGeometry } from '../figure/kinds';
+import { I3, apply, euler, transpose } from '../figure/math';
+import type { Place2, Step2, StepOf } from '../program/schema';
+import { MAX_BOUND_STEPS } from '../program/bind';
+import { anchorNamed, entitiesOf, evalCond, extentsOf, fitsAt, frameToWorld, freeFor, lenOf, partsCentre, pointOf, pointRef, resolveRef, type Target } from '../program/rel';
+import { CallTask, EachTask, IfTask, UseTask } from './subscript';
+import { startReach, type ReachArgs } from './reach-stub';
+import type { Cause } from './codes';
 import { GESTURE_SECONDS, isGesture } from '../gestures';
-import { DEG, clamp, dir2, easeIn, easeInOut, easeOut, easeOutBack, lerp } from './math';
+import { DEG, clamp, dir2, easeIn, easeInOut, easeOut, easeOutBack, lerp, rotateY } from './math';
 import { bodyHeight, footprintRadius, renderHeight, massClassFor } from './sizing';
 import { DIST_M, resolveOverlap, resolvePlace, stopAtEdge, supportAt, walkSurfaceAt } from './place';
 import { faceViewer, flipFor, lerpAngle, visibleYaw, yawAlong } from './facing';
 import { structureEntity } from '../structure/entity';
-import type { Channel, Script, Task } from './scheduler';
+import type { AnyAction, Channel, Script, Task } from './scheduler';
 import type { Engine } from './index';
 
 const SPEED_M: Record<NonNullable<MoveAction['speed']>, number> = { slow: 0.7, walk: 1.4, run: 4, fly: 3, instant: Infinity };
@@ -1020,7 +1029,10 @@ function effectTask(action: EffectAction, engine: Engine): Task {
   );
 }
 
-export function makeTasks(action: ResolvedAction, _script: Script, engine: Engine): Task[] {
+export function makeTasks(any: AnyAction, _script: Script, engine: Engine): Task[] {
+  // a bound program's steps (v2) have tasks of their own
+  if (_script.lang === 2) return makeTasks2(any as Step2, _script, engine);
+  const action = any as ResolvedAction;
   switch (action.op) {
     case 'spawn':
       return [new SpawnTask(action as ResolvedSpawn, engine)];
@@ -1090,3 +1102,1124 @@ export function makeTasks(action: ResolvedAction, _script: Script, engine: Engin
 
 export { Tween, WaitTask };
 export const _test = { SPEED_M, DEG, dir2 };
+
+/* =================================================================================================================
+ * v2 steps (design §3.5, §3.8): a bound program's steps. Names are looked up in the running script when each step
+ * starts (program/rel.ts). An `Id` field runs the step once per entity it names, together: each member of a `many`
+ * role, every occupant of an anchor reference (none: EMPTY). Measures become metres when their task starts, at the
+ * entity's scale then. Tasks that act on a part find it in `resolve()`, so channels are claimed on resolved parts.
+ * ============================================================================================================== */
+
+/** A timed emitter a step registered (§3.8 EmitTask): the 1d kernel reads these; nothing here simulates heat. */
+export interface EmitRecord {
+  id: string;
+  event: StepOf<'emit'>['event'];
+  /** The anchor it emits from, by canonical name (none: the whole thing). */
+  at?: string;
+  temp?: number;
+  power?: number;
+  /** Engine time it stops. */
+  until: number;
+  cause: Cause;
+}
+
+/** Words that turn a mover on or off, as `operate` reads them (the same as Engine.operateFigure's). */
+const OP_ON = ['open', 'on', 'start', 'go', 'run', 'spin', 'out', 'lit', 'light', 'extend', 'pull', 'unlock'];
+const OP_OFF = ['close', 'closed', 'shut', 'off', 'stop', 'in', 'dark', 'retract', 'push', 'lock'];
+const OP_UP = ['up', 'raise', 'lift'];
+const OP_DOWN = ['down', 'lower'];
+/** Primary grips by the kind of what they open (§3.5 `pick … primary`). */
+const PRIMARY_KINDS = ['door', 'lid', 'hatch', 'drawer', 'gate', 'flap', 'curtain', 'zip'];
+
+/**
+ * MERGE: engine/wheels.ts's turnWheels(engine, entity, metres) turns a thing's wheels by the distance it rolled
+ * (§7.5). This is its one call site in v2 motion (move and roll); a no-op until it lands.
+ */
+function wheelsRolled(_engine: Engine, _e: Entity, _metres: number): void {}
+
+/** A part's pose written back, dropped when it is at rest. */
+function writePartPose(e: Entity, part: string, p: PartPose): void {
+  const rest = (v?: Vec3) => !v || (Math.abs(v[0]) < 1e-6 && Math.abs(v[1]) < 1e-6 && Math.abs(v[2]) < 1e-6);
+  const out: PartPose = {};
+  if (!rest(p.r)) out.r = p.r;
+  if (!rest(p.t)) out.t = p.t;
+  if (p.s !== undefined && Math.abs(p.s - 1) > 1e-6) out.s = p.s;
+  if (!rest(p.w)) out.w = p.w;
+  if (Object.keys(out).length) {
+    e.pose ??= {};
+    e.pose[part] = out;
+  } else if (e.pose) {
+    delete e.pose[part];
+    if (!Object.keys(e.pose).length) delete e.pose;
+  }
+}
+const lerpV = (a: Vec3 | undefined, b: Vec3 | undefined, k: number): Vec3 => {
+  const p = a ?? [0, 0, 0], q = b ?? [0, 0, 0];
+  return [p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k, p[2] + (q[2] - p[2]) * k];
+};
+const axisVec = (ax: 'x' | 'y' | 'z', k: number): Vec3 => [ax === 'x' ? k : 0, ax === 'y' ? k : 0, ax === 'z' ? k : 0];
+
+/** The entity a program's spawns and detaches are named after: its `self`, else the command's actor. */
+function selfOf(script: Script): string {
+  const b = script.lookup('self');
+  return (b?.k === 'ent' ? b.ids[0] : undefined) ?? script.root.cause.actor ?? 'thing';
+}
+
+/** Bind a spawned or detached thing's ref in the program's scope, and keep it for the thing's later clicks. */
+function bindRef(script: Script, ref: string, id: string): void {
+  let s = script;
+  while (s.parent && !s.scope) s = s.parent;
+  s.vars.set(ref, { k: 'ent', ids: [id] });
+  s.refs?.set(ref, id);
+}
+
+/** The entities an `Id` field names now (§3.2); warns when it names nothing, or EMPTY when nobody is there. */
+function idsOf(engine: Engine, script: Script, ref: string, op: string, first = false, player = false): string[] {
+  const got = entitiesOf(engine, script, ref, first);
+  if ('error' in got) {
+    engine.warn(got.error.code, `${op}: ${got.error.msg}`);
+    return [];
+  }
+  if (!got.ids.length && got.occupants) engine.warn('EMPTY', `${op} on ${ref}: nobody is there`);
+  return player ? got.ids : got.ids.filter((id) => id !== 'player');
+}
+
+/** The nearest v1 distance word to a length (v1 places take words). */
+function distWord(m: number): NonNullable<MoveAction['to']['dist']> {
+  const words = Object.entries(DIST_M) as Array<[NonNullable<MoveAction['to']['dist']>, number]>;
+  return words.reduce((a, b) => (Math.abs(b[1] - m) < Math.abs(a[1] - m) ? b : a))[0];
+}
+
+/** A v2 relation place as a v1 place (whose `of` is an entity id). */
+function v1Place(engine: Engine, script: Script, p: Extract<Place2, { rel: string }>): MoveAction['to'] | null {
+  let of = 'player';
+  if (p.of !== undefined) {
+    const ids = idsOf(engine, script, p.of, 'place', true, true);
+    if (!ids.length) return null;
+    of = ids[0];
+  }
+  const dist = typeof p.dist === 'string' ? p.dist : p.dist !== undefined ? distWord(lenOf(engine, script, p.dist, of === 'player' ? null : { k: 'ent', id: of })) : undefined;
+  return { rel: p.rel, of, ...(dist ? { dist } : {}), height: p.height ?? 'ground' };
+}
+
+/** A place's anchor, else the first of its `alt` that resolves (ANCHOR_MISSING when none does, §3.7). */
+function placeTarget(engine: Engine, script: Script, p: Extract<Place2, { anchor: string }>, what: string): Target | null {
+  for (const ref of [p.anchor, ...(p.alt ?? [])]) {
+    const res = resolveRef(engine, script, ref, 'point');
+    if (res.ok && res.targets.length === 1) return res.targets[0];
+    if (!p.alt?.length && !res.ok) {
+      engine.warn(res.code, `${what}: ${res.msg}`);
+      return null;
+    }
+  }
+  engine.warn('ANCHOR_MISSING', `${what}: none of ${[p.anchor, ...(p.alt ?? [])].join(', ')} is there`);
+  return null;
+}
+
+const SIDE_DIR: Record<NonNullable<Extract<Place2, { anchor: string }>['side']>, Vec3> = { front: [0, 0, 1], back: [0, 0, -1], left: [1, 0, 0], right: [-1, 0, 0], above: [0, 1, 0] };
+
+/** Where an anchor place is now: the anchor's point, moved by `side` to `dist` beyond its host box. */
+function placeAt(engine: Engine, script: Script, t: Target, p: Extract<Place2, { anchor: string }>): Vec3 | null {
+  const pt = pointOf(engine, t);
+  if (!pt) return null;
+  if (!p.side) return pt.at;
+  const host = t.k === 'player' ? undefined : engine.world.get(t.id);
+  const dir = host ? frameToWorld(host, SIDE_DIR[p.side]) : SIDE_DIR[p.side];
+  const x = extentsOf(engine, t);
+  const half = !x ? 0 : p.side === 'above' ? x.h / 2 : p.side === 'left' || p.side === 'right' ? x.w / 2 : x.d / 2;
+  const d = half + (p.dist !== undefined ? lenOf(engine, script, p.dist, t) : 0);
+  return [pt.at[0] + dir[0] * d, pt.at[1] + dir[1] * d, pt.at[2] + dir[2] * d];
+}
+
+/** The part a part-field target means: a part (a kind's group), an anchor's host part. */
+function partsOfTarget(t: Target): string[] {
+  if (t.k === 'part') return t.parts;
+  if (t.k === 'anchor' && t.a.on) return [t.a.on];
+  return [];
+}
+
+/** A v2 move (§3.5): to an anchor place (re-read as it moves), or by an offset in the mover's own frame; arrives on
+ *  the 3D distance, over `dur` or at its speed; `arc` flies a parabola peaking 0.25 × the distance up. */
+class Move2Task extends BaseTask {
+  private e!: Entity;
+  private from: Vec3 = [0, 0, 0];
+  private dest: Vec3 = [0, 0, 0];
+  private target: Target | null = null;
+  private dur = 0;
+  private t = 0;
+  private phase = 0;
+  private peak = 0;
+  private style: NonNullable<StepOf<'move'>['style']> = 'walk';
+  private last: Vec3 = [0, 0, 0];
+  constructor(
+    private readonly step: StepOf<'move'>,
+    id: string,
+    private readonly script: Script,
+    private readonly engine: Engine,
+    private readonly keepYaw: boolean,
+  ) {
+    super(step.delay ?? 0);
+    this.entity = id;
+    this.channel = 'xz';
+  }
+  claims = [] as Array<{ entity: string; channel: Channel }>;
+  resolve(): boolean {
+    this.claims = [{ entity: this.entity!, channel: 'y' }];
+    return true;
+  }
+  start(): boolean {
+    const w = this.engine.world;
+    const e = w.get(this.entity!);
+    if (!e) return false;
+    this.e = e;
+    const living = e.kind === 'animal' || e.kind === 'human' || e.kind === 'humanoid';
+    this.style = this.step.style ?? (living ? 'walk' : 'slide');
+    let speed = this.step.speed ? SPEED_M[this.step.speed] : e.kind === 'animal' ? 2.2 : living ? 1.4 : 2.5;
+    if ((this.style === 'fly' || this.style === 'arc') && !this.step.speed) speed = 3;
+    w.detach(e.id);
+    this.from = [...e.pos];
+    const self: Target = { k: 'ent', id: e.id };
+    if (this.step.by) {
+      const off = this.step.by.map((l) => lenOf(this.engine, this.script, l, self)) as Vec3;
+      const o = frameToWorld(e, off);
+      this.dest = [this.from[0] + o[0], this.from[1] + o[1], this.from[2] + o[2]];
+    } else if (this.step.to && 'rel' in this.step.to) {
+      const place = v1Place(this.engine, this.script, this.step.to);
+      if (!place) return false;
+      this.dest = resolvePlace(place, w, { id: e.id, radius: footprintRadius(e), heightM: renderHeight(e) }, this.engine.rngFor('move', e.id)).pos;
+    } else if (this.step.to) {
+      this.target = placeTarget(this.engine, this.script, this.step.to, `move ${e.id}`);
+      const at = this.target ? placeAt(this.engine, this.script, this.target, this.step.to) : null;
+      if (!at) return false;
+      this.dest = at;
+    }
+    const dist = Math.hypot(this.dest[0] - this.from[0], this.dest[1] - this.from[1], this.dest[2] - this.from[2]);
+    this.dur = this.step.dur ?? (speed === Infinity ? 0 : dist / speed);
+    if (this.style === 'arc') this.peak = 0.25 * dist;
+    this.last = [...this.from];
+    w.trans(e.id).walk = this.keepYaw ? 'keep' : 'face';
+    if (this.dur <= 1e-6) {
+      e.pos = [...this.dest];
+      this.finish();
+      return false;
+    }
+    return true;
+  }
+  update(dt: number): boolean {
+    const e = this.e;
+    const w = this.engine.world;
+    if (!w.has(e.id)) return true;
+    if (this.target && this.step.to && 'anchor' in this.step.to) {
+      const at = placeAt(this.engine, this.script, this.target, this.step.to);
+      if (at) this.dest = at;
+    }
+    this.t += dt;
+    const k = Math.min(1, this.t / this.dur);
+    const p: Vec3 = [this.from[0] + (this.dest[0] - this.from[0]) * k, this.from[1] + (this.dest[1] - this.from[1]) * k, this.from[2] + (this.dest[2] - this.from[2]) * k];
+    if (this.style === 'arc') p[1] += 4 * this.peak * k * (1 - k);
+    const dx = this.dest[0] - this.from[0], dz = this.dest[2] - this.from[2];
+    const flat = Math.hypot(dx, dz);
+    if (flat > 0.02 && !this.keepYaw && isSolidFigure(e)) {
+      const fig = figureOfEntity(e)!;
+      const heading = (Math.atan2(dx, dz) * 180) / Math.PI;
+      e.yaw = wrapYaw(fig.view === 'side' ? heading + 90 : heading);
+      e.flip = false;
+    }
+    wheelsRolled(this.engine, e, Math.hypot(p[0] - this.last[0], p[2] - this.last[2]));
+    this.last = [...p];
+    e.pos = p;
+    const tr = w.trans(e.id);
+    this.phase += dt;
+    const h = bodyHeight(e);
+    if (this.style === 'walk') tr.ofs[1] = Math.abs(Math.sin(this.phase * 9)) * Math.min(0.08, h * 0.05);
+    else if (this.style === 'hop') tr.ofs[1] = Math.abs(Math.sin(this.phase * 6)) * Math.min(0.5, h * 0.6);
+    else if (this.style === 'fly') tr.ofs[1] = Math.sin(this.phase * 3) * 0.08 * h;
+    if (k < 1) return false;
+    this.finish();
+    return true;
+  }
+  private finish(): void {
+    const e = this.e;
+    const w = this.engine.world;
+    const tr = w.trans(e.id);
+    tr.ofs[1] = 0;
+    tr.sq = 1;
+    delete tr.walk;
+    // an item arriving at a hand (or chest, or mouth) reserved for it is caught there (§1.8, §10 example 9)
+    const to = this.target && this.target.k !== 'player' ? this.target.id : null;
+    const held = to ? this.engine.occupancy.reservationsOf(e.id).find((r) => r.entity === to && ['hand', 'chest', 'mouth'].includes(anchorNamed(w.get(to)!, r.anchor)?.type ?? '')) : undefined;
+    if (held && w.attach(e.id, held.entity, `@${held.anchor}`)) this.engine.emit({ type: 'attach', id: e.id, to: held.entity });
+    // a landing just above the ground lands on it; "just" is relative, so a tiny fairy can float two centimetres
+    else if (w.heightAboveGround(e) <= Math.min(0.05, 0.1 * e.heightM * e.scale)) e.pos[1] = w.ground(e.pos[0], e.pos[2]);
+    if (this.step.face) {
+      const f = idsOf(this.engine, this.script, this.step.face, 'move face', true, true)[0];
+      if (f) this.engine.faceOnce(e, f);
+    }
+    this.engine.emit({ type: 'arrive', id: e.id, ...(to ? { target: to } : {}) });
+  }
+  cancel(): void {
+    if (!this.e) return;
+    const tr = this.engine.world.trans(this.e.id);
+    tr.ofs[1] = 0;
+    tr.sq = 1;
+    delete tr.walk;
+  }
+}
+
+/** `roll` (§3.5, §3.8): along the thing's facing by a signed distance, or to a place, keeping its facing. */
+class RollTask extends BaseTask {
+  private e!: Entity;
+  private from: Vec3 = [0, 0, 0];
+  private dest: Vec3 = [0, 0, 0];
+  private dur = 0;
+  private t = 0;
+  private sign = 1;
+  private done = 0;
+  private dist = 0;
+  constructor(
+    private readonly step: StepOf<'roll'>,
+    id: string,
+    private readonly script: Script,
+    private readonly engine: Engine,
+  ) {
+    super(step.delay ?? 0);
+    this.entity = id;
+    this.channel = 'xz';
+  }
+  start(): boolean {
+    const w = this.engine.world;
+    const e = w.get(this.entity!);
+    if (!e) return false;
+    this.e = e;
+    w.detach(e.id);
+    this.from = [...e.pos];
+    if (this.step.to) {
+      let at: Vec3 | null = null;
+      if ('rel' in this.step.to) {
+        const place = v1Place(this.engine, this.script, this.step.to);
+        if (place) at = resolvePlace(place, w, { id: e.id, radius: footprintRadius(e), heightM: renderHeight(e) }, this.engine.rngFor('roll', e.id)).pos;
+      } else {
+        const t = placeTarget(this.engine, this.script, this.step.to, `roll ${e.id}`);
+        at = t ? placeAt(this.engine, this.script, t, this.step.to) : null;
+      }
+      if (!at) return false;
+      this.dest = [at[0], 0, at[2]];
+      const f = frameToWorld(e, [0, 0, 1]);
+      this.sign = (this.dest[0] - this.from[0]) * f[0] + (this.dest[2] - this.from[2]) * f[2] < 0 ? -1 : 1;
+    } else {
+      const d = this.step.by !== undefined ? lenOf(this.engine, this.script, this.step.by, { k: 'ent', id: e.id }) : 0;
+      const f = frameToWorld(e, [0, 0, 1]);
+      const l = Math.hypot(f[0], f[2]) || 1;
+      this.dest = [this.from[0] + (f[0] / l) * d, 0, this.from[2] + (f[2] / l) * d];
+      this.sign = d < 0 ? -1 : 1;
+    }
+    this.dist = Math.hypot(this.dest[0] - this.from[0], this.dest[2] - this.from[2]);
+    const speed = this.step.speed ? SPEED_M[this.step.speed] : 1.4;
+    this.dur = speed === Infinity ? 0 : this.dist / speed;
+    if (this.dur <= 1e-6) {
+      this.place(1);
+      return false;
+    }
+    return true;
+  }
+  private place(k: number): void {
+    const e = this.e;
+    const w = this.engine.world;
+    const x = this.from[0] + (this.dest[0] - this.from[0]) * k;
+    const z = this.from[2] + (this.dest[2] - this.from[2]) * k;
+    const onGround = Math.abs(this.from[1] - w.ground(this.from[0], this.from[2])) < 0.05;
+    e.pos = [x, onGround ? w.ground(x, z) : this.from[1], z];
+    const rolled = this.dist * k;
+    wheelsRolled(this.engine, e, this.sign * (rolled - this.done));
+    this.done = rolled;
+  }
+  update(dt: number): boolean {
+    if (!this.engine.world.has(this.e.id)) return true;
+    this.t += dt;
+    const k = Math.min(1, this.t / this.dur);
+    this.place(easeInOut(k));
+    if (k < 1) return false;
+    this.engine.emit({ type: 'arrive', id: this.e.id });
+    return true;
+  }
+}
+
+/** `emit` (§3.8): registers a timed emitter for the kernel (1d) for `dur` seconds. */
+class EmitTask extends BaseTask {
+  private rec: EmitRecord | null = null;
+  private t = 0;
+  private readonly dur: number;
+  constructor(
+    private readonly step: StepOf<'emit'>,
+    id: string,
+    private readonly script: Script,
+    private readonly engine: Engine,
+  ) {
+    super(step.delay ?? 0);
+    this.entity = id;
+    this.dur = step.dur ?? 1;
+  }
+  start(): boolean {
+    const e = this.engine.world.get(this.entity!);
+    if (!e) return false;
+    let at: string | undefined;
+    if (this.step.at) {
+      const t = pointRef(this.engine, this.script, this.step.at, `emit ${e.id}`);
+      if (!t) return false;
+      if (t.k === 'anchor') at = t.a.name;
+    }
+    this.rec = { id: e.id, event: this.step.event, ...(at ? { at } : {}), ...(this.step.temp !== undefined ? { temp: this.step.temp } : {}), ...(this.step.power !== undefined ? { power: this.step.power } : {}), until: this.engine.time + this.dur, cause: this.engine.cause() };
+    this.engine.emitters.push(this.rec);
+    return true;
+  }
+  update(dt: number): boolean {
+    this.t += dt;
+    if (this.t < this.dur && this.engine.world.has(this.entity!)) return false;
+    this.cancel();
+    return true;
+  }
+  cancel(): void {
+    const i = this.rec ? this.engine.emitters.indexOf(this.rec) : -1;
+    if (i >= 0) this.engine.emitters.splice(i, 1);
+    this.rec = null;
+  }
+}
+
+/**
+ * `pick` (§3.5): names one anchor of a set when its step starts, and finishes in the same tick. `nearest` and
+ * `farthest` measure from `to`; `free` takes the first free one; `primary` keeps the grips on a role hint's mover
+ * or host part, else ranks grips by what they open (door > lid > hatch > drawer > gate > flap > curtain > zip),
+ * then nearest. Ties within 1 mm go to canonical order (lowest x, then z, then y), never to names.
+ */
+class PickTask extends BaseTask {
+  constructor(
+    private readonly step: StepOf<'pick'>,
+    private readonly script: Script,
+    private readonly engine: Engine,
+  ) {
+    super(0);
+  }
+  start(): boolean {
+    const engine = this.engine;
+    const res = resolveRef(engine, this.script, this.step.from, 'set');
+    const what = `pick ${this.step.as}`;
+    if (!res.ok) {
+      engine.warn(res.code, `${what}: ${res.msg}`);
+      return false;
+    }
+    let list = res.targets.filter((t): t is Extract<Target, { k: 'anchor' }> => t.k === 'anchor');
+    if (!list.length) {
+      engine.warn('ANCHOR_MISSING', `${what}: nothing matches ${this.step.from}`);
+      return false;
+    }
+    const w = engine.world;
+    const fromPt = (t: Target) => pointOf(engine, t)?.at ?? [0, 0, 0];
+    let origin: Vec3 | null = null;
+    if (this.step.to) {
+      const t = pointRef(engine, this.script, this.step.to, what);
+      origin = t ? (pointOf(engine, t)?.at ?? null) : null;
+    } else {
+      const self = selfOf(this.script);
+      const s = w.get(self);
+      origin = s ? w.worldPos(s) : null;
+    }
+    const distOf = (t: Target) => {
+      const p = fromPt(t);
+      return origin ? Math.hypot(p[0] - origin[0], p[1] - origin[1], p[2] - origin[2]) : 0;
+    };
+    /** canonical order: the anchor's point in its owner's frame (figure space at rest, or structure-local) */
+    const canon = (t: Extract<Target, { k: 'anchor' }>): Vec3 => {
+      const e = w.get(t.id);
+      if (!e || e.structure) return [...t.a.u];
+      const fig = figureOfEntity(e);
+      return fig ? anchorRest(fig, t.a) : [...t.a.u];
+    };
+    const tieThen = (d: (t: Extract<Target, { k: 'anchor' }>) => number) => (a: Extract<Target, { k: 'anchor' }>, b: Extract<Target, { k: 'anchor' }>) => {
+      const x = d(a) - d(b);
+      return Math.abs(x) > 1e-3 ? x : canonicalCompare(canon(a), canon(b));
+    };
+    let pick: Extract<Target, { k: 'anchor' }> | undefined;
+    switch (this.step.by) {
+      case 'nearest':
+        pick = [...list].sort(tieThen(distOf))[0];
+        break;
+      case 'farthest':
+        pick = [...list].sort(tieThen((t) => -distOf(t)))[0];
+        break;
+      case 'free':
+        pick = list.find((t) => freeFor(engine, null, t.id, t.a));
+        break;
+      case 'primary': {
+        const hint = res.hint;
+        if (hint) {
+          const kept = list.filter((t) => this.underHint(t, hint));
+          if (kept.length) list = kept;
+          else engine.warn('ANCHOR_MISSING', `${what}: the hint "${hint}" names no grip; ranking them all`);
+        }
+        const rank = (t: Extract<Target, { k: 'anchor' }>) => {
+          const k = this.openerKind(t);
+          const i = k ? PRIMARY_KINDS.indexOf(k) : -1;
+          return i < 0 ? PRIMARY_KINDS.length : i;
+        };
+        pick = [...list].sort((a, b) => rank(a) - rank(b) || tieThen(distOf)(a, b))[0];
+        break;
+      }
+    }
+    if (!pick) {
+      engine.warn('NO_SLOT', `${what}: none of ${this.step.from} is free`);
+      return false;
+    }
+    this.script.vars.set(this.step.as, { k: 'anchor', ent: pick.id, name: pick.a.name });
+    return false;
+  }
+  update(): boolean {
+    return true;
+  }
+  /** The kind of what a grip opens: its mover's part kind (a structure's door or window). */
+  private openerKind(t: Extract<Target, { k: 'anchor' }>): string | undefined {
+    const e = this.engine.world.get(t.id);
+    if (!e) return undefined;
+    if (e.structure) return /^door/.test(t.a.on) ? 'door' : /^window/.test(t.a.on) ? 'hatch' : /^gate/.test(t.a.on) ? 'gate' : undefined;
+    const fig = figureOfEntity(e);
+    if (!fig) return undefined;
+    const byName = new Map(fig.parts.map((p) => [p.name, p]));
+    const kinds = partKinds(fig);
+    for (let p = byName.get(t.a.on); p; p = p.parent ? byName.get(p.parent) : undefined) {
+      const k = kinds.get(p.name)?.kind;
+      if (k && PRIMARY_KINDS.includes(k)) return k;
+      if (p.mover) return k;
+    }
+    return undefined;
+  }
+  /** Whether a grip is on the mover or host part a hint names (a canonical name, or a part name). */
+  private underHint(t: Extract<Target, { k: 'anchor' }>, hint: string): boolean {
+    if (t.a.name === hint) return true;
+    const e = this.engine.world.get(t.id);
+    if (!e) return false;
+    if (e.structure) return t.a.on === hint;
+    const fig = figureOfEntity(e);
+    if (!fig) return false;
+    const named = anchorsOf(fig).list.find((a) => a.name === hint);
+    const part = named ? named.on : hint;
+    const byName = new Map(fig.parts.map((p) => [p.name, p]));
+    for (let p = byName.get(t.a.on); p; p = p.parent ? byName.get(p.parent) : undefined) if (p.name === part) return true;
+    return false;
+  }
+}
+
+/** One mover an `operate` works: a part with a mover, or a derived mechanism (a button's slider) by its anchor. */
+interface Work {
+  part: string;
+  kind: 'swing' | 'slide' | 'spin' | 'light';
+  ax: 'x' | 'y' | 'z';
+  amount: number;
+  on: boolean;
+}
+
+/** The mover a part-field target belongs to (§3.2): a hinge, slider, spinner or light its own; a grip its hinge's
+ *  or slider's; a part the first mover up its tree. */
+function workOf(fig: Figure, t: Target): Work | null {
+  const byName = new Map(fig.parts.map((p) => [p.name, p]));
+  const startAt = t.k === 'anchor' ? t.a.on : t.k === 'part' ? t.parts[0] : '';
+  for (let p = byName.get(startAt); p; p = p.parent ? byName.get(p.parent) : undefined) {
+    if (!p.mover) continue;
+    const m = p.mover;
+    const ax = m.axis ?? (m.kind === 'slide' || m.kind === 'spin' ? 'z' : 'x');
+    const amount = m.amount ?? (m.kind === 'swing' ? 100 : m.kind === 'spin' ? 720 : m.kind === 'slide' ? 0.3 : 0);
+    return { part: p.name, kind: m.kind, ax, amount, on: !!m.on };
+  }
+  // a mechanism derived on a part with no mover: its anchor's own range or travel (a grip: its hinge's, up its tree)
+  const list = anchorsOf(fig).list;
+  const ups = new Set<string>();
+  for (let p = byName.get(startAt); p; p = p.parent ? byName.get(p.parent) : undefined) ups.add(p.name);
+  const own = t.k === 'anchor' && (t.a.type === 'hinge' || t.a.type === 'slider' || t.a.type === 'spinner') ? t.a : undefined;
+  const a = own ?? list.find((x) => (x.type === 'hinge' || x.type === 'slider') && ups.has(x.on));
+  if (!a?.ax || !a.on) return null;
+  if (a.type === 'hinge' && a.m?.range !== undefined) return { part: a.on, kind: 'swing', ax: a.ax, amount: a.m.range, on: false };
+  if (a.type === 'slider' && a.m?.travel !== undefined) return { part: a.on, kind: 'slide', ax: a.ax, amount: a.m.travel, on: false };
+  if (a.type === 'spinner') return { part: a.on, kind: 'spin', ax: a.ax, amount: 720, on: false };
+  return null;
+}
+
+/**
+ * `operate` (§3.5): works movers to a state word or a fraction (0..1) of their range or travel, over `dur` (default
+ * 0.5 s), in this script (its pose channels are claimed on the resolved parts). A structure's joints are worked by
+ * name (§1.9). `screens: true` lights the screens under a moved lid.
+ */
+class Operate2Task extends BaseTask {
+  private works: Work[] = [];
+  private joints: string[] = [];
+  private poses: Array<{ part: string; from: PartPose; to: PartPose }> = [];
+  private t = 0;
+  private dur = 0.5;
+  constructor(
+    private readonly step: StepOf<'operate'>,
+    id: string,
+    private readonly script: Script,
+    private readonly engine: Engine,
+  ) {
+    super(step.delay ?? 0);
+    this.entity = id;
+  }
+  claims = [] as Array<{ entity: string; channel: Channel }>;
+  resolve(): boolean {
+    const e = this.engine.world.get(this.entity!);
+    if (!e) return false;
+    const fig = e.structure ? null : figureOfEntity(e);
+    for (const ref of Array.isArray(this.step.part) ? this.step.part : [this.step.part]) {
+      const t = pointRefIn(this.engine, this.script, ref, 'part', `operate ${e.id}`);
+      if (!t || t.k === 'player') continue;
+      if (t.id !== e.id) {
+        this.engine.warn('STEP_SKIPPED', `operate ${e.id}: ${ref} is on ${t.id}`);
+        continue;
+      }
+      if (e.structure) {
+        if (t.k === 'anchor') this.joints.push(t.a.on || t.a.name);
+        continue;
+      }
+      const w = fig ? workOf(fig, t) : null;
+      if (!w) {
+        this.engine.warn('ANCHOR_MISSING', `operate ${e.id}: ${ref} moves nothing`);
+        continue;
+      }
+      if (!this.works.some((x) => x.part === w.part)) this.works.push(w);
+    }
+    if (!this.works.length && !this.joints.length) return false;
+    const posed = this.works.filter((w) => w.kind !== 'light').map((w) => w.part);
+    this.channel = posed.length ? `pose:${posed[0]}` : undefined;
+    this.claims = posed.slice(1).map((p) => ({ entity: this.entity!, channel: `pose:${p}` as Channel }));
+    return true;
+  }
+  start(): boolean {
+    const engine = this.engine;
+    const e = engine.world.get(this.entity!);
+    if (!e) return false;
+    const to = this.step.to ?? 'toggle';
+    for (const j of this.joints) engine.operate(e.id, j, typeof to === 'number' ? (to >= 0.5 ? 'open' : 'close') : to);
+    const fig = figureOfEntity(e);
+    const stateOf = (w: Work) => (typeof e.state[`op_${w.part}`] === 'boolean' ? (e.state[`op_${w.part}`] as boolean) : w.on);
+    const current = this.works.every(stateOf);
+    const goesDown = this.works.every((w) => w.amount < 0);
+    let f: number;
+    if (typeof to === 'number') f = to;
+    else {
+      const t = to.toLowerCase();
+      const v = OP_ON.includes(t) ? true : OP_OFF.includes(t) ? false : OP_UP.includes(t) ? !goesDown : OP_DOWN.includes(t) ? goesDown : !current;
+      f = v ? 1 : 0;
+    }
+    const setState = (part: string, v: boolean) => {
+      if (e.state[`op_${part}`] === v) return;
+      e.state[`op_${part}`] = v;
+      engine.emit({ type: 'stateChange', id: e.id, key: `op_${part}`, value: v });
+    };
+    for (const w of this.works) {
+      const start = w.kind === 'swing' ? { r: axisVec(w.ax, w.amount) } : w.kind === 'slide' ? { t: axisVec(w.ax, w.amount) } : w.kind === 'spin' ? { w: axisVec(w.ax, w.amount) } : null;
+      // a part that starts on (open, spinning) is posed so first, so working it moves it from there
+      if (w.on && typeof e.state[`op_${w.part}`] !== 'boolean' && !e.pose?.[w.part] && start) e.pose = { ...(e.pose ?? {}), [w.part]: start };
+      setState(w.part, f >= 0.5);
+      if (this.step.screens && fig) {
+        const kinds = partKinds(fig);
+        for (const p of subtree(fig, w.part)) if (p.name !== w.part && kinds.get(p.name)?.kind === 'screen' && p.mover?.kind === 'light') setState(p.name, f >= 0.5);
+      }
+      if (w.kind === 'light') continue;
+      const from = structuredClone(e.pose?.[w.part] ?? {});
+      const dest: PartPose = { ...from };
+      if (w.kind === 'swing') dest.r = axisVec(w.ax, w.amount * f);
+      else if (w.kind === 'slide') dest.t = axisVec(w.ax, w.amount * f);
+      else dest.w = f > 0 ? axisVec(w.ax, w.amount) : undefined;
+      this.poses.push({ part: w.part, from, to: dest });
+      if (w.kind === 'swing') wrapAtEnd(this.script.root, engine, e.id, `pose:${w.part}`, w.part);
+      engine.emit({ type: 'pose', id: e.id, part: w.part });
+    }
+    this.dur = this.step.dur ?? 0.5;
+    return true;
+  }
+  update(dt: number): boolean {
+    const e = this.engine.world.get(this.entity!);
+    if (!e) return true;
+    this.t += dt;
+    const k = this.dur <= 0 ? 1 : Math.min(1, this.t / this.dur);
+    const s = easeInOut(k);
+    for (const p of this.poses) writePartPose(e, p.part, { r: lerpV(p.from.r, p.to.r, s), t: lerpV(p.from.t, p.to.t, s), s: p.from.s, w: p.to.w });
+    return k >= 1;
+  }
+}
+
+/** A point- or part-field reference's one target (warned when it has none or several). */
+function pointRefIn(engine: Engine, script: Script, ref: string, field: 'point' | 'part', what: string): Target | null {
+  const res = resolveRef(engine, script, ref, field);
+  if (!res.ok) {
+    engine.warn(res.code, `${what}: ${res.msg}`);
+    return null;
+  }
+  if (res.targets.length !== 1) {
+    engine.warn(res.targets.length ? 'ANCHOR_AMBIGUOUS' : 'ANCHOR_MISSING', `${what}: ${ref} matches ${res.targets.length}`);
+    return null;
+  }
+  return res.targets[0];
+}
+
+/**
+ * v2 `pose` (§3.5): a part, or a kind's group (a hat's parts, posed as one rigid body about their combined box),
+ * turns (`rot`, degrees from rest), shifts (`move`: lengths in the entity's frame, or `{to, off}`: its box centre
+ * onto a point), rolls (`roll`: a ball turned by distance ÷ r about the horizontal axis across its motion), sizes
+ * and spins, over `dur`.
+ */
+class Pose2Task extends BaseTask {
+  private parts: string[] = [];
+  private poses: Array<{ part: string; from: PartPose; to: PartPose }> = [];
+  private t = 0;
+  private dur = 0.4;
+  private times = 0;
+  constructor(
+    private readonly step: StepOf<'pose'>,
+    id: string,
+    private readonly script: Script,
+    private readonly engine: Engine,
+  ) {
+    super(step.delay ?? 0);
+    this.entity = id;
+  }
+  claims = [] as Array<{ entity: string; channel: Channel }>;
+  resolve(): boolean {
+    const e = this.engine.world.get(this.entity!);
+    if (!e) return false;
+    const t = pointRefIn(this.engine, this.script, this.step.part, 'part', `pose ${e.id}`);
+    this.parts = t && t.k !== 'player' && t.id === e.id && !e.structure ? partsOfTarget(t) : [];
+    if (!this.parts.length) {
+      if (t) this.engine.warn('ANCHOR_MISSING', `pose ${e.id}: ${this.step.part} is no part of it`);
+      return false;
+    }
+    this.channel = `pose:${this.parts[0]}`;
+    this.claims = this.parts.slice(1).map((p) => ({ entity: e.id, channel: `pose:${p}` as Channel }));
+    return true;
+  }
+  start(): boolean {
+    const engine = this.engine;
+    const e = engine.world.get(this.entity!);
+    const fig = e ? figureOfEntity(e) : null;
+    if (!e || !fig) return false;
+    const st = this.step;
+    const self: Target = { k: 'part', id: e.id, parts: this.parts };
+    const frames = framesOf(e, fig);
+    const byName = new Map(fig.parts.map((p) => [p.name, p]));
+    const parentR = (part: string): number[] => {
+      const par = byName.get(part)?.parent;
+      return par ? (frames.get(par)?.R ?? I3) : I3;
+    };
+    const toFig = (v: Vec3): Vec3 => {
+      // world axes (metres) into figure space
+      const a = restFacing(e, fig) * DEG;
+      const r = rotateY(v, -a);
+      return [r[0] / e.scale, r[1] / e.scale, r[2] / e.scale];
+    };
+    // the shift, in figure space (from where the parts rest, or from where they are for `to`)
+    let shift: Vec3 | null = null;
+    let fromNow = false;
+    if (Array.isArray(st.move)) shift = st.move.map((l) => lenOf(engine, this.script, l, self) / e.scale) as Vec3;
+    else if (st.move) {
+      const tt = pointRefIn(engine, this.script, st.move.to, 'point', `pose ${e.id}`);
+      const p = tt ? pointOf(engine, tt) : null;
+      if (!p) return false;
+      const off = st.move.off ? frameToWorld(e, st.move.off.map((l) => lenOf(engine, this.script, l, self)) as Vec3) : [0, 0, 0];
+      const at = engine.world.worldPos(e);
+      const c = toWorldAxes(e, fig, partsCentre(e, fig, this.parts));
+      shift = toFig([p.at[0] + off[0] - at[0] - c[0], p.at[1] + off[1] - at[1] - c[1], p.at[2] + off[2] - at[2] - c[2]]);
+      fromNow = true;
+    }
+    // a group turns about its combined centre: each joint moves round it (rest rotations are taken as their own)
+    const g = restGeometry(fig);
+    let centre: Vec3 | null = null;
+    if (st.rot && this.parts.length > 1) {
+      let lo: Vec3 = [Infinity, Infinity, Infinity], hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+      for (const p of this.parts) {
+        const b = g.world.get(p);
+        if (!b) continue;
+        lo = [Math.min(lo[0], b.min[0]), Math.min(lo[1], b.min[1]), Math.min(lo[2], b.min[2])];
+        hi = [Math.max(hi[0], b.max[0]), Math.max(hi[1], b.max[1]), Math.max(hi[2], b.max[2])];
+      }
+      centre = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
+    }
+    const r = extentsOf(engine, self)?.r ?? 0;
+    for (const part of this.parts) {
+      const from = structuredClone(e.pose?.[part] ?? {});
+      const to: PartPose = { ...from };
+      const R = parentR(part);
+      const Rt = transpose(R);
+      let t: Vec3 | undefined = from.t;
+      if (shift) {
+        const local = apply(Rt, shift);
+        const base = fromNow ? (from.t ?? [0, 0, 0]) : [0, 0, 0];
+        t = [base[0] + local[0], base[1] + local[1], base[2] + local[2]];
+      } else if (st.move) t = undefined;
+      if (st.rot) {
+        to.r = [...st.rot];
+        if (centre) {
+          const par = byName.get(part)?.parent;
+          const pf = par ? frames.get(par) : undefined;
+          const T = pf?.T ?? [0, 0, 0];
+          const Gp = apply(Rt, [centre[0] - T[0], centre[1] - T[1], centre[2] - T[2]]);
+          const J = byName.get(part)!.at;
+          const d: Vec3 = [J[0] - Gp[0], J[1] - Gp[1], J[2] - Gp[2]];
+          const q = apply(euler(st.rot), d);
+          const extra: Vec3 = [Gp[0] + q[0] - J[0], Gp[1] + q[1] - J[1], Gp[2] + q[2] - J[2]];
+          t = [(t?.[0] ?? 0) + extra[0], (t?.[1] ?? 0) + extra[1], (t?.[2] ?? 0) + extra[2]];
+        }
+      }
+      if (st.roll && shift && r > 0) {
+        // rolls without slipping: distance ÷ r, about the horizontal axis across the motion (in figure space)
+        const k = e.scale / r / DEG;
+        const base = from.r ?? [0, 0, 0];
+        to.r = [(st.rot?.[0] ?? base[0]) + shift[2] * k, st.rot?.[1] ?? base[1], (st.rot?.[2] ?? base[2]) - shift[0] * k];
+      }
+      if (t !== undefined || st.move) to.t = t;
+      if (st.scale !== undefined) to.s = st.scale;
+      if (st.spin) to.w = [...st.spin];
+      if (from.r && to.r) {
+        const back = to.r;
+        from.r = from.r.map((a, i) => (Math.abs(back[i]) < 1e-6 && isWholeTurn(a) ? 0 : a)) as Vec3;
+      }
+      this.poses.push({ part, from, to });
+      wrapAtEnd(this.script.root, engine, e.id, `pose:${part}`, part);
+      engine.emit({ type: 'pose', id: e.id, part });
+    }
+    this.times = st.times ?? 0;
+    this.dur = (st.dur ?? 0.4) * (this.times || 1);
+    return true;
+  }
+  update(dt: number): boolean {
+    const e = this.engine.world.get(this.entity!);
+    if (!e) return true;
+    this.t += dt;
+    const k = this.dur <= 0 ? 1 : Math.min(1, this.t / this.dur);
+    const s = this.times ? 0.5 - 0.5 * Math.cos(2 * Math.PI * k * this.times) : easeInOut(k);
+    for (const p of this.poses) writePartPose(e, p.part, { r: lerpV(p.from.r, p.to.r, s), t: lerpV(p.from.t, p.to.t, s), s: (p.from.s ?? 1) + ((p.to.s ?? 1) - (p.from.s ?? 1)) * s, w: p.to.w });
+    return k >= 1;
+  }
+}
+
+/** v2 `attach` (§3.5): to the target's derived top, or the first free place of `where` that the thing fits (only
+ *  openings test the fit; a name a `use` bound was tested there). NO_SLOT skips it. */
+function attach2Task(step: StepOf<'attach'>, id: string, script: Script, engine: Engine): Task {
+  return new Tween(
+    id,
+    undefined,
+    0,
+    () => undefined,
+    () => {
+      const w = engine.world;
+      const child = w.get(id);
+      const to = idsOf(engine, script, step.to, 'attach to', true)[0];
+      if (!child || !to) {
+        if (child) engine.warn('STEP_SKIPPED', `attach ${id}: its target ${step.to} is not there`);
+        return false;
+      }
+      let at: Anchor = '@top';
+      if (step.where) {
+        const res = resolveRef(engine, script, step.where, 'place');
+        if (!res.ok) {
+          engine.warn(res.code, `attach ${id}: ${res.msg}`);
+          return false;
+        }
+        const bound = script.lookup(step.where)?.k === 'anchor';
+        // MERGE: with `unit`, a whole that does not fit puts one unit taken off it there instead (§2.7, props)
+        const place = res.targets.find((t): t is Extract<Target, { k: 'anchor' }> => {
+          if (t.k !== 'anchor') return false;
+          const host = w.get(t.id);
+          return !!host && freeFor(engine, id, t.id, t.a) && (bound || fitsAt(engine, child, host, t.a));
+        });
+        if (!place) {
+          engine.warn('NO_SLOT', `attach ${id}: no free ${step.where} that it fits`);
+          engine.warn('STEP_SKIPPED', `attach ${id} skipped: no slot`);
+          return false;
+        }
+        const target = place.id;
+        if (!w.attach(id, target, `@${place.a.name}`)) return false;
+        engine.emit({ type: 'attach', id, to: target });
+        return true;
+      }
+      if (!w.attach(id, to, at)) return false;
+      engine.emit({ type: 'attach', id, to });
+      return true;
+    },
+    undefined,
+    step.delay ?? 0,
+  );
+}
+
+/** v2 `spawn`: the first of its words that resolves, at a relation place or an anchor point; binds its ref. */
+class Spawn2Task extends BaseTask {
+  private inner: SpawnTask | null = null;
+  constructor(
+    private readonly step: StepOf<'spawn'>,
+    private readonly script: Script,
+    private readonly engine: Engine,
+  ) {
+    super(step.delay ?? 0);
+  }
+  start(): boolean {
+    const engine = this.engine;
+    const st = this.step;
+    let res: WordResolution | null = null;
+    for (const word of [st.word, ...(st.alt ?? [])]) if ((res = engine.resolveWord(word))) break;
+    if (!res) {
+      engine.warn('STEP_SKIPPED', `spawn ${st.ref}: no thing is called "${st.word}"`);
+      return false;
+    }
+    let at: MoveAction['to'] = { rel: 'near', of: selfOf(this.script), height: 'ground' };
+    let point: Vec3 | null = null;
+    if ('rel' in st.at) {
+      const p = v1Place(engine, this.script, st.at);
+      if (!p) return false;
+      at = p;
+    } else {
+      const t = placeTarget(engine, this.script, st.at, `spawn ${st.ref}`);
+      point = t ? placeAt(engine, this.script, t, st.at) : null;
+      if (!point) return false;
+    }
+    if (!engine.world.has(at.of) && at.of !== 'player') at = { ...at, of: 'player' };
+    const face = st.face ? idsOf(engine, this.script, st.face, 'spawn face', true, true)[0] : undefined;
+    const id = engine.uniqueId(`${selfOf(this.script)}_${st.ref}`);
+    const action: ResolvedSpawn = { op: 'spawn', ref: st.ref, word: res.word, at, id, res, ...(st.scale !== undefined ? { scale: st.scale } : {}), ...(face ? { face } : {}) };
+    this.inner = new SpawnTask(action, engine);
+    if (!this.inner.start()) return false;
+    const e = engine.world.get(this.inner.entity!);
+    if (!e) return false;
+    if (point) {
+      engine.world.detach(e.id);
+      e.pos = [...point];
+    }
+    bindRef(this.script, st.ref, e.id);
+    this.entity = e.id;
+    return true;
+  }
+  update(dt: number): boolean {
+    return this.inner ? this.inner.update(dt) : true;
+  }
+  cancel(): void {
+    this.inner?.cancel();
+  }
+}
+
+/** `wait … until` (§3.5): ends when the condition holds, else after `dur`. */
+class WaitUntilTask extends BaseTask {
+  private t = 0;
+  constructor(
+    private readonly step: StepOf<'wait'>,
+    private readonly script: Script,
+    private readonly engine: Engine,
+  ) {
+    super(0);
+  }
+  start(): boolean {
+    return true;
+  }
+  update(dt: number): boolean {
+    this.t += dt;
+    return evalCond(this.engine, this.script, this.step.until!) || this.t >= this.step.dur;
+  }
+}
+
+/** An effect at an anchor place's point. */
+function effectAtTask(step: StepOf<'effect'>, script: Script, engine: Engine): Task {
+  const dur = step.loop ? 0 : (step.dur ?? 2);
+  const key = `${step.name}:at:${engine.nextKey()}`;
+  return new Tween(
+    undefined,
+    undefined,
+    dur,
+    () => undefined,
+    () => {
+      const p = step.at && 'anchor' in step.at ? step.at : null;
+      const t = p ? placeTarget(engine, script, p, `effect ${step.name}`) : null;
+      const pos = t && p ? placeAt(engine, script, t, p) : null;
+      if (!pos) return false;
+      engine.emit({ type: 'effect', key, name: step.name, pos, dur: step.loop ? undefined : dur, loop: step.loop });
+      return true;
+    },
+    () => {
+      if (!step.loop) engine.emit({ type: 'effectStop', key });
+    },
+    step.delay ?? 0,
+  );
+}
+
+/** The reach a v2 `reach` step asks for, resolved as its step starts (§3.7), for `startReach`. */
+function reachArgs(step: StepOf<'reach'>, actor: string, script: Script, engine: Engine): ReachArgs | null {
+  const targets: Target[] = [];
+  for (const ref of [...(step.to ? [step.to] : []), ...(step.alt ?? [])]) {
+    const res = resolveRef(engine, script, ref, 'point');
+    if (res.ok && res.targets.length === 1) targets.push(res.targets[0]);
+    else if (!step.alt?.length && !res.ok) engine.warn(res.code, `reach ${actor}: ${res.msg}`);
+  }
+  if ((step.to || step.alt?.length) && !targets.length) {
+    if (step.alt?.length) engine.warn('ANCHOR_MISSING', `reach ${actor}: none of ${[step.to, ...step.alt].filter(Boolean).join(', ')} is there`);
+    if (!step.back) return null;
+  }
+  const self: Target = { k: 'ent', id: actor };
+  const bring = step.bring ? pointRef(engine, script, step.bring, `reach ${actor} bring`) : null;
+  return {
+    actor,
+    limb: step.limb,
+    targets,
+    ...(step.off ? { off: step.off.map((l) => lenOf(engine, script, l, self)) as Vec3 } : {}),
+    ...(bring ? { bring } : {}),
+    lean: !!step.lean,
+    follow: !!step.follow,
+    meet: !!step.meet,
+    back: !!step.back,
+    hold: step.hold ?? 0,
+    times: step.times ?? 1,
+    dur: step.dur ?? 0.5,
+    delay: step.delay ?? 0,
+  };
+}
+
+/**
+ * The tasks of one v2 step (the scheduler's factory for scripts of language 2). Every action of a `par` runs
+ * together; a step whose `Id` field names several things runs once for each, together.
+ */
+export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] {
+  const root = script.root;
+  if (++root.stepsRun > MAX_BOUND_STEPS) {
+    if (root.stepsRun === MAX_BOUND_STEPS + 1) engine.warn('BUDGET_STEPS', `${root.id} ran ${MAX_BOUND_STEPS} steps: the rest are skipped`);
+    return [];
+  }
+  // a step on a thing another command took from this one (or a script it runs inside) is skipped, as in v1 (§3.8)
+  const each = (ref: string, op: string, fn: (id: string) => Task | Task[] | null): Task[] =>
+    idsOf(engine, script, ref, op)
+      .filter((id) => !script.isLost(id))
+      .flatMap((id) => fn(id) ?? []);
+  // a move inside a click's act, or by an offset of its own, keeps the way it faces (as v1's do)
+  const actKeep = root.id.startsWith('act_');
+  switch (step.op) {
+    case 'par':
+      return step.do.flatMap((s) => makeTasks2(s, script, engine));
+    case 'spawn':
+      return [new Spawn2Task(step, script, engine)];
+    case 'move':
+      return each(step.id, 'move', (id) => {
+        const keep = actKeep || !!step.by;
+        if (step.to && 'rel' in step.to && step.style !== 'arc' && !step.dur) {
+          const to = v1Place(engine, script, step.to);
+          if (!to) return null;
+          const face = step.face ? idsOf(engine, script, step.face, 'move face', true, true)[0] : undefined;
+          const style = step.style === 'fly' || step.style === 'hop' || step.style === 'slide' || step.style === 'walk' ? step.style : undefined;
+          return new MoveTask({ op: 'move', id, to, ...(step.speed ? { speed: step.speed } : {}), ...(style ? { style } : {}), ...(face ? { face } : {}), ...(step.delay ? { delay: step.delay } : {}) }, engine, keep || to.of === id);
+        }
+        return new Move2Task(step, id, script, engine, keep);
+      });
+    case 'set':
+      return each(step.id, 'set', (id) => {
+        const face = step.face ? idsOf(engine, script, step.face, 'set face', true, true)[0] : undefined;
+        let res: WordResolution | null = null;
+        if (step.word) {
+          for (const word of [step.word, ...(step.alt ?? [])]) if ((res = engine.resolveWord(word))) break;
+          if (!res) engine.warn('STEP_SKIPPED', `set ${id}: no thing is called "${step.word}"`);
+        }
+        const a: ResolvedSet = {
+          op: 'set',
+          id,
+          ...(res ? { word: res.word, res } : {}),
+          ...(step.scale !== undefined ? { scale: step.scale } : {}),
+          ...(step.tilt !== undefined ? { tilt: step.tilt } : {}),
+          ...(face ? { face } : {}),
+          ...(step.state ? { state: step.state } : {}),
+          ...(step.expression ? { expression: step.expression } : {}),
+          ...(step.dur !== undefined ? { dur: step.dur } : {}),
+          ...(step.delay ? { delay: step.delay } : {}),
+        };
+        return setTasks(a, engine);
+      });
+    case 'anim':
+      return each(step.id, 'anim', (id) => animTask({ op: 'anim', id, name: step.name, ...(step.times ? { times: step.times } : {}), ...(step.delay ? { delay: step.delay } : {}) }, engine));
+    case 'attach':
+      return each(step.id, 'attach', (id) => attach2Task(step, id, script, engine));
+    case 'drop':
+      return each(step.id, 'drop', (id) => new FallTask(id, engine, step.delay ?? 0));
+    case 'detach':
+      return each(step.id, 'detach', (id) => {
+        const t = pointRefIn(engine, script, step.part, 'part', `detach ${id}`);
+        const part = t ? partsOfTarget(t)[0] : undefined;
+        if (!t || !part) {
+          if (t) engine.warn('ANCHOR_MISSING', `detach ${id}: ${step.part} is no part of it`);
+          return null;
+        }
+        const newId = engine.uniqueId(`${id}_${part}`);
+        if (step.ref) bindRef(script, step.ref, newId);
+        return detachTasks({ op: 'detach', id, part, newId, ...(step.delay ? { delay: step.delay } : {}) }, engine);
+      });
+    case 'reattach':
+      return each(step.id, 'reattach', (id) => {
+        let part: string | undefined;
+        if (step.part) {
+          const t = pointRefIn(engine, script, step.part, 'part', `reattach ${id}`);
+          part = t ? partsOfTarget(t)[0] : undefined;
+          if (!part) return null;
+        }
+        return reattachTask({ op: 'reattach', id, ...(part ? { part } : {}), ...(step.delay ? { delay: step.delay } : {}) }, engine);
+      });
+    case 'operate':
+      return each(step.id, 'operate', (id) => new Operate2Task(step, id, script, engine));
+    case 'pose':
+      return each(step.id, 'pose', (id) => new Pose2Task(step, id, script, engine));
+    case 'remove':
+      return each(step.id, 'remove', (id) => removeTasks({ op: 'remove', id, ...(step.how ? { how: step.how } : {}), ...(step.delay ? { delay: step.delay } : {}) }, engine));
+    case 'say': {
+      const base = { op: 'say' as const, text: step.text, ...(step.dur !== undefined ? { dur: step.dur } : {}), ...(step.delay ? { delay: step.delay } : {}) };
+      if (step.id === undefined) return [sayTask(base, engine)];
+      return each(step.id, 'say', (id) => sayTask({ ...base, id }, engine));
+    }
+    case 'effect': {
+      const base = { op: 'effect' as const, name: step.name, ...(step.dur !== undefined ? { dur: step.dur } : {}), ...(step.loop !== undefined ? { loop: step.loop } : {}), ...(step.delay ? { delay: step.delay } : {}) };
+      if (step.id !== undefined) return each(step.id, 'effect', (id) => effectTask({ ...base, id }, engine));
+      if (step.at && 'anchor' in step.at) return [effectAtTask(step, script, engine)];
+      if (step.at) {
+        const at = v1Place(engine, script, step.at);
+        return at ? [effectTask({ ...base, at }, engine)] : [];
+      }
+      return [effectTask(base, engine)];
+    }
+    case 'wait':
+      return [step.until ? new WaitUntilTask(step, script, engine) : new WaitTask(step.dur)];
+    case 'if':
+      return [new IfTask(engine, script, step)];
+    case 'each':
+      return [new EachTask(engine, script, step)];
+    case 'use':
+      return each(step.id, 'use', (id) => new UseTask(engine, script, step, id));
+    case 'call':
+      return [new CallTask(engine, script, step)];
+    case 'pick':
+      return [new PickTask(step, script, engine)];
+    case 'reach':
+      return each(step.id, 'reach', (id) => {
+        const args = reachArgs(step, id, script, engine);
+        return args ? startReach(engine, script, args) : null;
+      });
+    case 'roll':
+      return each(step.id, 'roll', (id) => new RollTask(step, id, script, engine));
+    case 'emit':
+      return each(step.id, 'emit', (id) => new EmitTask(step, id, script, engine));
+    case 'sky':
+      return [
+        new Tween(
+          undefined,
+          undefined,
+          0,
+          () => undefined,
+          () => {
+            engine.world.sky = step.time;
+            engine.emit({ type: 'sky', time: step.time });
+            return true;
+          },
+          undefined,
+          step.delay ?? 0,
+        ),
+      ];
+    case 'build':
+      // a build's structure is generated by the server before it streams (§3.10); a bound program never builds
+      engine.warn('STEP_SKIPPED', `build ${step.ref}: only a streamed command builds`);
+      return [];
+  }
+}

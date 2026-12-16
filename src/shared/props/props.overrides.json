@@ -1,4 +1,5 @@
 {
+  "watermelon": { "drop": ["holdable"], "note": "0.51 m, medium: too big to hold, so eating bites its top (design 10, example 3) and the toaster turns it away" },
   "rock": { "add": ["sittable"], "note": "the set's sittable top (appendix A); the batch passes split on it" },
   "pool table": { "drop": ["sittable"], "note": "its rim is a false seat (design 1.3)" },
   "dresser": { "drop": ["container"], "note": "its drawers hold things, but drawers have no inside anchor yet, and a container needs one or a rim (1.4)" },

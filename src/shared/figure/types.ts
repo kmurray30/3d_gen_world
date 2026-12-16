@@ -8,6 +8,7 @@
  * figure's left (your right when it faces you). Rotations are Euler degrees in XYZ order, like Three.js.
  */
 import type { Step } from '../schema';
+import type { Program, Step2 } from '../program/schema';
 import type { PartKind } from './kinds';
 
 export type Vec3 = [number, number, number];
@@ -62,6 +63,9 @@ export interface Socket {
 export interface FigAct {
   setup?: Step[];
   click: Step[][];
+  /** The act in v2 (§3.6, §8.2): `setup` steps run once as the thing's own program, and each click runs the next
+   *  `thing` program of `click` (verb `click`), bound to the thing. When present it runs instead of the v1 list. */
+  v2?: { setup?: Step2[]; click: Program[] };
 }
 
 export interface FigPart {

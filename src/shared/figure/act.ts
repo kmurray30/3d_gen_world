@@ -17,6 +17,7 @@
  */
 import type { Step } from '../schema';
 import type { FigAct, Figure, Vec3 } from './types';
+import { ProgramSchema, Step2Schema, type Program, type Step2 } from '../program/schema';
 
 type Pl = { rel?: string; of?: string; dist?: string; height?: string };
 const SELF = 'self';
@@ -76,4 +77,27 @@ export function normalizeAct(def: ActDef): FigAct {
 /** Give any figure (from who(), beast(), a kit) its act. */
 export function withAct(fig: Figure, def: ActDef): Figure {
   return { ...fig, act: normalizeAct(def) };
+}
+
+/** A v2 act as authors (and 1c's codemod) write it: setup steps, and one `thing` program per click. */
+export interface ProgramAct {
+  setup?: Step2[];
+  click: Program[];
+}
+
+/** Give a figure its v2 act (§3.6): parsed loudly, so a step that does not parse fails where it is written. The
+ *  v1 list stays for tools that read it until scale-out; the engine runs the v2 act when there is one. */
+export function withProgram(fig: Figure, v2: ProgramAct): Figure {
+  const click = v2.click.map((p, i) => {
+    const r = ProgramSchema.safeParse(p);
+    if (!r.success) throw new Error(`${fig.key}: click ${i} does not parse: ${r.error.issues[0]?.path.join('.')} ${r.error.issues[0]?.message}`);
+    return r.data;
+  });
+  const setup = (v2.setup ?? []).map((st, i) => {
+    const r = Step2Schema.safeParse(st);
+    if (!r.success) throw new Error(`${fig.key}: setup step ${i} does not parse: ${r.error.issues[0]?.path.join('.')} ${r.error.issues[0]?.message}`);
+    return r.data;
+  });
+  const act: FigAct = { ...(fig.act ?? { click: [] }), v2: { ...(setup.length ? { setup } : {}), click } };
+  return { ...fig, act };
 }

@@ -17,9 +17,12 @@ import { Vocab } from '../../src/server/vocab';
 import { compactWorld } from '../../src/client/net/api';
 import { Traffic, setTrafficLook } from '../../src/client/traffic';
 import { makeEntity } from '../../src/shared/engine/make-entity';
+import { getFigure, withFigures } from '../../src/shared/figure/items';
+import { withProgram } from '../../src/shared/figure/act';
+import { DOOR_V2, LIGHT_SWITCH_V2, TOASTER_V2 } from './programs.fixtures';
 import type { PathSpec } from '../../src/shared/terrain/field';
 import type { ResolvedStep } from '../../src/shared/schema';
-import type { Vec3, World } from '../../src/shared/types';
+import type { Entity, Vec3, World } from '../../src/shared/types';
 
 const vocab = Vocab.load(path.resolve('assets/manifest.json'));
 const WORLD: World = demoWorld('phase1-determinism', () => null, () => null, 0);
@@ -281,11 +284,56 @@ describe('determinism', () => {
     expect(seeded.rngFor('x', 'a')()).toBe(same.rngFor('x', 'a')());
   });
 
+  it('replays clicks that run v2 programs to the same digest', () => {
+    const v2 = (word: string, act: Parameters<typeof withProgram>[1]) => ({ ...withProgram(getFigure(word)!, act), key: word });
+    withFigures([v2('toaster', TOASTER_V2), v2('door', DOOR_V2), v2('light switch', LIGHT_SWITCH_V2)], () => {
+      const at = (id: string, word: string, pos: Vec3, o: Partial<Entity> = {}): Entity => {
+        const f = getFigure(word)!;
+        return { id, word, label: word, sprite: { file: null, w: 1, h: 1 }, pos, flip: false, scale: 1, heightM: f.heightM, tilt: 0, state: {}, effects: [], kind: f.rig === 'biped' ? 'human' : 'object', solid: false, massClass: 'light', huge: false, createdAt: 0, yaw: 0, ...o };
+      };
+      const world: World = {
+        slug: 'v2-clicks',
+        rev: 1,
+        player: { pos: [0, 1.6, 6], yaw: 0, pitch: 0 },
+        entities: [
+          at('toaster_1', 'toaster', [0, 0.9, 0]),
+          at('bread_2', 'slice of bread', [0, 0.9, 0], { parent: 'toaster_1', anchor: '@slot' }),
+          at('bread_3', 'slice of bread', [0, 0.9, 0], { parent: 'toaster_1', anchor: '@slot2' }),
+          at('door_4', 'door', [3, 0, 0]),
+          at('switch_5', 'light switch', [-3, 1.2, 0]),
+          at('man_6', 'man', [1, 0, 3]),
+        ],
+        createdAt: 0,
+        seed: 11,
+      };
+      const clicks: Record<number, string[]> = { 3: ['toaster_1', 'door_4', 'switch_5'], 60: ['switch_5'], 240: ['toaster_1'], 480: ['toaster_1', 'door_4'] };
+      const live = new Engine(world);
+      live.fixedStep = true;
+      live.startLog(new CommandLog());
+      while (live.tick < 720) {
+        for (const id of clicks[live.tick] ?? []) live.poke(id);
+        live.advance(1 / 30);
+      }
+      // the clicks ran the v2 cycle: toasted, burnt, fresh bread; the door is shut again; the switch is back off
+      expect(live.world.children('toaster_1').map((c) => c.word)).toEqual(['slice of bread', 'slice of bread']);
+      expect(live.world.get('toaster_1')!.state.act_n).toBe(0);
+      const want = digest(live.world);
+      expect(digest(replay(world, live.log!).world)).toBe(want);
+      expect(digest(replay(world, CommandLog.from(JSON.parse(JSON.stringify(live.log)))).world)).toBe(want);
+      // and the digest sees a click less
+      const fewer = new CommandLog();
+      for (const { tick, ...input } of live.log!.entries) if (!(input.type === 'poke' && input.id === 'toaster_1' && tick === 480)) fewer.push(tick, input);
+      fewer.end = live.log!.end;
+      expect(digest(replay(world, fewer).world)).not.toBe(want);
+    });
+  });
+
   it('keeps Math.random out of the simulation source', () => {
     const files = [
       ...readdirSync('src/shared/engine')
         .filter((f) => f.endsWith('.ts') && f !== 'presets.ts') // (presets picks a new village's seed: world making, not simulation)
         .map((f) => `src/shared/engine/${f}`),
+      ...readdirSync('src/shared/program').map((f) => `src/shared/program/${f}`),
       'src/shared/figure/anim.ts',
       'src/shared/figure/pose.ts',
     ];

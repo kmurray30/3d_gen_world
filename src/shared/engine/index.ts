@@ -6,6 +6,7 @@ import { findPart, pieceFigure, restFacing } from '../figure/pose';
 import { reactionFor } from '../figure/anim';
 import type { Figure } from '../figure/types';
 import { v1AnchorName } from '../figure/anchors';
+import { entityProps } from '../props/figureProps';
 import { resolveFigureWord, unitLabel } from '../props/units';
 import { apply as applyM, solve as solveFigure } from '../figure/math';
 import { hash32, makeRng } from './math';
@@ -15,7 +16,11 @@ import { findPiece, type Rig } from '../rig';
 import { DEG, rotateY } from './math';
 import { resolvePlace } from './place';
 import { Scheduler, type Script } from './scheduler';
-import { FallTask, makeTasks } from './tasks';
+import { FallTask, makeTasks, type EmitRecord } from './tasks';
+import { Occupancy } from './occupancy';
+import { ProgramLibrary, bindProgram, type BoundProgram } from '../program/bind';
+import type { Program, Step2 } from '../program/schema';
+import type { ThingProps } from '../program/rel';
 import { WorldModel } from './world';
 import { Rules } from './rules';
 import { Idle } from './idle';
@@ -58,6 +63,8 @@ export type EngineEvent = EngineEventBody & { cause: Cause };
 
 /** Seconds per logic step: the engine thinks 30 times a second, whatever the frame rate. */
 export const STEP_S = 1 / 30;
+/** The longest a v2 command runs (§3.9). */
+export const MAX_COMMAND_S = 60;
 
 /**
  * Headless simulation: world model + scheduler + events. No rendering, no DOM; the client renders `world` every
@@ -97,13 +104,24 @@ export class Engine {
   /** What a word spawned by an act looks like and how big it is. By default from its code-drawn figure; the
    *  server can supply the vocabulary's. */
   resolveWord: (word: string) => WordResolution | null = (word) => resolveFromFigure(word);
+  /** Who is in or on which anchor: attachments and running `use` steps' reservations (§1.8). */
+  readonly occupancy: Occupancy;
+  /** A thing's props (flags, material, unit) for program needs and conditions (§2.1): its figure's merged props, or
+   *  a structure's from its parts (props/figureProps.ts). */
+  props: (e: Entity) => ThingProps | null = (e) => entityProps(e);
+  /** The verbs `call` reaches (the verb library, §3.6). */
+  readonly programs = new ProgramLibrary();
+  /** Timed emitters `emit` steps registered, for the 1d kernel (no heat is simulated here). */
+  readonly emitters: EmitRecord[] = [];
 
   constructor(world: World) {
     this.world = new WorldModel(world);
+    this.occupancy = new Occupancy(this.world);
     this.scheduler = new Scheduler((action, script) => {
-      // remember what commands touched so idle life leaves it alone for a while
+      // remember what commands touched so idle life leaves it alone for a while (a v2 step names roles: its self)
       if (!script.id.startsWith('idle_') && !script.id.startsWith('rule_')) {
-        const target = (action as { id?: string }).id;
+        const self = script.lang === 2 ? script.lookup('self') : undefined;
+        const target = script.lang === 2 ? (self?.k === 'ent' ? self.ids[0] : undefined) : (action as { id?: string }).id;
         if (target) this.idle.lastScripted.set(target, this.time);
       }
       return makeTasks(action, script, this);
@@ -344,12 +362,23 @@ export class Engine {
   act(id: string): boolean {
     const e = this.world.get(id);
     const fig = e ? figureOfEntity(e) : null;
+    const v2 = fig?.act?.v2?.click;
     const cycle = fig?.act?.click;
-    if (!e || !cycle?.length) return false;
+    if (!e || !(v2?.length || cycle?.length)) return false;
     // one act at a time: a click while it is still going (the toaster toasting) lets it finish
     const going = this.actScripts.get(id);
     if (going && this.scheduler.scripts.has(going)) return true;
     const n = typeof e.state.act_n === 'number' ? e.state.act_n : 0;
+    if (v2?.length) {
+      // a figure with v2 programs runs them (§3.6): the next of its cycle, bound to it
+      e.state.act_n = (n + 1) % v2.length;
+      const sid = `act_${id}_${this.nextKey()}`;
+      const cause: Cause = { cmd: sid, actor: id, verb: 'click' };
+      const s = this.withCause(cause, () => this.runBound(e, v2[n % v2.length], sid, cause));
+      if (s) this.actScripts.set(id, sid);
+      return true;
+    }
+    if (!cycle?.length) return false;
     e.state.act_n = (n + 1) % cycle.length;
     // an act plays where the thing stands and ends facing the way it began: a "face" step on itself (the player
     // or anything else) is dropped
@@ -376,12 +405,19 @@ export class Engine {
   setupAct(id: string): boolean {
     const e = this.world.get(id);
     const fig = e ? figureOfEntity(e) : null;
-    const setup = fig?.act?.setup;
+    const v2 = fig?.act?.v2;
+    const setup = v2 ? v2.setup : fig?.act?.setup;
     if (!e || !setup?.length || e.state.act_setup === true) return false;
     e.state.act_setup = true;
     const sid = `act_setup_${id}_${this.nextKey()}`;
     const cause: Cause = { cmd: sid, actor: id, verb: 'setup' };
-    this.run(this.withCause(cause, () => this.prepareAct(e, setup)), sid, cause);
+    if (v2) {
+      // v2 setup steps run as the thing's own program (verb setup), with only `self` and the refs they make
+      const prog: Program = { v: 2, class: 'thing', verb: 'setup', roles: { self: {} }, steps: setup as Step2[] };
+      this.withCause(cause, () => this.runBound(e, prog, sid, cause));
+      return true;
+    }
+    this.run(this.withCause(cause, () => this.prepareAct(e, setup as Step[])), sid, cause);
     return true;
   }
 
@@ -389,13 +425,67 @@ export class Engine {
    *  finds what an earlier one made: the package's second click sinks the teddy its first click spawned (§3.7). */
   private readonly actRefs = new Map<string, Map<string, string>>();
 
+  /** A thing's kept act refs (made on first use). */
+  private refsOf(id: string): Map<string, string> {
+    let refs = this.actRefs.get(id);
+    if (!refs) this.actRefs.set(id, (refs = new Map()));
+    return refs;
+  }
+
+  /** Bind a thing's v2 program and run it as a script of the engine's own (an act: not logged; its click is). */
+  private runBound(e: Entity, prog: Program, sid: string, cause: Cause): Script | null {
+    const bound = this.prepareAct(e, prog);
+    if (!bound) return null;
+    const refs = this.refsOf(e.id);
+    const s = this.startV2(bound, sid, cause);
+    s.refs = refs;
+    // the refs its earlier clicks kept, for the things still here
+    for (const [ref, id] of refs) if (this.world.has(id) && !s.vars.has(ref)) s.vars.set(ref, { k: 'ent', ids: [id] });
+    return s;
+  }
+
+  /** A bound program's script: language 2, its roles as names, its setup then its steps. */
+  private startV2(bound: BoundProgram, sid: string | undefined, cause?: Cause): Script {
+    const s = this.startOwn(sid, cause);
+    s.lang = 2;
+    s.cls = bound.prog.class;
+    s.verb = bound.prog.verb;
+    s.t0 = this.time;
+    for (const [k, v] of bound.vars) s.vars.set(k, v);
+    for (const st of [...bound.setup, ...bound.steps]) this.scheduler.append(s, st);
+    this.scheduler.seal(s);
+    return s;
+  }
+
+  /**
+   * Run a v2 program with its roles bound to these things (role -> entity id, or a `many` role's ids): a script of
+   * the engine's own. Null after a coded warning when it does not bind. Programs it calls come from `programs`.
+   */
+  runProgram(prog: Program, roles: Record<string, string | readonly string[]>, opts: { id?: string; cause?: Cause } = {}): Script | null {
+    const sid = opts.id ?? `prog_${prog.verb}_${this.nextKey()}`;
+    const self = roles.self;
+    const actor = typeof self === 'string' ? self : self?.[0];
+    const cause: Cause = opts.cause ?? { cmd: sid, ...(actor ? { actor } : {}), verb: prog.verb };
+    const bound = this.withCause(cause, () => bindProgram(this, prog, roles, { label: prog.verb }));
+    return bound ? this.startV2(bound, sid, cause) : null;
+  }
+
   /**
    * An act's steps made runnable for one thing: `self` becomes its id, `self.<socket>` whatever sits in that
    * socket (a step on it repeats for each), refs of things it spawns or takes off get fresh ids (and keep them for
    * its later clicks), and spawned words are resolved. A step that names something not there is skipped with a
    * `STEP_SKIPPED` warning, one on an empty socket with `EMPTY`; a number the parser clamps warns `CLAMPED`.
    */
-  prepareAct(e: Entity, steps: Step[]): ResolvedStep[] {
+  prepareAct(e: Entity, steps: Step[]): ResolvedStep[];
+  /** A v2 program bound to a thing (§3.7): `self` is the thing, the refs its earlier clicks kept are names its steps
+   *  may use; null after a coded warning when it does not bind. */
+  prepareAct(e: Entity, prog: Program): BoundProgram | null;
+  prepareAct(e: Entity, what: Step[] | Program): ResolvedStep[] | BoundProgram | null {
+    if (!Array.isArray(what)) {
+      const refs = this.refsOf(e.id);
+      return bindProgram(this, what, { self: e.id }, { names: [...refs.keys()], label: `${e.word}'s ${what.verb}` });
+    }
+    const steps = what;
     let refs = this.actRefs.get(e.id);
     if (!refs) this.actRefs.set(e.id, (refs = new Map()));
     const known = refs;
@@ -768,12 +858,24 @@ export class Engine {
     this.notePlayer();
     this.time += dt;
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
+    // this tick's reservations, granted together in sorted holder id order (§1.8)
+    this.occupancy.flush();
+    this.budgetTime();
     this.idle.tick();
     for (const e of this.world.list()) {
       if (e.ttl !== undefined && this.time - e.createdAt > e.ttl) this.removeEntity(e.id, 'fade');
     }
     this.tick++;
     if (this.log) this.log.end = this.tick;
+  }
+
+  /** A v2 command runs at most 60 s (§3.9): past that it is stopped, with TIMEOUT. */
+  private budgetTime(): void {
+    for (const s of [...this.scheduler.scripts.values()]) {
+      if (s.lang !== 2 || s.finished || this.time - s.t0 <= MAX_COMMAND_S) continue;
+      this.warn('TIMEOUT', `${s.id} ran past ${MAX_COMMAND_S} s and was stopped`, s.cause);
+      this.scheduler.cancel(s.id);
+    }
   }
 
   /** The world's seed: `World.seed`, else a hash of its slug. */
@@ -905,6 +1007,8 @@ export class Engine {
 
   cancelAll(): void {
     this.scheduler.cancelAll();
+    this.occupancy.clear();
+    this.emitters.length = 0;
     this.reserved.clear();
     this.actScripts.clear();
     this.actRefs.clear();
@@ -1016,6 +1120,7 @@ export class Engine {
   removeEntity(id: string, how?: string): void {
     const orphans = this.world.remove(id);
     this.actRefs.delete(id);
+    this.occupancy.forget(id);
     if (!orphans.length && !this.world.has(id)) {
       // removed (or never existed)
     }
