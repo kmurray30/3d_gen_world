@@ -346,3 +346,47 @@ export function mockJudge(items: readonly JudgeItem[]): unknown {
     }),
   };
 }
+
+/** The sound an animal makes, for the mock's answers. */
+function animalSound(word: string): string {
+  if (/dog|puppy|hound/.test(word)) return 'Woof!';
+  if (/cat|kitten|tabby/.test(word)) return 'Meow!';
+  if (/duck|goose/.test(word)) return 'Quack!';
+  if (/horse|pony/.test(word)) return 'Neigh!';
+  if (/chicken|hen|rooster/.test(word)) return 'Cluck!';
+  if (/snake/.test(word)) return 'Hiss!';
+  return 'Squeak!';
+}
+
+/**
+ * A talk job's canned answer (routes/talk.ts): three lines for `suggest` (a dog's are the owner's examples), and for
+ * `say` a reply in character with what the line asks for: fetch a ball or stick that is near, dance, wave, come
+ * over, sit on a seat that is near.
+ */
+export function mockTalk(meta: Extract<JobMeta, { job: 'talk' }>): unknown {
+  const word = meta.word.toLowerCase();
+  const animal = meta.kind === 'animal';
+  if (meta.mode === 'suggest') {
+    if (meta.turn > 0) return { lines: ['Tell me more!', animal ? 'Can you do a trick?' : 'Can you wave at me?', 'Is that really true?'] };
+    if (/dog|puppy/.test(word)) return { lines: ["Who's a good boy?", 'Want to play fetch?', 'Sit!'] };
+    return { lines: [`Nice to see you, ${word}!`, 'Can you dance for me?', animal ? `What do you eat, ${word}?` : 'What do you do all day?'] };
+  }
+  const line = (meta.line ?? '').toLowerCase();
+  const self = meta.target;
+  const sound = animal ? animalSound(word) : '';
+  const find = (re: RegExp) => meta.near.find((x) => re.test(x.word));
+  if (/fetch|ball|stick/.test(line)) {
+    const item = find(/ball|stick|frisbee|bone|toy/);
+    if (!item) return { reply: animal ? `${sound} ...?` : "I don't see anything to fetch.", steps: [{ op: 'anim', id: self, name: 'look_around' }] };
+    return { reply: animal ? `${sound} ${sound}` : 'Sure, one moment!', steps: [{ op: 'call', verb: 'fetch', roles: { self, item: item.id, target: 'player' } }] };
+  }
+  if (/dance/.test(line)) return { reply: animal ? `${sound} Watch this!` : 'Watch my moves!', steps: [{ op: 'call', verb: 'dance', roles: { self } }] };
+  if (/come|follow|here/.test(line)) return { reply: animal ? sound : 'Coming!', steps: [{ op: 'move', id: self, to: { rel: 'near', of: 'player', dist: 'close' }, style: animal ? 'hop' : 'walk' }] };
+  if (/sit/.test(line)) {
+    const seat = find(/chair|bench|stool|sofa|couch|seat/);
+    if (seat && !animal) return { reply: "Don't mind if I do.", steps: [{ op: 'call', verb: 'sit', roles: { self, target: seat.id } }] };
+    return { reply: animal ? sound : 'Right here?', steps: [{ op: 'anim', id: self, name: 'bow' }] };
+  }
+  if (/wave|hello|hi\b|hey/.test(line)) return { reply: animal ? sound : 'Hello to you too!', steps: [{ op: 'anim', id: self, name: animal ? 'wag' : 'wave' }] };
+  return { reply: animal ? `${sound} ${sound}` : "Ha! You're funny.", steps: [{ op: 'set', id: self, expression: 'happy' }] };
+}

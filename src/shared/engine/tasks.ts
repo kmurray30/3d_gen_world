@@ -1016,7 +1016,8 @@ function sayTask(action: SayAction, engine: Engine): Task {
     Math.min(dur, 0.8),
     () => undefined,
     () => {
-      if (action.id && !engine.world.has(action.id)) return false;
+      // the player is no thing, but says their lines in a talk turn
+      if (action.id && action.id !== 'player' && !engine.world.has(action.id)) return false;
       engine.emit({ type: 'say', id: action.id, text: action.text, dur });
       return true;
     },
@@ -2294,6 +2295,9 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
     case 'say': {
       const base = { op: 'say' as const, text: step.text, ...(step.dur !== undefined ? { dur: step.dur } : {}), ...(step.delay ? { delay: step.delay } : {}) };
       if (step.id === undefined) return [sayTask(base, engine)];
+      // the player's own line (a talk turn, shared/talk.ts): the server makes a model's say by the player narration,
+      // so only the client's own step names them here
+      if (step.id === 'player') return [sayTask({ ...base, id: 'player' }, engine)];
       return each(step.id, 'say', (id) => sayTask({ ...base, id }, engine));
     }
     case 'effect': {

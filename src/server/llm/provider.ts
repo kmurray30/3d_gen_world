@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import type { CompactWorld } from '../../shared/schema';
 import type { Step2 } from '../../shared/program/schema';
-import { mockJob, mockJudge, mockModel, mockScript } from './mock-scripts';
+import { mockJob, mockJudge, mockModel, mockScript, mockTalk } from './mock-scripts';
 import { estimateTokens, type Usage } from './usage';
 
 export interface LlmRequest {
@@ -33,7 +33,10 @@ export interface JudgeItem {
 export type JobMeta =
   | { job: 'program'; verb: string; phrase: string; attempt: number; regen?: string }
   | { job: 'model'; word: string; attempt: number; regen?: string }
-  | { job: 'judge'; items: JudgeItem[]; attempt: number };
+  | { job: 'judge'; items: JudgeItem[]; attempt: number }
+  /** A talk turn (routes/talk.ts): three lines to say to a character, or its answer to `line`. `near` is what is
+   *  around it, for a mock answer that fetches or picks up. */
+  | { job: 'talk'; mode: 'suggest' | 'say'; target: string; word: string; kind: string; line?: string; near: Array<{ id: string; word: string }>; turn: number };
 
 /** One job call (§4.7): a JSON object written in one go, not streamed. */
 export interface JobRequest {
@@ -78,7 +81,9 @@ export class MockProvider implements LlmProvider {
   async complete(req: JobRequest): Promise<JobResult> {
     if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
     const m = req.meta;
-    const text = JSON.stringify(m.job === 'model' ? (mockModel(m.word, m.regen) ?? { error: `the mock has no model for "${m.word}"` }) : m.job === 'judge' ? mockJudge(m.items) : mockJob(m, req.messages));
+    const text = JSON.stringify(
+      m.job === 'model' ? (mockModel(m.word, m.regen) ?? { error: `the mock has no model for "${m.word}"` }) : m.job === 'judge' ? mockJudge(m.items) : m.job === 'talk' ? mockTalk(m) : mockJob(m, req.messages),
+    );
     return { text, usage: { tokensIn: estimateTokens(req.system + req.messages.map((x) => x.content).join('')), tokensOut: estimateTokens(text) } };
   }
 }

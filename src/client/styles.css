@@ -45,7 +45,7 @@ html, body {
 /* drawn over the scene but never in the way of a touch: the walk pad (the touch code finds fingers on it), and the
    gaps round the action buttons */
 #hud > .joy, #hud > .actions { pointer-events: none; }
-#hud > .actions > .act { pointer-events: auto; }
+#hud > .actions > .act, #hud > .actions .chip { pointer-events: auto; }
 /* on a phone the action buttons name what you look at */
 #hud.touch > .target-label { display: none !important; }
 
@@ -118,6 +118,24 @@ body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
 .act .key { flex: none; font-size: 10px; font-weight: 700; color: #777; border: 1.5px solid #bbb; border-radius: 4px; padding: 0 4px; }
 .act:disabled { opacity: .5; box-shadow: none; cursor: default; }
 .act:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 2px 3px 0 rgba(43,43,43,.25); }
+/* the dialogue chips: three lines to say, as speech bubbles at the top of the action buttons' column */
+.talk { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; margin-bottom: 4px; max-width: 100%; }
+.chip {
+  display: flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 12px; border: 2.5px solid var(--ink); border-radius: 16px 16px 4px 16px;
+  background: #fff8d6; color: var(--ink); font: inherit; font-size: 13px; font-weight: 700; line-height: 1.15; text-align: left;
+  box-shadow: 3px 4px 0 rgba(43,43,43,.25); cursor: pointer; touch-action: manipulation; max-width: 100%;
+}
+.chip .lbl { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.chip .key { flex: none; font-size: 10px; font-weight: 700; color: #777; border: 1.5px solid #bbb; border-radius: 4px; padding: 0 4px; }
+.chip:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 2px 3px 0 rgba(43,43,43,.25); }
+.talk.busy .chip { opacity: .55; box-shadow: none; cursor: progress; }
+/* the player's own line in first person: low on the left, above the walk pad (its tail points down at the player) */
+.bubble.mine {
+  top: auto; left: max(14px, env(safe-area-inset-left)); bottom: calc(max(10px, env(safe-area-inset-bottom)) + 252px);
+  max-width: min(48vw, 220px); background: #fff8d6; z-index: 5; animation: mine-in .18s ease-out;
+}
+.bubble.mine::after { left: 30px; }
+@keyframes mine-in { from { opacity: 0; transform: translateY(6px); } }
 .target-label {
   position: absolute; left: 50%; top: 56%; transform: translate(-50%, 0); padding: 4px 10px; font-weight: 700; font-size: 14px;
 }

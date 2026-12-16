@@ -6,6 +6,7 @@ import { today, type Db } from './db';
 import type { LlmProvider } from './llm/provider';
 import { RateLimiter, clientIp } from './ratelimit';
 import { commandRoutes } from './routes/command';
+import { talkRoutes } from './routes/talk';
 import { worldsRoutes } from './routes/worlds';
 import { animRatingsRoutes } from './routes/anim-ratings';
 import { modelsRoutes } from './routes/models';
@@ -40,7 +41,9 @@ export interface AppDeps {
   version: string;
   auth: AuthConfig;
   dailyCap: number;
-  limits?: { perIpPerMin: number; perSlugPerMin: number };
+  /** Suggestion calls to the model a day (talk, cache misses only); default four times the command cap. */
+  talkCap?: number;
+  limits?: { perIpPerMin: number; perSlugPerMin: number; talkPerIpPerMin?: number };
   log?: boolean;
   /** Decides whether novel words are buildings; defaults to the keyword heuristic. */
   classifier?: StructureClassifier;
@@ -61,6 +64,8 @@ export function createApp(deps: AppDeps): Hono {
   if (deps.log) app.use(logger());
   const perIp = new RateLimiter(deps.limits?.perIpPerMin ?? 10);
   const perSlug = new RateLimiter(deps.limits?.perSlugPerMin ?? 30);
+  const talkPerIp = new RateLimiter(deps.limits?.talkPerIpPerMin ?? 40);
+  const talkCap = deps.talkCap ?? deps.dailyCap * 4;
   const classifier = deps.classifier ?? new HeuristicClassifier();
   const structures = new StructureResolver(deps.vocab, classifier);
   // generated models (§4.6): the stored ones are registered now, so steps naming them validate
@@ -88,6 +93,7 @@ export function createApp(deps: AppDeps): Hono {
       llm: deps.provider.name,
       classifier: classifier.name,
       commandsToday: deps.db.usage(),
+      talkToday: deps.db.usage(`talk:${today()}`),
     }),
   );
   app.get('/api/config', (c) =>
@@ -176,6 +182,37 @@ export function createApp(deps: AppDeps): Hono {
   // the pairing harness (§8.4 1f): owner only
   app.use('/api/admin/pairing', requireAuth(deps.auth));
   app.route('/api/admin/pairing', pairingRoutes({ isOwner: (c) => isOwner(c, deps.auth), provider: deps.provider, model: deps.provider.name, resolve: ladderResolver(ladder), log: process.env.VITEST ? undefined : (m) => console.log(m) }));
+  // talking to characters: a turn spends from the command budget (it is a command), suggestions from their own
+  app.route(
+    '/api/worlds',
+    talkRoutes({
+      vocab: deps.vocab,
+      provider: deps.provider,
+      structures,
+      models,
+      ladder,
+      budget: (c, mode) => {
+        if (mode === 'say') {
+          if (!perIp.take(clientIp(c))) return 'Slow down a little: ten commands a minute per player.';
+          if (!perSlug.take(c.req.param('slug') ?? '')) return 'This world is busy: thirty commands a minute at most.';
+          if (deps.db.usage(today()) >= deps.dailyCap) return 'The daily command budget is used up. Try again tomorrow.';
+          deps.db.bumpUsage(today());
+          return null;
+        }
+        if (!talkPerIp.take(clientIp(c))) return 'too many suggestions a minute';
+        if (deps.db.usage(`talk:${today()}`) >= talkCap) return 'the daily suggestion budget is used up';
+        deps.db.bumpUsage(`talk:${today()}`);
+        return null;
+      },
+      onTalk: (info) => {
+        const tokensIn = info.usage?.tokensIn ?? 0;
+        const tokensOut = info.usage?.tokensOut ?? 0;
+        const text = info.mode === 'say' ? `[talk] ${info.word}: ${info.line ?? ''}` : `[suggest] ${info.word}`;
+        deps.db.logCommand({ slug: info.slug, text, steps: info.steps, ms: info.ms, model: info.model, errors: info.errors, tokensIn, tokensOut, costUsd: costUsd(info.model, tokensIn, tokensOut) });
+        if (!process.env.VITEST) console.log(`[talk] ${info.slug} ${text}${info.source ? ` (${info.source})` : ''} -> ${info.steps} steps in ${info.ms}ms (${info.model}, ${tokensIn}+${tokensOut} tokens)${info.errors.length ? ` (${info.errors.join('; ').slice(0, 200)})` : ''}`);
+      },
+    }),
+  );
   app.route(
     '/api/worlds',
     commandRoutes({
