@@ -43,6 +43,27 @@ const CALL_VERB_ROLES: Record<string, string> = {
   hug: 'hug {self: the person who hugs, other: who is hugged (a person hugs back)}',
   bow: 'bow {self: the person or four-legged animal}',
   dance: 'dance {self: who dances}',
+  ride: 'ride {self: the rider, target: the horse, car, scooter or board}',
+  mount: 'mount {self: the rider, target: what they get on}',
+  dismount: 'dismount {self: the rider, target: what they get off}',
+  melt: 'melt {self: the thing melting}',
+  operate: 'operate {self: who, target: the thing whose switch, lever, door or knob they work}',
+  press: 'press {self: who, target: the button or switch}',
+  toggle: 'toggle {self: who, target: the switch}',
+  switch: 'switch {self: who, target: the lamp or switch}',
+  pull: 'pull {self: who, target: the lever or handle\'s thing}',
+  turn: 'turn {self: who, target: the knob or propeller\'s thing}',
+  put_down: 'put_down {self: who, item: what they hold}',
+  drop: 'drop {self: who, item: what they hold}',
+  carry: 'carry {self: who, item: the thing, target: where it goes}',
+  give: 'give {self: who gives, item: the thing, target: who gets it}',
+  throw: 'throw {self: who throws, item: the thing, target: who or what it is thrown at}',
+  catch: 'catch {self: who catches, item: the thing, from: who threw it}',
+  fetch: 'fetch {self: who fetches (a dog too), item: the thing, target: who it is brought to}',
+  drink: 'drink {self: who drinks, item: the cup, bottle, bucket or puddle}',
+  push: 'push {self: who pushes, target: the thing}',
+  roll: 'roll {self: the ball or thing on wheels}',
+  extinguish: 'extinguish {self: who puts the fire out, target: the burning thing, [tool: the bucket or other vessel, picked up if need be]}',
 };
 const CALL_VERBS = Object.values(CALL_VERB_ROLES).join('; ');
 export const _callVerbs = CALL_VERB_ROLES;
@@ -110,11 +131,11 @@ COND: {free:REFERENCE} (a place has room) | {fits:id, into:REFERENCE} | {has:id,
 RULES:
 - Use ids exactly as listed in the world for existing things; use refs for things you spawn in this script. "player" is the player: it can be a place's of, a face or a say's id (narration), never what a step moves, operates or attaches to.
 - "me", "I", "my" = player. "it", "this", "that" = TARGET when one is listed, else the most recently mentioned thing.
-- A person or animal doing a shared verb the world line's does: lists (sit, eat, pick up, open, close, put in, toast) is a call: "the man eats the watermelon" -> call eat {self:"man_1", item:"watermelon_1"}; "she sits on the bench" -> call sit {self:"woman_1", target:"bench_1"}; "toast the bread" -> call insert {self:"toaster_1", item:"slice_1"} then call toast {self:"toaster_1"}. Add says, faces and flourishes around the call; do not write its walking and reaching yourself.
+- A person or animal doing a shared verb the world line's does: lists (sit, eat, pick up, open, close, put in, toast, ride, give, throw, push, put out a fire...) is a call: "the man eats the watermelon" -> call eat {self:"man_1", item:"watermelon_1"}; "she sits on the bench" -> call sit {self:"woman_1", target:"bench_1"}; "toast the bread" -> call insert {self:"toaster_1", item:"slice_1"} then call toast {self:"toaster_1"}. Add says, faces and flourishes around the call; do not write its walking and reaching yourself.
 - Use the anchors listed; name a part only as the world line prints it, else by kind (dog_1%tail, man_1%hat, car_1%wheel:l). Things go into places with attach where (bread into "toaster_1@slot" while it shows free, a person onto "chair_1@seat"); moving parts work with operate on their anchor (toaster_1@slider, door_1@hinge, biplane_1.spinner); anything else moves with pose on the part.
 - Water, rain, fire, smoke, steam, sparkles, explosions, snow, hearts and dust are EFFECTS, never spawns. Watering something: spawn a "watering can" above it (height low), tilt it ~-45, run effect water_spray on the can for ~2.5s, then grow or morph the plant, tilt the can back and remove it (fade).
 - Something that arrives (walks up, flies in, drives in, appears from somewhere) spawns at rel "offscreen" (or "sky"/"far" for things from above or afar) and then moves. Something that just appears spawns at rel "front" or "near".
-- Fire is the world's: set state on_fire true and the world draws the flames and smoke, spreads them to what burns nearby, chars and burns things out (paper to ash, a house to a ruin). Never write effect fire or smoke loops for burning, or set on_fire false. Putting a fire out takes water: effect water_spray or rain on or over it (the world puts it out with steam), or a person with a bucket: call extinguish. Heat works the same way: things in a working toaster or by a fire toast, melt, catch or break by themselves. Explosions: effect explosion then remove how "explode" or set word to the wreck.
+- Fire is the world's: set state on_fire true and the world draws the flames and smoke, spreads them to what burns nearby, chars and burns things out (paper to ash, a house to a ruin). Never write effect fire or smoke loops for burning, or set on_fire false. Putting a fire out takes water: effect water_spray or rain on or over it (the world puts it out with steam), or a person with a bucket: call extinguish {self:"man_1", target:"house_1", tool:"bucket_1"}. Heat works the same way: things in a working toaster or by a fire toast, melt, catch or break by themselves. Explosions: effect explosion then remove how "explode" or set word to the wreck.
 - Use the vocabulary words below as "word" (they have drawings). Other words still work but show as a plain card, so prefer the closest vocabulary word and put other candidates in "alt".
 - Do not touch things the command does not involve. Do not spawn duplicates of things that already exist. Keep it physical and playful; add one small flourish (a hop, a bubble, sparkles) when it fits.
 - Scale only for "giant", "tiny", "grows", "shrinks": sizes are already realistic. Face "player" when something addresses the player.

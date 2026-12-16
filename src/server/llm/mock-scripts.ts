@@ -103,6 +103,19 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
       { op: 'par', do: [{ op: 'set', id: 'can', tilt: 0, dur: 0.4 }, { op: 'effect', name: 'sparkle', id: flower, dur: 1.5 }] },
       { op: 'remove', id: 'can', how: 'fade' },
     ];
+  // a fire put out: a person (the one named, else the nearest) fetches the bucket and throws its water over the
+  // burning thing; extinguish walks them to the bucket and to the fire's edge (§1d)
+  if (/\b(out|extinguish|douse)\b/.test(c) && /fire|burn|flame|extinguish|douse/.test(c)) {
+    const out: Step2[] = [];
+    const burning = ctx.entities.find((e) => e.state?.on_fire === true)?.id ?? house ?? any;
+    if (burning) {
+      const person = /\b(woman|man|girl|boy|farmer|blacksmith)\b/.exec(c)?.[1];
+      const who = person ? need(new RegExp(`^${person}$`), person, person, out) : (ctx.entities.find((e) => e.kind === 'human')?.id ?? need(/^man$/, 'man', 'man', out));
+      const bucket = need(/^bucket$/, 'bucket', 'bucket', out);
+      out.push({ op: 'call', verb: 'extinguish', roles: { self: who, target: burning, tool: bucket } });
+      return out;
+    }
+  }
   if (/fire|burn/.test(c) && house)
     return [
       { op: 'set', id: house, state: { on_fire: true } },
