@@ -14,6 +14,9 @@ const MAX_BUBBLES = 10;
 export class BubbleLayer {
   private readonly bubbles: Bubble[] = [];
   private readonly v = new THREE.Vector3();
+  /** Where the player's own bubble (id `player`: they are no thing) hangs: over the avatar's head when it is drawn,
+   *  else (first person) low on the left of the view, as if from the player. */
+  playerTop: [number, number, number] | null = null;
 
   constructor(private readonly root: HTMLElement) {}
 
@@ -40,14 +43,26 @@ export class BubbleLayer {
     const now = performance.now();
     for (let i = this.bubbles.length - 1; i >= 0; i--) {
       const b = this.bubbles[i];
-      const e = model.get(b.id);
-      if (now > b.until || !e || e.hidden) {
+      const mine = b.id === 'player';
+      const e = mine ? undefined : model.get(b.id);
+      if (now > b.until || (!mine && (!e || e.hidden))) {
         b.el.remove();
         this.bubbles.splice(i, 1);
         continue;
       }
-      const p = model.renderPos(e);
-      this.v.set(p[0], p[1] + renderHeight(e) + 0.25, p[2]).project(camera);
+      if (mine && !this.playerTop) {
+        // placed by the page (styles.css): low on the left, above a phone's walk pad, clear of the buttons
+        b.el.classList.add('mine');
+        b.el.style.display = '';
+        b.el.style.transform = '';
+        continue;
+      }
+      b.el.classList.remove('mine');
+      if (mine) this.v.set(...this.playerTop!).project(camera);
+      else {
+        const p = model.renderPos(e!);
+        this.v.set(p[0], p[1] + renderHeight(e!) + 0.25, p[2]).project(camera);
+      }
       if (this.v.z > 1 || Math.abs(this.v.x) > 1.3 || Math.abs(this.v.y) > 1.3) {
         b.el.style.display = 'none';
         continue;

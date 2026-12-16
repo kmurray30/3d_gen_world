@@ -28,7 +28,8 @@ const SLOTS: Array<{ slot: ActionSlot; key: string; icon: string }> = [
 ];
 
 export class ActionBar {
-  private readonly root: HTMLDivElement;
+  /** The column the buttons stand in (the dialogue chips stand at its top, ui/talk.ts). */
+  readonly root: HTMLDivElement;
   private readonly buttons = new Map<ActionSlot, HTMLButtonElement>();
   private shown = '';
 

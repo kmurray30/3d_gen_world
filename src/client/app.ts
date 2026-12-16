@@ -30,6 +30,9 @@ import { queryOffers, warmOffers } from '../shared/engine/offers';
 import { planActions, runAction, type ActionSlot } from '../shared/engine/player-actions';
 import { anchorSetOf } from '../shared/program/rel';
 import { ActionBar } from './ui/actions';
+import { TalkChips } from './ui/talk';
+import { TalkController } from './app/talk';
+import type { TalkSuggestions } from '../shared/talk';
 import { warmGaits } from '../shared/engine/gait';
 import { PLAYER_BODY, bodyEye, bodySpecFor } from '../shared/engine/body';
 import { Hijack, ridePitch } from './app/hijack';
@@ -50,6 +53,8 @@ declare global {
       sculpt: typeof sculptStats;
       /** What the actor can do nearby (design §2.6), for the console and the phone check. */
       queryOffers: typeof queryOffers;
+      /** The dialogue chips' controller (app/talk.ts). */
+      talk: TalkController;
     };
   }
 }
@@ -299,16 +304,21 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       hud.toast(location.href, 'info', 6000);
     }
   };
-  /** A command's (or a hand-written script's) stream: its steps go into one script as they arrive. */
-  const runStream = async (url: string, body: unknown, label: string, text?: string) => {
+  /**
+   * A command's (or a hand-written script's, or a talk turn's) stream: its steps go into one script as they arrive.
+   * A talk turn's script starts with the player's own line (`talk.first`), and `talk.onStep` sees each step.
+   * False when it did not run (another was running).
+   */
+  const runStream = async (url: string, body: unknown, label: string, text?: string, talk?: { first: Step2; onStep: (step: Step2) => void }): Promise<boolean> => {
     if (busy) {
       hud.toast('Still working on the last one...', 'info', 1500);
-      return;
+      return false;
     }
     busy = true;
     hud.setBusy(true);
     hud.setStatus(label);
-    const script = engine.open(undefined, text, { actor: 'player', verb: 'command' });
+    const script = engine.open(undefined, text, { actor: 'player', verb: talk ? 'talk' : 'command' });
+    if (talk) engine.append(script, talk.first);
     let count = 0;
     try {
       await streamNdjson(url, body, (ev) => {
@@ -320,6 +330,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
           engine.learnProgram(ev.body);
         } else if (ev.t === 'step') {
           engine.append(script, ev.step, ev.res);
+          talk?.onStep(ev.step);
           count++;
           hud.setStatus(`${label} (${count})`);
         } else if (ev.t === 'done' && ev.reason === 'contract') {
@@ -331,7 +342,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
           if (ev.steps === 0) {
             sounds?.ui('error');
             hud.toast(ev.reason === 'no json' ? 'The model did not answer with actions. Try again.' : 'Nothing happened. Try rephrasing.', 'error');
-          } else sounds?.ui('done');
+          } else if (!talk) sounds?.ui('done');
         }
       });
     } catch (e) {
@@ -343,10 +354,17 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       hud.setBusy(false);
       hud.setStatus('');
     }
+    return true;
   };
   engine.on((ev) => {
     if (ev.type === 'say') {
-      if (ev.id && engine.world.has(ev.id)) {
+      if (ev.id === 'player') {
+        // the player's own line (a talk turn): over their body when one is drawn, else over the avatar or low in
+        // the middle of the view (render/labels.ts)
+        const onBody = !!engine.body && rig.mode !== 'first';
+        scene.bubbles.say(onBody ? PLAYER_BODY : 'player', ev.text, ev.dur);
+        if (onBody) scene.talk(PLAYER_BODY, Math.min(ev.dur, 0.35 + ev.text.length * 0.06));
+      } else if (ev.id && engine.world.has(ev.id)) {
         scene.bubbles.say(ev.id, ev.text, ev.dur);
         scene.talk(ev.id, Math.min(ev.dur, 0.35 + ev.text.length * 0.06));
       }
@@ -406,6 +424,32 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     planAt = 0;
   };
   const actionBar = new ActionBar(hudRoot, pressAction, !coarse);
+  // three lines to say to a person or an animal looked at, above the buttons (app/talk.ts)
+  const talkUrl = `/api/worlds/${slug}/talk`;
+  const talk = new TalkController({
+    engine,
+    chips: new TalkChips(actionBar.root, (i) => pickLine(i), !coarse),
+    context: (id) => compactWorld(engine, id, 40, rigOf),
+    suggest: async (body) => {
+      const r = await fetch(talkUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(`talk ${r.status}`);
+      return (await r.json()) as TalkSuggestions;
+    },
+    say: (body, first, onStep) => {
+      if (busy) {
+        hud.toast('Still working on the last one...', 'info', 1500);
+        return Promise.resolve(false);
+      }
+      store.pushUndo();
+      const who = engine.world.get(body.target);
+      return runStream(talkUrl, { ...body, contract: CONTRACT }, 'listening...', `say "${body.line}" to ${who?.label || who?.word || body.target}`, { first, onStep });
+    },
+    now: () => performance.now(),
+  });
+  const pickLine = (i: number) => {
+    if (drive?.active) return;
+    if (talk.pick(i)) click();
+  };
   // Everytown's traffic, and driving any car you walk up to (E, or the Drive button)
   let traffic: Traffic | null = null;
   let drive: DriveController | null = null;
@@ -434,8 +478,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     const hint = (locked: boolean) =>
       hud.setHint(
         locked
-          ? 'WASD walk, Shift run, Space jump, click or F to interact, Q pick up or drop, G use, X eat or throw, / type, Tab frees the mouse. V view, R angle, B walls, L look, T time, M sound'
-          : 'Click the scene to look around. WASD walk, / type, Q F G X the action buttons, V view, R angle, B walls, L look, T time, M sound',
+          ? 'WASD walk, Shift run, Space jump, click or F to interact, Q pick up or drop, G use, X eat or throw, 1 2 3 say a line, / type, Tab frees the mouse. V view, R angle, B walls, L look, T time, M sound'
+          : 'Click the scene to look around. WASD walk, / type, Q F G X the action buttons, 1 2 3 the lines to say, V view, R angle, B walls, L look, T time, M sound',
       );
     hint(false);
     desktop.onLockChange = hint;
@@ -453,6 +497,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       else if (code === 'KeyQ') pressAction('hold');
       else if (code === 'KeyG') pressAction('use');
       else if (code === 'KeyX') pressAction('extra');
+      else if (/^(Digit|Numpad)[123]$/.test(code)) pickLine(Number(code.slice(-1)) - 1);
     };
   } else {
     hud.setHint(TOUCH_HINT);
@@ -612,6 +657,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     if (now - planAt > 120) {
       planAt = now;
       actionBar.set(driving ? {} : planActions(engine, targetId));
+      talk.update(driving ? undefined : targetId);
     }
     // cars stay round what is drawn: the camera (it flies free of you in the free view)
     traffic?.update(dt, cam.pos);
@@ -626,6 +672,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       }
     }
     scene.hideBody = rig.mode === 'first' && !driving && !!engine.body;
+    // the player's own speech bubble hangs over the avatar's head when it is drawn
+    scene.bubbles.playerTop = rig.showsAvatar && !driving && !engine.body ? [p.pos[0], p.pos[1] + (config.avatar?.heightM ?? 1.5) + 0.3, p.pos[2]] : null;
     // gaits and the offer table fill in a little each frame, so a first walk or a first query near new things
     // never stalls a frame mid-play
     warmGaits(engine, 1);
@@ -656,7 +704,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   };
   requestAnimationFrame(loop);
   void sounds.mixer.load().then(refreshViewLabels);
-  window.__game = { world, engine, scene, player, store, camera: rig, sounds, traffic, drive, sculpt: sculptStats, queryOffers };
+  window.__game = { world, engine, scene, player, store, camera: rig, sounds, traffic, drive, sculpt: sculptStats, queryOffers, talk };
 }
 
 /** Phones and tablets: coarse pointer, or touch points without hover. Touch laptops keep desktop controls. */
