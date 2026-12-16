@@ -1,6 +1,7 @@
 /**
  * The 1d shared verbs a body does with things (design §8.4): ride, mount, dismount, melt, operate, press, toggle,
- * switch, pull, turn, put_down, drop, carry, give, throw, catch, fetch, drink, push, roll and extinguish.
+ * switch, pull, turn, put_down, drop, carry, give, throw, catch, fetch, drink, push, roll, extinguish, whirl and
+ * strike.
  * Registered by library.ts.
  *
  * Several verbs have more than one program, one per shape of thing: `operate` works a switch and its light together,
@@ -673,6 +674,94 @@ export const EXTINGUISH: Program = {
   ],
 };
 
+/* ----- whirl and strike: a held thing swung round overhead, or at someone ----- */
+
+/** Into the right hand: a thing carried in both arms at the chest (a snake, an axe) is taken in one hand to swing,
+ *  and the other hand lets go. */
+const ONE_HAND = (item: string): Step2[] => [
+  { op: 'if', cond: wide(item), then: [{ op: 'attach', id: item, to: 'self', where: 'self@hand:r' }, { op: 'reach', id: 'self', limb: 'hands', back: true, dur: 0.2 }] },
+];
+
+/**
+ * Swing a thing round and round over the head (a lasso, a snake, a flag, a sword): pick it up if need be, take it
+ * in the right hand, raise the arm straight up and whirl it four times round the hand, then lower it.
+ */
+export const WHIRL: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'whirl',
+  roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'head'] }, item: { flags: ['holdable'] } },
+  steps: [
+    holdFirst('item'),
+    {
+      op: 'if',
+      cond: { held: 'item', by: 'self' },
+      then: [
+        ...ONE_HAND('item'),
+        { op: 'reach', id: 'self', limb: 'handR', to: 'self@head', off: [0, reach(0.55), reach(0.1)], dur: 0.35 },
+        {
+          op: 'par',
+          do: [
+            { op: 'anim', id: 'item', name: 'whirl', times: 4 },
+            { op: 'say', id: 'self', text: 'Wheee!', dur: 1.5 },
+          ],
+        },
+        { op: 'reach', id: 'self', limb: 'handR', back: true },
+      ],
+    },
+  ],
+};
+
+/** The swing at the target, from next to it: wind up overhead and bring the hand down on its head (a living
+ *  thing's), else across in front at chest height (a tree, a door); the target jolts. */
+const SWING_AT: Step2[] = [
+  { op: 'set', id: 'self', face: 'target' },
+  { op: 'reach', id: 'self', limb: 'handR', to: 'self@head', off: [reach(-0.2), reach(0.5), reach(-0.1)], dur: 0.35 },
+  {
+    op: 'par',
+    do: [
+      {
+        op: 'if',
+        cond: { has: 'target', anchor: 'head' },
+        then: [{ op: 'reach', id: 'self', limb: 'handR', to: 'target@head', lean: true, dur: 0.15 }],
+        else: [{ op: 'reach', id: 'self', limb: 'handR', to: 'self@chest', off: [reach(0.3), 0, reach(0.9)], dur: 0.15 }],
+      },
+      { op: 'anim', id: 'target', name: 'shake', delay: 0.15 },
+      { op: 'say', id: 'self', text: 'Hyah!', dur: 0.8 },
+    ],
+  },
+  { op: 'reach', id: 'self', limb: 'handR', back: true, dur: 0.3 },
+];
+
+/**
+ * Hit a thing or someone with a held tool (a sword, an axe, a stick): pick it up if need be, take it in the right
+ * hand, walk up beside the target and swing. What the blow does (a head or a branch coming off, someone knocked
+ * over) is the caller's to say: `detach`, or `set` its state knocked_out.
+ */
+export const STRIKE_WITH: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'strike',
+  roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'head'] }, target: {}, tool: { flags: ['holdable'] } },
+  steps: [
+    holdFirst('tool'),
+    {
+      op: 'if',
+      cond: { held: 'tool', by: 'self' },
+      then: [...ONE_HAND('tool'), { op: 'use', id: 'self', at: 'target@base', do: SWING_AT }],
+    },
+  ],
+};
+
+/** With nothing in hand (or what they hold already: a knight's own sword): walk up and swing. */
+export const STRIKE: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'strike',
+  roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'head'] }, target: {} },
+  steps: [{ op: 'use', id: 'self', at: 'target@base', do: SWING_AT }],
+};
+
 export const THING_VERBS: readonly Program[] = [
   MOUNT,
   RIDE,
@@ -701,4 +790,7 @@ export const THING_VERBS: readonly Program[] = [
   ROLL_AWAY,
   EXTINGUISH_WITH,
   EXTINGUISH,
+  WHIRL,
+  STRIKE_WITH,
+  STRIKE,
 ];

@@ -63,9 +63,9 @@ describe('the world line', () => {
     expect(line('door_1')).toBe('- door_1: door | 5m ahead-left | size 2.3x1.3x0.36m | anchors: hingeR(hinge, 1, door), base, top | is: flammable | does: close, operate');
   });
 
-  it('prints a dog without its body points', () => {
+  it('prints a dog without its body points (a dog is picked up by its middle)', () => {
     const { line } = lines(thing('dog_1', 'dog', [1, 0, -5]));
-    expect(line('dog_1')).toBe('- dog_1: dog | 5m ahead | size 0.59x0.29x0.95m | anchors: base, top | is: alive | does: hug');
+    expect(line('dog_1')).toBe('- dog_1: dog | 5m ahead | size 0.59x0.29x0.95m | anchors: grip, base, top | is: alive | does: hug, pick_up');
   });
 
   it('prints a building: the mailbox, and a house with its door before its windows', () => {

@@ -52,6 +52,15 @@ export function airborneFrom(fig: Figure, scale: number): number {
   return 0.25 * crownHeight(fig) * scale;
 }
 
+/** How high a figure's middle stands, the pivot of its tilts: half its height upright, and lower as it tips so
+ *  a thing on the ground that falls over (a man knocked out, a felled tree) lies on the ground rather than across
+ *  the air at half its height. A thing in a hand or a socket turns about its middle as before (a poured kettle). */
+export function restLift(e: Entity, h: number, halfW: number): number {
+  if (e.parent || !e.tilt) return h / 2;
+  const t = (e.tilt * Math.PI) / 180;
+  return Math.min(h / 2, (h / 2) * Math.abs(Math.cos(t)) + halfW * Math.abs(Math.sin(t)));
+}
+
 /** A figure's size for its level of detail: its height or its footprint, whichever is bigger, as drawn. */
 export function figureSize(fig: Figure, scale = 1): number {
   return Math.max(fig.heightM, 2 * Math.max(fig.halfW, fig.halfD)) * scale;
@@ -96,6 +105,8 @@ export class FigureView {
   drawYaw: number | undefined = undefined;
   /** Set by the scene for a thing sitting in another's socket: it turns with its owner (degrees), else null. */
   heldFacing: number | null = null;
+  /** Face `heldFacing` at once rather than turning to it (a thing whirled round in a hand). */
+  snapFacing = false;
   /** In a seat socket: it does not walk (the engine poses it sitting, figure/seated.ts). */
   seated = false;
   /** The engine is walking it: 'face' turns the model to where it goes, 'keep' holds its facing (a step aside). */
@@ -309,7 +320,7 @@ export class FigureView {
       const h = this.fig.heightM * s;
       const turn = this.turn(e);
       this.pivot.rotation.set(0, yawDeg * DEG, 0, 'YXZ');
-      this.pivot.position.y = turn ? turn.lift * s : h / 2;
+      this.pivot.position.y = turn ? turn.lift * s : restLift(e, h, this.fig.halfW * s);
       this.inner.rotation.set(0, 0, (e.tilt * Math.PI) / 180, 'YXZ');
       this.turnInner(e.rot);
       this.inner.position.set(0, 0, 0);
@@ -359,13 +370,13 @@ export class FigureView {
       this.wasTurned = this.heldFacing === null && !!(moving || lookAt);
       this.seenYaw = yawDeg;
       this.seenFlip = flip;
-      this.facing = this.facing === null ? this.wantFacing : lerpAngle(this.facing, this.wantFacing, Math.min(1, dt * 7));
+      this.facing = this.facing === null || this.snapFacing ? this.wantFacing : lerpAngle(this.facing, this.wantFacing, Math.min(1, dt * 7));
       this.pivot.rotation.set(0, this.facing * DEG, 0);
       this.pivot.position.y = 0;
       // tilts (pouring, falling over) rotate about the middle
       const h = this.fig.heightM * s;
       const turn = this.turn(e);
-      this.inner.position.set(0, turn ? turn.lift * s : h / 2, 0);
+      this.inner.position.set(0, turn ? turn.lift * s : restLift(e, h, this.fig.halfW * s), 0);
       this.inner.rotation.set(0, 0, ((e.tilt + this.bank) * Math.PI) / 180);
       this.turnInner(e.rot);
       this.inner.scale.set(s, s * sq, s);

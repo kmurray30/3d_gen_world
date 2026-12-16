@@ -72,5 +72,21 @@
   "nail": {"mass": 0.005, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things"},
   "sword": {"mass": 1.2, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things"},
   "hat": {"mass": 0.15, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things"},
-  "lamppost": {"mass": 150, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things"}
+  "lamppost": {"mass": 150, "note": "spot check (1b): a real mass at this size; the part-volume default overcounts chunky bodies and hollow or thin-walled things"},
+  "axe": {"mass": 2.5, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "spear": {"mass": 2.5, "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "lasso": {"mass": 1, "add": ["holdable", "throwable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "flag": {"mass": 1.5, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "rope": {"mass": 1.5, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "shovel": {"mass": 2.5, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "pitchfork": {"mass": 2.5, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "scythe": {"mass": 3, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "golf club": {"mass": 0.4, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "hockey stick": {"mass": 0.6, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "umbrella": {"mass": 0.5, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "fishing rod": {"mass": 0.5, "add": ["holdable"], "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "machete": {"mass": 0.6, "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "knife": {"mass": 0.2, "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "dagger": {"mass": 0.3, "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
+  "broom": {"mass": 1, "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"}
 }

@@ -127,12 +127,13 @@
       {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"top","type":"top","on":"ball1","u":[-0.3971,0.5,0],"n":[0,1,0],"ext":[0.122,0.014,0],"side":"c","src":"derived"}
     ]},
-    "butterfly": {"hash":"0cdcc623ce43e01f","sig":"base:c:-,chest:c:torso,foot:l:thigh,foot:l:thigh,foot:l:thigh,foot:r:thigh,foot:r:thigh,foot:r:thigh,head:c:head,hip:c:torso,mouth:c:head,top:c:segment", "anchors": [
+    "butterfly": {"hash":"a37b91976d86914d","sig":"base:c:-,chest:c:torso,foot:l:thigh,foot:l:thigh,foot:l:thigh,foot:r:thigh,foot:r:thigh,foot:r:thigh,grip:c:-,head:c:head,hip:c:torso,mouth:c:head,top:c:segment", "anchors": [
       {"name":"footR","type":"foot","on":"leg1L","u":[0.3536,-0.4898,0],"n":[0.819,-0.574,0],"side":"r","m":{"len":0.009},"kind":"thigh","src":"kit"},
       {"name":"footR2","type":"foot","on":"leg0L","u":[0.3536,-0.4898,0],"n":[0.819,-0.574,0],"side":"r","m":{"len":0.009},"kind":"thigh","src":"kit"},
       {"name":"footR3","type":"foot","on":"leg2L","u":[0.3536,-0.4898,0],"n":[0.819,-0.574,0],"side":"r","m":{"len":0.009},"kind":"thigh","src":"kit"},
       {"name":"top","type":"top","on":"abdomen","u":[0,0.5,0],"n":[0,1,0],"ext":[0.016,0.022,0],"side":"c","kind":"segment","src":"derived"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"hip","type":"hip","on":"body","u":[0,0,0],"n":[0,-1,0],"side":"c","kind":"torso","src":"kit"},
       {"name":"chest","type":"chest","on":"body","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"head","type":"head","on":"head","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"head","src":"kit"},
@@ -174,11 +175,12 @@
       {"name":"hingeL","type":"hinge","on":"door","u":[0,0,0.5048],"n":[0,1,0],"ax":"y","side":"l","m":{"range":-65},"kind":"door","src":"derived"},
       {"name":"gripL","type":"grip","on":"door","u":[1.25,0,-0.5],"n":[1,0,0],"side":"l","kind":"door","src":"derived"}
     ]},
-    "cat": {"hash":"5a8cc9ff7b5d8360","sig":"base:c:-,chest:c:torso,foot:l:foot,foot:l:foot,foot:r:foot,foot:r:foot,head:c:head,hip:c:torso,mouth:c:snout,top:c:head", "anchors": [
+    "cat": {"hash":"99349024c3858df5","sig":"base:c:-,chest:c:torso,foot:l:foot,foot:l:foot,foot:r:foot,foot:r:foot,grip:c:-,head:c:head,hip:c:torso,mouth:c:snout,top:c:head", "anchors": [
       {"name":"footR","type":"foot","on":"pawBR","u":[0,-0.5,0],"n":[0,-1,0],"side":"r","m":{"len":0.181},"kind":"foot","src":"kit"},
       {"name":"footR2","type":"foot","on":"pawFR","u":[0,-0.5,0],"n":[0,-1,0],"side":"r","m":{"len":0.181},"kind":"foot","src":"kit"},
       {"name":"hip","type":"hip","on":"body","u":[0,-0.12,-0.31],"n":[0,-1,0],"side":"c","m":{"len":0.181},"kind":"torso","src":"kit"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"chest","type":"chest","on":"body","u":[0,0.1667,0.5],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"head","type":"head","on":"head","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"head","src":"kit"},
       {"name":"top","type":"top","on":"head","u":[0,0.5,0],"n":[0,1,0],"ext":[0.17,0.17,0],"side":"c","kind":"head","src":"derived"},
@@ -208,11 +210,12 @@
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
       {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"}
     ]},
-    "dog": {"hash":"a5416c79a94d834b","sig":"base:c:-,chest:c:torso,foot:l:foot,foot:l:foot,foot:r:foot,foot:r:foot,head:c:head,hip:c:torso,mouth:c:snout,top:c:torso", "anchors": [
+    "dog": {"hash":"d295cdc9e118dfc2","sig":"base:c:-,chest:c:torso,foot:l:foot,foot:l:foot,foot:r:foot,foot:r:foot,grip:c:-,head:c:head,hip:c:torso,mouth:c:snout,top:c:torso", "anchors": [
       {"name":"footR","type":"foot","on":"pawBR","u":[0,-0.5,0],"n":[0,-1,0],"side":"r","m":{"len":0.284},"kind":"foot","src":"kit"},
       {"name":"footR2","type":"foot","on":"pawFR","u":[0,-0.5,0],"n":[0,-1,0],"side":"r","m":{"len":0.284},"kind":"foot","src":"kit"},
       {"name":"hip","type":"hip","on":"body","u":[0,-0.12,-0.31],"n":[0,-1,0],"side":"c","m":{"len":0.284},"kind":"torso","src":"kit"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"top","type":"top","on":"body","u":[0,0.5,0.0814],"n":[0,1,0],"ext":[0.24,0.756,0],"side":"c","kind":"torso","src":"derived"},
       {"name":"chest","type":"chest","on":"body","u":[0,0.1667,0.5],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"head","type":"head","on":"head","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"head","src":"kit"},
@@ -276,9 +279,10 @@
       {"name":"grip3","type":"grip","on":"drawer3","u":[0,0,1.5],"n":[0,0,1],"side":"c","kind":"drawer","src":"derived"},
       {"name":"grip4","type":"grip","on":"drawer4","u":[0,0,1.5],"n":[0,0,1],"side":"c","kind":"drawer","src":"derived"}
     ]},
-    "duck": {"hash":"3258c9d0508a6c66","sig":"base:c:-,chest:c:torso,foot:l:-,foot:r:-,head:c:head,hip:c:torso,mouth:c:jaw,top:c:torso", "anchors": [
+    "duck": {"hash":"3e2223b3584117b3","sig":"base:c:-,chest:c:torso,foot:l:-,foot:r:-,grip:c:-,head:c:head,hip:c:torso,mouth:c:jaw,top:c:torso", "anchors": [
       {"name":"footR","type":"foot","on":"capsule17","u":[0,-0.5,0.4074],"n":[0,-1,0],"side":"r","m":{"len":0.091},"src":"kit"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"hip","type":"hip","on":"body","u":[0,0,0],"n":[0,-1,0],"side":"c","kind":"torso","src":"kit"},
       {"name":"chest","type":"chest","on":"body","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"top","type":"top","on":"body","u":[0,0.5,0.0261],"n":[0,1,0],"ext":[0.248,0.621,0],"side":"c","kind":"torso","src":"derived"},
@@ -397,8 +401,9 @@
       {"name":"templeL","type":"face","on":"head","u":[0.492,-0.0117,0.1599],"n":[0.948,-0.021,0.318],"side":"l","kind":"head","src":"kit"},
       {"name":"handL","type":"hand","on":"handL","u":[0,-0.2885,0.5],"n":[0,0,1],"side":"l","m":{"reach":0.382},"kind":"hand","src":"kit"}
     ]},
-    "goldfish": {"hash":"ab51a59d747f3e10","sig":"base:c:-,chest:c:torso,head:c:torso,hip:c:torso,mouth:c:torso,top:c:torso", "anchors": [
+    "goldfish": {"hash":"f9be41d99dbfbd65","sig":"base:c:-,chest:c:torso,grip:c:-,head:c:torso,hip:c:torso,mouth:c:torso,top:c:torso", "anchors": [
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"hip","type":"hip","on":"body","u":[0,0,0],"n":[0,-1,0],"side":"c","kind":"torso","src":"kit"},
       {"name":"chest","type":"chest","on":"body","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"head","type":"head","on":"body","u":[0,0,0.3333],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
@@ -446,9 +451,10 @@
       {"name":"top","type":"top","on":"box0","u":[0,0.5,0.0128],"n":[0,1,0],"ext":[0.13,0.635,0],"side":"c","src":"derived"},
       {"name":"wheel2","type":"wheel","on":"wheelF","u":[0,0,0],"n":[1,0,0],"ax":"x","side":"c","m":{"r":0.07},"kind":"wheel","src":"derived"}
     ]},
-    "ladybug": {"hash":"bed31d41176e3284","sig":"base:c:-,chest:c:torso,head:c:head,top:c:shell", "anchors": [
+    "ladybug": {"hash":"7bbc2f0349e4f099","sig":"base:c:-,chest:c:torso,grip:c:-,head:c:head,top:c:shell", "anchors": [
       {"name":"top","type":"top","on":"shellL","u":[-0.4531,0.5,-0.0021],"n":[0,1,0],"ext":[0.006,0.007,0],"side":"c","kind":"shell","src":"derived"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"chest","type":"chest","on":"body","u":[0,0.1667,0.5],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"head","type":"head","on":"head","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"head","src":"kit"}
     ]},
@@ -633,10 +639,11 @@
       {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"light","type":"light","on":"screen","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"screen","src":"derived"}
     ]},
-    "snake": {"hash":"467bd2fe98cd0149","sig":"base:r:-,head:r:head,mouth:r:head,top:r:segment", "anchors": [
+    "snake": {"hash":"28a5e3871f62d6d6","sig":"base:r:-,grip:r:-,head:r:head,mouth:r:head,top:r:segment", "anchors": [
       {"name":"mouth","type":"mouth","on":"head","u":[0,0,0.5],"n":[0,0,1],"side":"r","kind":"head","src":"kit"},
       {"name":"head","type":"head","on":"head","u":[0,0,0],"n":[0,0,1],"side":"r","kind":"head","src":"kit"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"r","src":"derived"},
+      {"name":"gripR","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"r","src":"derived"},
       {"name":"top","type":"top","on":"seg2","u":[-0.2922,0.3101,-0.5],"n":[0,0,-1],"ext":[0.421,1.021,0],"side":"r","kind":"segment","src":"derived"}
     ]},
     "snowball": {"hash":"4e9e24bc82e3b5e9","sig":"base:c:-,grip:c:-,top:c:-", "anchors": [
@@ -651,7 +658,7 @@
       {"name":"seat","type":"seat","on":"box4","u":[0,0.5087,0.0303],"side":"c","src":"author","sock":"seat"},
       {"name":"seatL","type":"seat","on":"box6","u":[0,0.5087,0.0303],"side":"l","src":"author","sock":"seatL"}
     ]},
-    "spider": {"hash":"bceb8b0ea8e16444","sig":"base:c:-,chest:c:torso,foot:l:thigh,foot:l:thigh,foot:l:thigh,foot:l:thigh,foot:r:thigh,foot:r:thigh,foot:r:thigh,foot:r:thigh,head:c:torso,hip:c:torso,mouth:c:torso,top:c:torso", "anchors": [
+    "spider": {"hash":"8d60dadbebb2e79a","sig":"base:c:-,chest:c:torso,foot:l:thigh,foot:l:thigh,foot:l:thigh,foot:l:thigh,foot:r:thigh,foot:r:thigh,foot:r:thigh,foot:r:thigh,grip:c:-,head:c:torso,hip:c:torso,mouth:c:torso,top:c:torso", "anchors": [
       {"name":"footR","type":"foot","on":"leg3R2","u":[-0.4496,-0.5,-0.4359],"n":[0,-1,0],"side":"r","m":{"len":0.014},"kind":"thigh","src":"kit"},
       {"name":"footR2","type":"foot","on":"leg2R2","u":[-0.4625,-0.5,-0.3094],"n":[0,-1,0],"side":"r","m":{"len":0.014},"kind":"thigh","src":"kit"},
       {"name":"footR3","type":"foot","on":"leg1R2","u":[-0.462,-0.5,0.4106],"n":[0,-1,0],"side":"r","m":{"len":0.014},"kind":"thigh","src":"kit"},
@@ -660,6 +667,7 @@
       {"name":"chest","type":"chest","on":"body","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"top","type":"top","on":"body","u":[0,0.6923,0.0168],"n":[0,1,0],"ext":[0.064,0.048,0],"side":"c","kind":"torso","src":"derived"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"head","type":"head","on":"body","u":[0,0,0.25],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"mouth","type":"mouth","on":"body","u":[0,0,0.5],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"footL","type":"foot","on":"leg3L2","u":[0.4496,-0.5,-0.4359],"n":[0,-1,0],"side":"l","m":{"len":0.014},"kind":"thigh","src":"kit"},
@@ -688,11 +696,12 @@
       {"name":"grip","type":"grip","on":"grip","u":[0,0,0],"n":[1,0,0],"side":"c","kind":"handle","src":"derived"},
       {"name":"top","type":"top","on":"pommel","u":[0,0.5,0],"n":[0,1,0],"ext":[0.24,0.05,0],"side":"c","src":"derived"}
     ]},
-    "tabby": {"hash":"4271cee81cf8b30a","sig":"base:c:-,chest:c:torso,foot:l:-,foot:l:-,foot:r:-,foot:r:-,head:c:head,hip:c:torso,mouth:c:jaw,top:c:torso", "anchors": [
+    "tabby": {"hash":"7a0530a1b10e6c8d","sig":"base:c:-,chest:c:torso,foot:l:-,foot:l:-,foot:r:-,foot:r:-,grip:c:-,head:c:head,hip:c:torso,mouth:c:jaw,top:c:torso", "anchors": [
       {"name":"footR","type":"foot","on":"ball21","u":[0,-0.5,0],"n":[0,-1,0],"side":"r","m":{"len":0.216},"src":"kit"},
       {"name":"footR2","type":"foot","on":"ball17","u":[0,-0.5,0],"n":[0,-1,0],"side":"r","m":{"len":0.211},"src":"kit"},
       {"name":"hip","type":"hip","on":"body","u":[0,0.2102,-0.32],"n":[0,-1,0],"side":"c","m":{"len":0.216},"kind":"torso","src":"kit"},
       {"name":"base","type":"base","on":"","u":[0,-0.5,0],"n":[0,-1,0],"side":"c","src":"derived"},
+      {"name":"grip","type":"grip","on":"","u":[0,0,0],"n":[0,0,1],"side":"c","src":"derived"},
       {"name":"top","type":"top","on":"body","u":[0,0.5,0.0748],"n":[0,1,0],"ext":[0.164,0.466,0],"side":"c","kind":"torso","src":"derived"},
       {"name":"chest","type":"chest","on":"body","u":[0,0.1667,0.5],"n":[0,0,1],"side":"c","kind":"torso","src":"kit"},
       {"name":"head","type":"head","on":"head","u":[0,0,0],"n":[0,0,1],"side":"c","kind":"head","src":"kit"},

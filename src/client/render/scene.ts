@@ -1,5 +1,5 @@
 import { clipForGesture } from '../../shared/figure/anim';
-import { restFacing } from '../../shared/figure/pose';
+import { anchorWorld, restFacing } from '../../shared/figure/pose';
 import { anchorByName, authorSocket } from '../../shared/figure/anchors';
 import * as THREE from 'three';
 import type { Entity, PlayerState, SpriteRef, Vec3 } from '../../shared/types';
@@ -417,6 +417,7 @@ export class SceneView {
         fv.drawYaw = model.renderYaw(e);
         // in another thing's socket (bread in a toaster): turn with the owner
         fv.heldFacing = null;
+        fv.snapFacing = false;
         fv.seated = false;
         fv.walk = model.transient.get(e.id)?.walk;
         let shownPos = pos;
@@ -438,6 +439,23 @@ export class SceneView {
             }
             // (a thing on its top keeps its own facing, as it did on the plain top)
             if (held?.type !== 'top') fv.heldFacing = shown + (sock?.yaw ?? 0);
+            // whirled round in a hand (`anim whirl`): turned about the hand by the whirl's angle, at once
+            const whirl = model.transient.get(e.id)?.whirl;
+            if (whirl && held && fv.heldFacing !== null) {
+              const o = model.renderPos(owner);
+              const at = anchorWorld(owner, of, held).at;
+              let hx = o[0] + at[0], hz = o[2] + at[2];
+              if (Math.abs(d) > 1e-4) {
+                const dx = hx - o[0], dz = hz - o[2];
+                hx = o[0] + dx * Math.cos(d) + dz * Math.sin(d);
+                hz = o[2] - dx * Math.sin(d) + dz * Math.cos(d);
+              }
+              const w = (whirl * Math.PI) / 180;
+              const dx = shownPos[0] - hx, dz = shownPos[2] - hz;
+              shownPos = [hx + dx * Math.cos(w) + dz * Math.sin(w), shownPos[1], hz - dx * Math.sin(w) + dz * Math.cos(w)];
+              fv.heldFacing += whirl;
+              fv.snapFacing = true;
+            }
           }
           // a person in a seat (a chair, a saddle, a car's driving seat) sits in it
           fv.seated = held?.type === 'seat';

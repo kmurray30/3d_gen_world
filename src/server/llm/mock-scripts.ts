@@ -27,6 +27,47 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
   if (/\b(dawn|sunrise|morning)\b/.test(c)) return [{ op: 'sky', time: 'dawn' }];
   if (/\b(daytime|noon|make it day)\b/.test(c)) return [{ op: 'sky', time: 'day' }];
 
+  // the people a command names, in the order it names them (the knight ... the man), else the world's people
+  const PEOPLE = /\b(knight|man|woman|girl|boy|farmer|blacksmith|baby)\b/g;
+  const named = [...c.matchAll(PEOPLE)].map((m) => find(new RegExp(`^${m[1]}$`))).filter((x): x is string => !!x);
+  const people = [...new Set([...named, ...ctx.entities.filter((e) => e.kind === 'human').map((e) => e.id)])];
+  const tool = find(/^(sword|axe|stick|knife|dagger|club|hammer|spear|machete)$/);
+  // a head (or an arm, a hat, a tail) knocked or cut off: the one with the weapon swings it, the part comes off as
+  // a thing of its own and a body without its head falls over by itself (cartoon: a paper cutout's head pops off)
+  const off = /\b(?:cut|cuts|chop|chops|knock|knocks|slice|slices|lop|lops)\b.*\b(head|arm|hat|tail)\b.*\boff\b|\b(?:cut|cuts|chop|chops|knock|knocks|lop|lops) off\b.*\b(head|arm|hat|tail)\b|\b(behead|beheads|decapitate|decapitates)\b/.exec(c);
+  if (off && people.length >= 2) {
+    const [who, victim] = people;
+    const part = off[1] ?? off[2] ?? 'head';
+    const kind = part === 'arm' ? 'upper_arm:r' : part;
+    return [
+      { op: 'call', verb: 'strike', roles: tool ? { self: who, target: victim, tool } : { self: who, target: victim } },
+      { op: 'detach', id: victim, part: `${victim}%${kind}`, ref: part },
+      { op: 'say', id: victim, text: 'Oops!', dur: 1.2 },
+    ];
+  }
+  // a held thing swung round over the head (a snake, a lasso, a flag)
+  const whirled = /\b(?:swing|swings|whirl|whirls|twirl|twirls|spin|spins)\b (?:the |a |his |her |its )?([a-z]+)\b.*\b(?:around|round|over|above)\b.*\bhead\b/.exec(c);
+  if (whirled && people.length) {
+    // "picks up the snake and swings it": it is what was picked up
+    const word = whirled[1] === 'it' ? /\b(?:picks? up|grabs?|takes?) (?:the |a )?([a-z]+)/.exec(c)?.[1] : whirled[1];
+    const item = word ? find(new RegExp(`^${word}$`)) : undefined;
+    if (item) return [{ op: 'call', verb: 'whirl', roles: { self: people[0], item } }, { op: 'set', id: people[0], expression: 'laughing' }];
+  }
+  // a blow with a held thing: "the woman hits the man with the stick", "chop the tree with the axe"
+  const blow = /\b(?:hit|hits|strike|strikes|whack|whacks|smack|smacks|chop|chops|stab|stabs|slash|slashes|bonk|bonks)\b(?: down)? (?:the |a )?([a-z]+)/.exec(c);
+  if (blow && people.length) {
+    const target = find(new RegExp(`^${blow[1]}$`));
+    const by = /\bwith (?:the |a |his |her )?([a-z]+)/.exec(c)?.[1];
+    const held = by ? find(new RegExp(`^${by}$`)) : tool;
+    const who = people.find((p) => p !== target);
+    if (target && who) {
+      const out: Step2[] = [{ op: 'call', verb: 'strike', roles: held ? { self: who, target, tool: held } : { self: who, target } }];
+      if (/\bchop\b|\bchops\b/.test(c) && /tree/.test(target)) out.push({ op: 'anim', id: target, name: 'fall_over' });
+      else out.push({ op: 'say', id: target, text: 'Ow!', dur: 1 });
+      return out;
+    }
+  }
+
   // the toaster: a slice into a free slot, then its lever (the slider) down and up again
   if (/toaster/.test(c) && /\b(bread|slice|load|put)\b/.test(c)) {
     const out: Step2[] = [];

@@ -114,7 +114,7 @@ export interface OfferVerb {
 /**
  * Every library verb with a role a thing can fill, and what it is worth (§2.6, §8.4 1f). `act` is a motion aimed at
  * something (throw, push); `interact` is using a thing or being with someone (open, sit, ride, press, give, hug,
- * eat); `evil` is harming or stealing, which no library verb does yet. Not offered: `catch` (a reaction: `throw`
+ * eat); `evil` is harming or stealing, which no offered verb does. Not offered: `catch` (a reaction: `throw`
  * calls it, with a `from` no thing can fill), `melt` (the kernel's, §2.4), and the verbs a body does alone
  * (stand_up, wave, dance...), which have no role a thing fills.
  */
@@ -157,8 +157,9 @@ export const OFFER_VERBS: Readonly<Record<string, OfferVerb>> = {
  *  its next click program, the actor only starts it. Using a thing, so `interact`. */
 export const CLICK_OFFER: Readonly<OfferVerb> = { cls: 'interact', utility: 0.5, thingSelf: true, check: 'none' };
 
-/** Library verbs with a role a thing could fill that are deliberately not offered (see OFFER_VERBS). */
-export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt']);
+/** Library verbs with a role a thing could fill that are deliberately not offered (see OFFER_VERBS): the reactions,
+ *  and what a command asks for but nobody does unasked (whirling a thing over one's head, a blow with `strike`). */
+export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'whirl', 'strike']);
 
 /** Where a radius query looks when it is given none. */
 export const DEFAULT_RADIUS = 8;
@@ -497,6 +498,14 @@ function holderOf(engine: Engine, e: Entity): Entity | null {
   return a && HOLDING.has(a.type) ? p : null;
 }
 
+/** Whether a thing of these extents is too big for a body of height `h` to hold: the arms go round its thinnest
+ *  way (no more than half their height) and across its middle side (no more than 0.8 of it), and it may be longer
+ *  than they are tall (a snake, a spear, a ladder), up to 1.6 of their height. */
+export function tooBigToHold(ext: readonly number[], h: number): boolean {
+  const s = [...ext].sort((a, b) => a - b);
+  return s[0] > 0.5 * h || s[1] > 0.8 * h || s[2] > 1.6 * h;
+}
+
 /** How many hold an anchor's slots, and whether `who` is one of them (reservations, then attached things). */
 function occupants(c: Ctx, id: string, name: string): { n: number; mine: boolean } {
   const r = c.engine.occupancy.reserved(id, name);
@@ -592,9 +601,10 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
       const holder = holderOfCur(c, thing);
       if (holder && holder.id !== c.actor?.id) return { why: 'busy', ...at };
       if (c.held.length) return { why: 'busy', ...at };
-      // too big to get the arms round (a chair is not, for a boy), else too heavy for them (§2.1: 0.4 of their mass)
-      const ext = itemExtents(thing);
-      if (Math.max(ext[0], ext[1], ext[2]) > 0.8 * c.height) return { why: 'too_big', ...at };
+      // too big to get the arms round (a chair is not, for a boy), else too heavy for them (§2.1: 0.4 of their mass).
+      // What the arms go round is its girth, not its length: a long thin thing (a snake, a spear, a broom) is held
+      // by its middle or its handle, up to well over the lifter's height
+      if (tooBigToHold(itemExtents(thing), c.height)) return { why: 'too_big', ...at };
       if (c.actor && !canLift(engine, c.actor, thing)) return { why: 'too_heavy', ...at };
       return liftOfCur(c, thing) > c.handTop ? { why: 'unreachable', ...at } : at;
     }

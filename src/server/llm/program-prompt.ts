@@ -19,7 +19,7 @@ const EXAMPLES: Program[] = [SIT, OPEN, PICK_UP, DANCE, CLAP, SALUTE];
 
 /** The program job's system message (static). `verbs` are the verbs a program may call. */
 export function buildProgramSystemPrompt(verbs: readonly string[]): string {
-  const gestures = ANIM.filter((a) => !['hop', 'wobble', 'shake', 'spin', 'bounce', 'fall_over', 'pulse'].includes(a));
+  const gestures = ANIM.filter((a) => !['hop', 'wobble', 'shake', 'spin', 'bounce', 'fall_over', 'pulse', 'whirl'].includes(a));
   return `You write animation programs for "Paper World", a game of paper-cutout people, animals and things. A program is how any body that meets its needs does a verb: the engine binds it to the things playing its roles, measures them, walks them there and solves their arms. It is cached and reused for every body with the same key, so it must work on bodies of any size and proportion.
 
 OUTPUT: one JSON object {"program": PROGRAM} and nothing else.
@@ -43,7 +43,7 @@ MEASURES: lengths are {v, u, [of]}: v times a size, u = h | w | d | s (largest s
 STEPS (fields in [] optional; id, to, part, at are references):
 move {op:"move", id, to:PLACE | by:[x,y,z lengths], [speed:"slow"|"walk"|"run"|"fly"], [style:"walk"|"hop"|"slide"|"fly"|"arc"], [dur], [face]}
 set {op:"set", id, [scale], [tilt], [face], [expression:${EXPRESSIONS.map((x) => `"${x}"`).join('|')}], [state:{flag:value}], [dur]}
-anim {op:"anim", id, name, [times:1-10]}: whole body "hop"|"wobble"|"shake"|"spin"|"bounce"|"fall_over"|"pulse"; gestures (clips the body plan has): ${gestures.map((g) => `"${g}"`).join('|')}
+anim {op:"anim", id, name, [times:1-10]}: whole body "hop"|"wobble"|"shake"|"spin"|"bounce"|"fall_over"|"pulse"|"whirl" (round and round; a held thing whirls round the hand); gestures (clips the body plan has): ${gestures.map((g) => `"${g}"`).join('|')}
 pose {op:"pose", id, part, [rot:[x,y,z] deg], [move:[x,y,z lengths]], [times], [dur]}
 reach {op:"reach", id, limb:"handL"|"handR"|"hands"|"footL"|"footR"|"head"|"mouth", [to], [off:[x,y,z lengths]], [bring], [alt:[refs]], [lean], [follow], [hold], [dur], [back:true]}
 operate {op:"operate", id, part, [to:0..1 or "toggle"], [dur]}

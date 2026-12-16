@@ -6,7 +6,7 @@ import { figureOfEntity, isSolidFigure, parentAnchor, topPoint } from './transfo
 import { AnchorError, anchorRest, anchorsOf, anchorsStrict, parseAnchorRef, resolveAnchor, v1AnchorName, type AnchorType, type FigAnchor } from '../figure/anchors';
 import { findPart, framesOf, restFacing, subtree, toWorldAxes } from '../figure/pose';
 import { principalExtents } from '../props/units';
-import { canonicalCompare, partKinds, restGeometry } from '../figure/kinds';
+import { canonicalCompare, kindOf, partKinds, restGeometry } from '../figure/kinds';
 import { I3, apply, euler, transpose } from '../figure/math';
 import type { Place2, Step2, StepOf } from '../program/schema';
 import { MAX_BOUND_STEPS } from '../program/bind';
@@ -421,7 +421,10 @@ export class FallTask extends BaseTask {
     e.pos[2] += this.vz * dt;
     const exclude = new Set([e.id, ...this.engine.descendants(e.id)]);
     if (this.popFrom) exclude.add(this.popFrom);
-    const support = supportAt(w, e.pos[0], e.pos[2], exclude, Infinity, e.local);
+    let support = supportAt(w, e.pos[0], e.pos[2], exclude, Infinity, e.local);
+    // a piece popping off falls past whoever stands by (a head knocked off lands on the ground, not on the knight)
+    const by = this.popFrom && support.id ? w.get(support.id) : undefined;
+    if (by && (this.engine.props(by)?.flags ?? []).includes('alive')) support = supportAt(w, e.pos[0], e.pos[2], exclude.add(by.id), Infinity, e.local);
     if (e.pos[1] <= support.y) {
       e.pos[1] = support.y;
       this.vy = this.vx = this.vz = 0;
@@ -476,6 +479,26 @@ export class YawTask extends BaseTask {
     return k >= 1;
   }
 }
+
+/** Seconds a whirl takes a turn at full speed. */
+export const WHIRL_TURN_S = 0.45;
+
+/** A whirl's angle in degrees at `k` (0..1) of `times` turns: easing up to speed over the first half turn and down
+ *  over the last, steady between (always all the way round, back where it began). */
+export function whirlAngle(k: number, times: number): number {
+  const n = Math.max(1, times);
+  const ramp = Math.min(0.5, 0.25 / n);
+  // a trapezoid of speed: the eased ends take `ramp` of the time each and cover half their time's share
+  const total = 1 - ramp;
+  let d: number;
+  if (k < ramp) d = (k * k) / (2 * ramp);
+  else if (k > 1 - ramp) d = total - ((1 - k) * (1 - k)) / (2 * ramp);
+  else d = k - ramp / 2;
+  return (360 * n * d) / total;
+}
+
+/** How far over a knocked-out body lies (degrees of tilt, as `anim fall_over` leaves it). */
+export const KNOCKED_TILT = 85;
 
 function setTasks(action: ResolvedSet, engine: Engine): Task[] {
   const tasks: Task[] = [];
@@ -597,9 +620,12 @@ function setTasks(action: ResolvedSet, engine: Engine): Task[] {
       ),
     );
   }
-  if (action.tilt !== undefined) {
+  // knocked out, a body falls over where it stands (and stays down); coming round, it gets up again
+  const ko = action.state?.knocked_out;
+  const tiltTo = action.tilt ?? (typeof ko === 'boolean' ? (ko ? KNOCKED_TILT : 0) : undefined);
+  if (tiltTo !== undefined) {
     let from = 0;
-    const to = action.tilt;
+    const to = tiltTo;
     tasks.push(
       new Tween(
         action.id,
@@ -652,18 +678,21 @@ function animTask(action: AnimAction, engine: Engine): Task {
       action.delay ?? 0,
     );
   }
-  const cycle: Record<string, number> = { hop: 0.5, wobble: 0.8, shake: 0.5, spin: 0.8, bounce: 0.5, fall_over: 0.6, pulse: 0.5 };
+  const cycle: Record<string, number> = { hop: 0.5, wobble: 0.8, shake: 0.5, spin: 0.8, bounce: 0.5, fall_over: 0.6, pulse: 0.5, whirl: WHIRL_TURN_S };
   const dur = cycle[action.name] * times;
   let baseTilt = 0;
   let baseScale = 1;
   let baseYaw = 0;
   // a solid model spins round once on the spot (a flat cutout cartwheels in its plane)
   let turnSpin = false;
+  // a whirl of a thing in a hand turns it round the hand (a view's business, the transient's `whirl`); a free
+  // thing turns on the spot
+  let heldWhirl = false;
   const usesTilt = action.name === 'wobble' || action.name === 'spin' || action.name === 'fall_over';
   const usesScale = action.name === 'pulse';
   return new Tween(
     action.id,
-    usesTilt ? 'tilt' : usesScale ? 'scale' : undefined,
+    usesTilt ? 'tilt' : usesScale ? 'scale' : action.name === 'whirl' ? 'facing' : undefined,
     dur,
     (k) => {
       const e = w.get(action.id);
@@ -691,11 +720,18 @@ function animTask(action: AnimAction, engine: Engine): Task {
           tr.ofs[1] = Math.sin(c * Math.PI) * h * 0.03;
           break;
         case 'fall_over':
-          e.tilt = lerp(baseTilt, 85, easeIn(k));
+          e.tilt = lerp(baseTilt, KNOCKED_TILT, easeIn(k));
           break;
         case 'pulse':
           e.scale = baseScale * (1 + Math.sin(c * Math.PI) * 0.15);
           break;
+        case 'whirl': {
+          // up to speed in the first turn, steady, and slowing in the last
+          const a = whirlAngle(k, times);
+          if (heldWhirl) tr.whirl = a;
+          else e.yaw = baseYaw + a;
+          break;
+        }
       }
     },
     () => {
@@ -705,6 +741,7 @@ function animTask(action: AnimAction, engine: Engine): Task {
       baseScale = e.scale;
       baseYaw = e.yaw ?? 0;
       turnSpin = action.name === 'spin' && isSolidFigure(e);
+      heldWhirl = action.name === 'whirl' && !!e.parent && !!e.anchor?.startsWith('@');
       engine.emit({ type: 'anim', id: action.id, name: action.name, times });
       return true;
     },
@@ -717,7 +754,8 @@ function animTask(action: AnimAction, engine: Engine): Task {
       tr.sq = 1;
       if (action.name === 'spin' || action.name === 'wobble') e.tilt = baseTilt;
       // ends facing exactly as it began
-      if (turnSpin) e.yaw = baseYaw;
+      if (turnSpin || (action.name === 'whirl' && !heldWhirl)) e.yaw = baseYaw;
+      delete tr.whirl;
       if (action.name === 'pulse') e.scale = baseScale;
     },
     action.delay ?? 0,
@@ -781,7 +819,9 @@ function removeTasks(action: RemoveAction, engine: Engine): Task[] {
   });
 }
 
-/** A piece comes off its owner, becomes its own thing at the same spot, and falls to the ground. */
+/** A piece comes off its owner, becomes its own thing at the same spot, and falls to the ground. A living thing
+ *  that loses its head (a paper cutout's pops off) is knocked out: it falls over and lies there, and the head
+ *  bounces once where it lands. */
 function detachTasks(action: ResolvedDetach, engine: Engine): Task[] {
   return [
     new Tween(
@@ -789,12 +829,29 @@ function detachTasks(action: ResolvedDetach, engine: Engine): Task[] {
       undefined,
       0,
       () => undefined,
-      () => engine.detachPiece(action.id, action.part, action.newId) !== null,
+      () => {
+        const got = engine.detachPiece(action.id, action.part, action.newId);
+        if (got === null) return false;
+        const owner = engine.world.get(action.id);
+        if (owner && lostHead(engine, owner, got)) {
+          engine.run([{ op: 'set', id: owner.id, state: { knocked_out: true }, dur: 0.6, delay: 0.2 }, { op: 'anim', id: got, name: 'bounce', delay: 1 }], `rule_ko_${engine.nextKey()}`);
+        }
+        return true;
+      },
       undefined,
       action.delay ?? 0,
     ),
     new FallTask(action.newId, engine, (action.delay ?? 0) + 0.01, action.id),
   ];
+}
+
+/** Whether the piece `pieceId` that just came off `owner` was a living thing's head (or the neck it is on). */
+export function lostHead(engine: Engine, owner: Entity, pieceId: string): boolean {
+  const piece = engine.world.get(pieceId);
+  const fig = figureOfEntity(owner);
+  if (!piece || !fig || owner.state.knocked_out === true || !(engine.props(owner)?.flags ?? []).includes('alive')) return false;
+  const k = kindOf(fig, String(piece.state.piece));
+  return k === 'head' || k === 'neck';
 }
 
 function reattachTask(action: ReattachAction, engine: Engine): Task {

@@ -28,6 +28,9 @@ export interface Transient {
   wheels?: Record<string, number>;
   /** The pose a reach holds (engine/ik.ts), blended over the clip until the next reach or `back`. */
   ik?: IkHold;
+  /** A held thing whirled round (`anim whirl`): degrees turned about the hand that holds it, which views add to
+   *  the way it faces and turn it round its grip by. */
+  whirl?: number;
 }
 
 /**
