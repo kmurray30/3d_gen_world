@@ -423,7 +423,8 @@ export class SceneView {
               const dx = pos[0] - o[0], dz = pos[2] - o[2];
               shownPos = [o[0] + dx * Math.cos(d) + dz * Math.sin(d), pos[1], o[2] - dx * Math.sin(d) + dz * Math.cos(d)];
             }
-            fv.heldFacing = shown + (sock?.yaw ?? 0);
+            // (a thing on its top keeps its own facing, as it did on the plain top)
+            if (held?.type !== 'top') fv.heldFacing = shown + (sock?.yaw ?? 0);
           }
           // a person in a seat (a chair, a saddle, a car's driving seat) sits in it
           fv.seated = held?.type === 'seat';
