@@ -32,6 +32,8 @@ export type LogInput =
   /** A vehicle a player drives, where its driving put it (the driving itself runs on the client until it moves
    *  into the step). */
   | { type: 'vehicle'; id: string; pos: Vec3; yaw: number }
+  /** What the player's pad says to the thing they ride (ride.ts): speed and turn, until it changes. */
+  | { type: 'steer'; throttle: number; turn: number }
   /** The time of day was changed by hand. */
   | { type: 'sky'; time: TimeOfDay }
   /** A program the server sent for a later `call` to pin (§4.8): learnt into the engine's library. */
@@ -108,6 +110,9 @@ export function applyInput(engine: Engine, input: LogInput): void {
       return;
     case 'vehicle':
       engine.vehicle(input.id, input.pos, input.yaw);
+      return;
+    case 'steer':
+      engine.steer(input.throttle, input.turn);
       return;
     case 'sky':
       engine.setSky(input.time);

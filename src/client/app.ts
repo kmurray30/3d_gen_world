@@ -27,7 +27,7 @@ import { SOUND_MODES } from './audio/mixer';
 import { Traffic, setTrafficLook } from './traffic';
 import { DriveButton, DriveController, drawDistance, driveInput, townSprites } from './drive';
 import { queryOffers, warmOffers } from '../shared/engine/offers';
-import { planActions, runAction, type ActionSlot } from '../shared/engine/player-actions';
+import { getOffAction, planActions, runAction, type ActionSlot } from '../shared/engine/player-actions';
 import { anchorSetOf } from '../shared/program/rel';
 import { ActionBar } from './ui/actions';
 import { TalkChips } from './ui/talk';
@@ -36,6 +36,7 @@ import type { TalkSuggestions } from '../shared/talk';
 import { warmGaits } from '../shared/engine/gait';
 import { PLAYER_BODY, bodyEye, bodySpecFor } from '../shared/engine/body';
 import { Hijack, ridePitch } from './app/hijack';
+import { RideControl } from './app/ride';
 
 declare global {
   interface Window {
@@ -180,6 +181,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   // a command that makes you do something moves a body like your avatar (engine/body.ts)
   engine.bodySpec = bodySpecFor(config.avatar?.word, config.avatar?.heightM ?? 1.5);
   const hijack = new Hijack();
+  const rideCtl = new RideControl();
   let holdOn = false;
   if (!atlas) recordVisit(slug, engine.world.size);
   if (atlas) {
@@ -492,8 +494,12 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       else if (code === 'KeyL') cycleLook();
       else if (code === 'KeyT') cycleTime();
       else if (code === 'KeyM') cycleSound();
-      else if (code === 'KeyE') drive?.toggle();
-      else if (code === 'KeyF') pressAction('interact');
+      else if (code === 'KeyE') {
+        // riding (app/ride.ts): E gets off; else it gets in or out of a car in the town
+        const off = getOffAction(engine);
+        if (!off) drive?.toggle();
+        else if (off.run) runAction(engine, off.run, () => store.pushUndo());
+      } else if (code === 'KeyF') pressAction('interact');
       else if (code === 'KeyQ') pressAction('hold');
       else if (code === 'KeyG') pressAction('use');
       else if (code === 'KeyX') pressAction('extra');
@@ -586,8 +592,12 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     player.pitchLimits = [lo, hi];
     let moving = false;
     let driving = !!drive?.active;
+    // on a horse, a bike or in a car (app/ride.ts): the pad steers it, and only Get off gets down
+    const wasSteering = rideCtl.steering;
+    const steering = rideCtl.input(engine, move, !touch && desktop.sprint, !driving && rig.drivesPlayer, look, dt);
+    if (steering && !wasSteering) hud.toast(coarse ? 'The pad steers. Push past the ring to go fast.' : 'WASD steers, Shift goes fast, E gets off.', 'info', 2500);
     // a command moving your body: your walking fights it, and enough of that breaks free (app/hijack.ts)
-    const ride = driving ? 'none' : hijack.update(engine, dt, rig.drivesPlayer ? move : [0, 0], rig.drivesPlayer ? look : [0, 0]);
+    const ride = driving || steering ? 'none' : hijack.update(engine, dt, rig.drivesPlayer ? move : [0, 0], rig.drivesPlayer ? look : [0, 0]);
     if (ride === 'free') hud.toast('You break free.', 'info', 1600);
     else if (ride === 'resist') {
       if (!holdOn) hud.toast('Hold on...', 'info', 1000);
@@ -626,7 +636,10 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     };
     rig.eye = eyeOf();
     if (rig.eye && engine.hijacked) p.pitch += (ridePitch(engine, rig.eye) - p.pitch) * Math.min(1, dt * 3);
-    const cam = driving ? drive!.camera(dt, look, sens) : rig.update(dt, p, engine.body ? [0, 0] : look, sens, { move, up: desktop.upAxis, fast: desktop.sprint });
+    // riding, the camera follows the ride as it is drawn (app/ride.ts)
+    const riding = driving ? null : rideCtl.view(engine, p);
+    const cam = driving ? drive!.camera(dt, look, sens) : rig.update(dt, riding ?? p, engine.body ? [0, 0] : look, sens, { move, up: desktop.upAxis, fast: desktop.sprint });
+    if (riding) p.pitch = riding.pitch;
     if (drive) driveButton?.set(drive.tick(dt), driving);
     if (!coarse) {
       if (desktop.locked) {
@@ -657,7 +670,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     if (now - planAt > 120) {
       planAt = now;
       actionBar.set(driving ? {} : planActions(engine, targetId));
-      talk.update(driving ? undefined : targetId);
+      // (not to what they ride: that one is under them)
+      talk.update(driving || targetId === engine.mount?.id ? undefined : targetId);
     }
     // cars stay round what is drawn: the camera (it flies free of you in the free view)
     traffic?.update(dt, cam.pos);
@@ -665,9 +679,10 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     // the body moved this frame: the eye goes with it
     if (rig.mode === 'first' && !driving) {
       const eye = eyeOf();
+      const rideNow = eye ? rideCtl.view(engine, p) : null;
       if (eye) {
-        cam.pos = eye;
-        cam.yaw = p.yaw;
+        cam.pos = rideNow ? rideCtl.eye(eye, dt) : eye;
+        cam.yaw = rideNow?.yaw ?? p.yaw;
         cam.pitch = p.pitch;
       }
     }

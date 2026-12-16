@@ -95,8 +95,20 @@ const WHY: Record<string, string> = {
   no_slot: "Can't pick that up",
 };
 
+/** Riding something (a horse, a car, a skateboard: ride.ts): the button that gets off it, else null. */
+export function getOffAction(engine: Engine): PlannedAction | null {
+  const m = engine.mount;
+  if (!m) return null;
+  const name = nameOf(m);
+  if (!engine.steerable) return { label: `Get off ${name}`, disabled: true };
+  return { label: `Get off ${name}`, run: { kind: 'steps', text: `i get off the ${name}`, steps: [{ op: 'call', verb: 'dismount', roles: { self: 'player', target: m.id } }] } };
+}
+
 /** The four buttons for the player looking at `target` (an entity id, or none). */
 export function planActions(engine: Engine, target?: string | null): ActionPlan {
+  // riding, the pad steers and the one button gets off
+  const off = getOffAction(engine);
+  if (off) return { use: off };
   const w = engine.world;
   const held = w.player.held ? w.get(w.player.held) : undefined;
   let thing = target ? w.get(target) : undefined;

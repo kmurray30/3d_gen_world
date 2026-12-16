@@ -41,6 +41,7 @@ import { findMovers, findPieceName, moverState, movers, pieceParts, wantedState,
 import type { Structure } from '../structure/types';
 import type { Cause, WarnCode } from './codes';
 import { BODY_WORD, PLAYER_BODY, bodyEntity, bodyRefs, playerYawOf, type BodySpec } from './body';
+import { mountOf, rideStep, type RideState, type SteerInput } from './ride';
 
 /** What an event says, before the engine stamps it with its cause. */
 export type EngineEventBody =
@@ -141,6 +142,9 @@ export class Engine {
   bodySpec: BodySpec = { word: BODY_WORD, heightM: 1.75 };
   /** The commands driving the player's body: while one runs, the body is theirs. */
   private readonly hijacks = new Set<string>();
+  /** What the player's pad says to what they ride (ride.ts), as last logged, and the ride it steers. */
+  private steering: SteerInput = { throttle: 0, turn: 0 };
+  private rideState: RideState | null = null;
 
   constructor(world: World) {
     this.world = new WorldModel(world);
@@ -898,6 +902,7 @@ export class Engine {
     this.world.grid.invalidate();
     this.time += dt;
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
+    this.rideState = rideStep(this, this.rideState, this.steering, dt);
     this.driveBody(dt);
     this.carry();
     // this tick's reservations, granted together in sorted holder id order (§1.8)
@@ -1001,6 +1006,32 @@ export class Engine {
     e.pos = [...pos];
     e.yaw = yaw;
     e.flip = false;
+  }
+
+  /** What the player's pad says to the thing they ride (ride.ts): logged when it changes, and each step steers by
+   *  it. Quantised, so a held pad logs once. */
+  steer(throttle: number, turn: number): void {
+    const q = (v: number, lo: number, hi: number) => Math.round(Math.max(lo, Math.min(hi, v)) * 32) / 32;
+    const t = q(throttle, -1, 2), r = q(turn, -1, 1);
+    if (t === this.steering.throttle && r === this.steering.turn) return;
+    this.record({ type: 'steer', throttle: t, turn: r });
+    this.steering = { throttle: t, turn: r };
+  }
+
+  /** The rideable thing the player's body is on (a horse, a car, a skateboard), or undefined. */
+  get mount(): Entity | undefined {
+    return mountOf(this);
+  }
+
+  /** Whether the player's walking steers what they ride now (on it, and no command is moving them or it). */
+  get steerable(): boolean {
+    const m = mountOf(this);
+    return !!m && !this.hijacked && !this.scheduler.isClaimed(m.id, 'xz') && !this.scheduler.isClaimed(m.id, 'y');
+  }
+
+  /** The ride's speed now (m/s, negative backing up), 0 when not steering one. */
+  get rideSpeed(): number {
+    return this.rideState?.v ?? 0;
   }
 
   /** The time of day, changed by hand. */
