@@ -667,7 +667,10 @@ export class Engine {
   /** A code-drawn thing's piece (the slice of a yam, a cork, a hat) comes off as a figure of its own, where it was. */
   private detachFigurePiece(e: Entity, fig: Figure, part: string, newId: string): string | null {
     const p = findPart(fig, part);
-    if (!p || e.state[`off_${p.name}`] === true || !p.parent) return null;
+    // a part hung from the figure's root comes off only when its author made it a piece and the rest stays
+    // (the declaration's quill), never the body itself
+    const root = !!p && !p.parent && (!p.piece || !fig.parts.some((q) => !q.parent && q.name !== p.name));
+    if (!p || e.state[`off_${p.name}`] === true || root) return null;
     // a part of a piece that is already off came off with it
     const byName = new Map(fig.parts.map((q) => [q.name, q]));
     for (let a = p.parent ? byName.get(p.parent) : undefined; a; a = a.parent ? byName.get(a.parent) : undefined) if (e.state[`off_${a.name}`] === true) return null;

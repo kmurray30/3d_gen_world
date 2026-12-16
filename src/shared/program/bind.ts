@@ -163,8 +163,11 @@ export function stepRefs(s: Step2): RefUse[] {
       break;
     case 'anim':
     case 'drop':
-    case 'remove':
       id(s.id);
+      break;
+    case 'remove':
+      // `remove all` (streamed commands only) names no one
+      if (s.id !== 'all') id(s.id);
       break;
     case 'attach':
       id(s.id);
