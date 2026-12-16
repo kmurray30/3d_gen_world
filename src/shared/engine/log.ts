@@ -4,7 +4,8 @@
  * entries onto the same world at the same ticks, with the fixed step, gives the same world digest on the same
  * engine build. What goes in is what comes from outside the engine: a typed command (its text, then its streamed
  * steps as they arrived, then the end of its stream), clicks and pokes, the player's bumps, position and
- * view, what they take into their hands and let go of, a driven vehicle's pose, and the time of day. Inputs on local things (traffic) are never logged.
+ * view, what they take into their hands and let go of, the body a command gives them and their taking it back, a
+ * driven vehicle's pose, and the time of day. Inputs on local things (traffic) are never logged.
  */
 import type { ResolvedStep } from '../schema';
 import type { Program, Step2 } from '../program/schema';
@@ -12,7 +13,7 @@ import type { StepResolutions } from '../program/streamed';
 import type { TimeOfDay, Vec3, World } from '../types';
 import type { Bump } from './collide';
 import type { Cause } from './codes';
-import { Engine, type ReleaseHow } from './index';
+import { Engine, type FreeHow, type ReleaseHow } from './index';
 
 export type LogInput =
   /** A command's script opens (a typed command carries its text; a hand-written script none). `lang` 1 is the
@@ -38,7 +39,12 @@ export type LogInput =
   /** The player took a thing into their hands. */
   | { type: 'hold'; id: string }
   /** The player let go of what they carry: dropped, put on a thing, thrown or eaten. */
-  | { type: 'release'; how: ReleaseHow; onto?: string };
+  | { type: 'release'; how: ReleaseHow; onto?: string }
+  /** A command made the player do something: they get a body (body.ts), this person at this height. */
+  | { type: 'embody'; word: string; heightM: number }
+  /** The player took their body back: they fought the command off (`struggle`), or moved to get up from where it
+   *  sits (`stand`). */
+  | { type: 'free'; how: FreeHow };
 
 export type LogEntry = LogInput & { tick: number };
 
@@ -114,6 +120,12 @@ export function applyInput(engine: Engine, input: LogInput): void {
       return;
     case 'release':
       engine.release(input.how, input.onto);
+      return;
+    case 'embody':
+      engine.embody({ word: input.word, heightM: input.heightM });
+      return;
+    case 'free':
+      engine.free(input.how);
       return;
   }
 }

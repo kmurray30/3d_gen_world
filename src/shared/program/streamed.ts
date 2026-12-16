@@ -302,7 +302,8 @@ export function streamedRoles(step: Step2, made: ReadonlySet<string>): string[] 
   return [...out].sort();
 }
 
-/** The ops whose `id` acts on a thing, which the player is not (a say by the player is narration). */
+/** The ops whose `id` acts on a thing: naming the player there gives them a body to do it (engine/body.ts; a say by
+ *  the player is narration). */
 export const ACTS_ON_THING: ReadonlySet<Op2> = new Set<Op2>(['move', 'set', 'anim', 'attach', 'drop', 'detach', 'reattach', 'operate', 'pose', 'remove', 'effect', 'reach', 'roll', 'emit', 'use']);
 
 /**

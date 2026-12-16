@@ -22,6 +22,7 @@ const client = labEngine(
     labThing('ball_1', 'tennis ball', [2, 0, -1]),
     labThing('woman_1', 'woman', [-3, 0, 0]),
     labThing('woman_2', 'woman', [-5, 0, 0]),
+    labThing('cheese_1', 'cheese', [1, 0.8, 3]),
   ],
   { player: [0, 1.6, 6] },
 );
@@ -60,6 +61,11 @@ describe('routing (§4.1)', () => {
     ['the man picks up the tennis ball', { op: 'call', verb: 'pick_up', roles: { self: 'man_1', item: 'ball_1' } }],
     ['the man waves', { op: 'call', verb: 'wave', roles: { self: 'man_1' } }],
     ['the man dances', { op: 'call', verb: 'dance', roles: { self: 'man_1' } }],
+    // "I" is the player, whose body the client's engine moves (engine/body.ts); a person stands in for it here
+    ['I pick up the cheese', { op: 'call', verb: 'pick_up', roles: { self: 'player', item: 'cheese_1' } }],
+    ['i sit on the chair', { op: 'call', verb: 'sit', roles: { self: 'player', target: 'chair_1' } }],
+    ['I eat the toast.', { op: 'call', verb: 'eat', roles: { self: 'player', item: 'toast_1' } }],
+    ['me waves', { op: 'call', verb: 'wave', roles: { self: 'player' } }],
   ];
   for (const [text, step] of hits) {
     it(`routes "${text}" in under 0.1 s`, () => {
@@ -78,6 +84,8 @@ describe('routing (§4.1)', () => {
     ['the cat eats the toast', 'no cat in the world'],
     ['the woman waves', 'two women'],
     ['the man juggles', 'no such verb in the library or the cache'],
+    ['you pick up the cheese', '"you" is not the player'],
+    ['I eat the chair', 'a chair is not edible, for the player either'],
     ['the toast eats the dog', 'toast has no mouth: no eat program binds'],
     ['the man eats the chair', 'a chair is not edible'],
     ['make it rain', 'no subject'],

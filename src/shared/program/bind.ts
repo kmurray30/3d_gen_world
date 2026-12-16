@@ -518,13 +518,14 @@ export class ProgramLibrary {
     return this.hashes.get(hash);
   }
 
-  /** The first program for the verb whose needs the roles meet (no warning for those that do not). */
+  /** The first program for the verb whose needs the roles meet (no warning for those that do not). The player meets
+   *  them as the body a command would give them (Engine.playerStandIn). */
   choose(engine: Engine, verb: string, roles: Record<string, string | readonly string[]>): Program | null {
     for (const p of this.candidates(verb)) {
       const ok = Object.entries(p.roles).every(([role, need]) => {
         const v = roles[role];
         const ids = v === undefined ? [] : typeof v === 'string' ? [v] : [...v];
-        return ids.length > 0 && ids.every((id) => (id === 'player' ? needsMissing(engine, null, need) : engine.world.has(id) ? needsMissing(engine, engine.world.get(id)!, need) : ['thing']).length === 0);
+        return ids.length > 0 && ids.every((id) => (id === 'player' ? needsMissing(engine, engine.playerStandIn(), need) : engine.world.has(id) ? needsMissing(engine, engine.world.get(id)!, need) : ['thing']).length === 0);
       });
       if (ok) return p;
     }

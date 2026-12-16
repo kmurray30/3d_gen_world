@@ -5,6 +5,7 @@ import type { CompactWorld, StreamEvent } from '../../shared/schema';
 import type { Engine } from '../../shared/engine/index';
 import { entityLine } from '../../shared/engine/world-line';
 import { renderHeight } from '../../shared/engine/sizing';
+import { PLAYER_BODY } from '../../shared/engine/body';
 import { describeParts } from '../../shared/structure/joints';
 import type { Entity } from '../../shared/types';
 import { receiveModel, type ModelDelivery } from '../../shared/figure/model';
@@ -104,8 +105,12 @@ export function compactWorld(engine: Engine, target?: string, limit = 40, rigOf:
   const model = engine.world;
   const p = model.player.pos;
   const r1 = (v: number) => Math.round(v * 10) / 10;
+  // the player's body (engine/body.ts) is the player: not a thing in the world line, and what it holds they hold
+  const bodyHeld = model.children(PLAYER_BODY).find((c) => /^@(hand|chest)/.test(c.anchor ?? ''))?.id;
+  const held = model.player.held ?? bodyHeld;
   const entities = model
     .list()
+    .filter((e) => e.id !== PLAYER_BODY)
     .map((e) => ({ e, pos: model.worldPos(e) }))
     .sort((a, b) => Math.hypot(a.pos[0] - p[0], a.pos[2] - p[2]) - Math.hypot(b.pos[0] - p[0], b.pos[2] - p[2]))
     .slice(0, limit)
@@ -116,7 +121,7 @@ export function compactWorld(engine: Engine, target?: string, limit = 40, rigOf:
       // height above the ground under it, so things on a hill are not reported as floating
       pos: [r1(pos[0]), r1(e.parent ? pos[1] : pos[1] - model.ground(pos[0], pos[2])), r1(pos[2])] as [number, number, number],
       h: r1(renderHeight(e)),
-      parent: e.parent,
+      parent: e.parent === PLAYER_BODY ? undefined : e.parent,
       state: Object.keys(e.state).length ? e.state : undefined,
       effects: e.effects.length ? e.effects : undefined,
       structure: e.structure ? { gen: e.structure.gen, params: e.structure.params } : undefined,
@@ -124,7 +129,7 @@ export function compactWorld(engine: Engine, target?: string, limit = 40, rigOf:
       parts: e.structure ? structureParts(e) : figureOfEntity(e) ? figurePieces(e) : partsOf(e.sprite.file ? rigOf(e.sprite.file) : undefined),
       ...entityLine(engine, e),
     }));
-  return { player: { pos: [r1(p[0]), r1(p[1] - model.ground(p[0], p[2])), r1(p[2])], yaw: Math.round(model.player.yaw * 100) / 100, ...(model.player.held ? { held: model.player.held } : {}) }, target, entities };
+  return { player: { pos: [r1(p[0]), r1(p[1] - model.ground(p[0], p[2])), r1(p[2])], yaw: Math.round(model.player.yaw * 100) / 100, ...(held ? { held } : {}) }, target, entities };
 }
 
 /** A code-drawn thing's pieces that come off (its moving parts and places are in its anchors). */

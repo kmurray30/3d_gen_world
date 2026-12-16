@@ -46,6 +46,7 @@ import { slotsOf } from './occupancy';
 import { crownHeight } from './sizing';
 import { DEG, rotateY } from './math';
 import { PRIMARY_KINDS } from './tasks';
+import { PLAYER_BODY } from './body';
 
 export type OfferClass = 'act' | 'interact' | 'evil';
 export type OfferWhy = 'no_slot' | 'too_big' | 'too_heavy' | 'unreachable' | 'busy' | 'state';
@@ -823,7 +824,8 @@ export function queryOffers(engine: Engine, actor: string, o: OfferQuery = {}): 
   c.acts = c.acts && (!o.verbs || o.verbs.includes('click')) && (!o.classes || o.classes.includes(CLICK_OFFER.cls));
   const out: Offer[] = [];
   const consider = (e: Entity, d: number) => {
-    if (e.local || e.hidden || e.id === actor) return;
+    // the player's body (body.ts) is the player, nothing to do things to
+    if (e.local || e.hidden || e.id === actor || e.id === PLAYER_BODY) return;
     offersOn(c, e, d, allow, out);
   };
   const distTo = (e: Entity) => {
