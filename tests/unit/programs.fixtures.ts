@@ -1,63 +1,20 @@
 /**
- * The worked examples of design §10, written exactly as the design writes them, and v2 programs for three set
- * words (toaster, light switch, door) written by hand as test fixtures (1c's codemod converts the set later).
+ * The worked examples of design §10, and v2 programs for three set words (toaster, light switch, door) written by
+ * hand as test fixtures (1c's codemod converts the set later). The examples that are real verbs (insert, toast,
+ * sit, eat, open, close, pick up) live in the shared verb library (src/shared/program/library.ts) and are
+ * re-exported here; the rest are written exactly as the design writes them.
  */
 import type { Program, Step2 } from '../../src/shared/program/schema';
+import { CLOSE, EAT, EAT_QUAD, INSERT, OPEN, PICK_UP, SIT, TOAST } from '../../src/shared/program/library';
 
-/* ----- §10 example 1: the toaster ----- */
-export const INSERT: Program = JSON.parse(`{"v":2,"class":"shared","verb":"insert","roles":{"self":{"anchors":["slot"]},"item":{}},"steps":[
- {"op":"if","cond":{"free":"self@slot"},"then":[
-  {"op":"if","cond":{"fits":"item","into":"self@slot","unit":true},
-   "then":[{"op":"attach","id":"item","to":"self","where":"self@slot","unit":true}],
-   "else":[{"op":"if","cond":{"cmp":[{"v":1,"u":"h","of":"item"},"<=",{"v":3,"u":"h","of":"self"}]},
-     "then":[{"op":"move","id":"item","to":{"anchor":"self@top"},"style":"hop"},{"op":"anim","id":"item","name":"bounce"},
-             {"op":"move","id":"item","to":{"rel":"front","of":"self","dist":"touch"},"style":"hop"}]},
-    {"op":"say","id":"self","text":"Won't fit!"}]}],
-  "else":[{"op":"say","id":"self","text":"Full!"}]}]}`);
-export const TOAST: Program = JSON.parse(`{"v":2,"class":"shared","verb":"toast","roles":{"self":{"anchors":["slot","slider"]}},"steps":[
- {"op":"operate","id":"self","part":"self@slider","to":1},{"op":"say","id":"self","text":"Tick tick tick...","dur":2.5},{"op":"wait","dur":3},
- {"op":"operate","id":"self","part":"self@slider","to":0},
- {"op":"par","do":[{"op":"anim","id":"self@slot","name":"hop"},{"op":"say","id":"self","text":"Ding!","dur":1.5}]}]}`);
+export { CLOSE, EAT, EAT_QUAD, INSERT, OPEN, PICK_UP, SIT, TOAST };
 
-/* ----- example 2: sit ----- */
-export const SIT: Program = JSON.parse(`{"v":2,"class":"shared","verb":"sit","roles":{"self":{"anchors":["hip","foot"]},"target":{"anchors":["seat"]}},"steps":[
- {"op":"use","id":"self","at":"target@seat","as":"s","do":[
-   {"op":"if","cond":{"cmp":[{"y":"s"},">",{"v":1.2,"u":"leg","of":"self"}]},
-    "then":[{"op":"if","cond":{"has":"self","kind":"wing"},
-      "then":[{"op":"move","id":"self","to":{"anchor":"s"},"style":"fly"}],
-      "else":[{"op":"move","id":"self","to":{"anchor":"s"},"style":"hop"}]}]},
-   {"op":"attach","id":"self","to":"target","where":"s"}],
-  "else":[{"op":"say","id":"self","text":"No room."}]}]}`);
-
-/* ----- example 3: eat and drink ----- */
-export const EAT_QUAD: Program = JSON.parse(`{"v":2,"class":"shared","verb":"eat","roles":{"self":{"rig":["quad"],"anchors":["mouth"]},"item":{"flags":["edible"]}},"steps":[
- {"op":"use","id":"self","at":"item@base","as":"b","do":[
-  {"op":"reach","id":"self","limb":"mouth","to":"b","lean":true,"hold":0.4},
-  {"op":"if","cond":{"has":"item","flag":"holdable"},
-   "then":[{"op":"attach","id":"item","to":"self","where":"self@mouth"},{"op":"remove","id":"item","how":"pop"}],
-   "else":[{"op":"say","id":"self","text":"Munch!","dur":1},{"op":"set","id":"item","state":{"bitten":true}}]},
-  {"op":"reach","id":"self","limb":"mouth","back":true}]}]}`);
-export const EAT: Program = JSON.parse(`{"v":2,"class":"shared","verb":"eat","roles":{"self":{"anchors":["hand:l","hand:r","chest","mouth"]},"item":{"flags":["edible"]}},"steps":[
- {"op":"if","cond":{"has":"item","flag":"holdable"},
-  "then":[{"op":"call","verb":"pick_up","roles":{"self":"self","item":"item"}},
-   {"op":"reach","id":"self","limb":"handR","to":"self@mouth","bring":"item","hold":0.6},
-   {"op":"say","id":"self","text":"Nom nom!","dur":1.2},{"op":"remove","id":"item","how":"pop"},
-   {"op":"reach","id":"self","limb":"handR","back":true}],
-  "else":[{"op":"use","id":"self","at":"item@top","as":"t","do":[
-   {"op":"reach","id":"self","limb":"mouth","to":"t","lean":true,"hold":0.5},{"op":"say","id":"self","text":"Nom!","dur":1},
-   {"op":"set","id":"item","state":{"bitten":true}}]}]}]}`);
+/* ----- example 3: drink (eat is in the library) ----- */
 export const DRINK: Program = JSON.parse(`{"v":2,"class":"shared","verb":"drink","roles":{"self":{"anchors":["hand:l","hand:r","chest","mouth"]},"item":{"flags":["drinkable","holdable"],"anchors":["mouth"]}},"steps":[
  {"op":"call","verb":"pick_up","roles":{"self":"self","item":"item"}},
  {"op":"reach","id":"self","limb":"handR","to":"self@mouth","bring":"item@mouth","hold":0.3},
  {"op":"pose","id":"self","part":"self@hand:r","rot":[-60,0,0],"dur":0.5},{"op":"say","id":"self","text":"Ahh!","dur":1},
  {"op":"pose","id":"self","part":"self@hand:r","rot":[0,0,0],"dur":0.4},{"op":"reach","id":"self","limb":"handR","back":true}]}`);
-
-/* ----- example 4: open ----- */
-export const OPEN: Program = JSON.parse(`{"v":2,"class":"shared","verb":"open","roles":{"self":{"anchors":["hand:r"]},"target":{"anchors":["grip"],"flags":["openable"]}},"steps":[
- {"op":"pick","as":"g","from":"target@grip","by":"primary","to":"self"},
- {"op":"use","id":"self","at":"g","do":[{"op":"reach","id":"self","limb":"handR","to":"g"},
-  {"op":"par","do":[{"op":"operate","id":"target","part":"g","to":1,"dur":0.6,"screens":true},{"op":"reach","id":"self","limb":"handR","to":"g","follow":true,"dur":0.6}]},
-  {"op":"reach","id":"self","limb":"handR","back":true}]}]}`);
 
 /* ----- example 5: kick scooter ----- */
 export const ROLL: Program = JSON.parse(`{"v":2,"class":"shared","verb":"roll","roles":{"self":{"anchors":["wheel"]}},"steps":[
@@ -110,15 +67,6 @@ export const CATCH: Program = JSON.parse(`{"v":2,"class":"shared","verb":"catch"
   {"op":"wait","until":{"held":"item","by":"self"},"dur":3},
   {"op":"if","cond":{"held":"item","by":"self"},"then":[{"op":"say","id":"self","text":"Got it!","dur":1}],"else":[{"op":"anim","id":"self","name":"shrug"}]},
   {"op":"reach","id":"self","limb":"hands","back":true}]}]}`);
-
-/* ----- example 12: pick up ----- */
-export const PICK_UP: Program = JSON.parse(`{"v":2,"class":"shared","verb":"pick_up","roles":{"self":{"anchors":["hand:l","hand:r","chest"]},"item":{"flags":["holdable"]}},"steps":[
- {"op":"use","id":"self","at":"item@grip","as":"g","do":[
-  {"op":"if","cond":{"cmp":[{"v":1,"u":"w","of":"item"},">",{"v":1,"u":"w","of":"self@chest"}]},
-   "then":[{"op":"reach","id":"self","limb":"hands","to":"g","lean":true},
-    {"op":"attach","id":"item","to":"self","where":"self@chest"},{"op":"reach","id":"self","limb":"hands","to":"g"}],
-   "else":[{"op":"reach","id":"self","limb":"handR","to":"g","lean":true},
-    {"op":"attach","id":"item","to":"self","where":"self@hand:r"},{"op":"reach","id":"self","limb":"handR","back":true}]}]}]}`);
 
 /* ----- example 14: a rain dance ----- */
 export const RAIN_DANCE: Program = JSON.parse(`{"v":2,"class":"shared","verb":"rain_dance","roles":{"self":{"rig":["biped"],"anchors":["hand:l","hand:r","foot:l","foot:r"]}},"steps":[

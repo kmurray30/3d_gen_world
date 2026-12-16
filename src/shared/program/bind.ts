@@ -455,16 +455,29 @@ export function bindProgram(engine: Engine, raw: unknown, roles: Record<string, 
 export class ProgramLibrary {
   private readonly verbs = new Map<string, Program[]>();
   private readonly hashes = new Map<string, Program>();
+  /** Bumped on every change, so tables compiled from the library (offers, §2.6) know when to rebuild. */
+  version = 0;
 
-  /** Add a program (parsed loudly); returns its hash. */
+  constructor(programs: Iterable<Program> = []) {
+    for (const p of programs) this.add(p);
+  }
+
+  /** Add a program (parsed loudly); returns its hash. Adding one the library has already is a no-op. */
   add(raw: Program): string {
     const p = ProgramSchema.parse(raw);
+    const h = programHash(p);
+    if (this.hashes.has(h)) return h;
     const list = this.verbs.get(p.verb) ?? [];
     list.push(p);
     this.verbs.set(p.verb, list);
-    const h = programHash(p);
     this.hashes.set(h, p);
+    this.version++;
     return h;
+  }
+
+  /** Whether any program does the verb. */
+  has(verb: string): boolean {
+    return !!this.verbs.get(verb)?.length;
   }
 
   /** The programs for a verb, rig-restricted before general, else in the order they were added. */
@@ -494,5 +507,6 @@ export class ProgramLibrary {
   clear(): void {
     this.verbs.clear();
     this.hashes.clear();
+    this.version++;
   }
 }

@@ -259,7 +259,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   const onCommand = (text: string) => {
     store.pushUndo();
     sounds?.ui('send');
-    return runStream(`/api/worlds/${slug}/command`, { command: text, context: compactWorld(engine.world, targetId, 40, rigOf) }, 'thinking...', text);
+    return runStream(`/api/worlds/${slug}/command`, { command: text, context: compactWorld(engine, targetId, 40, rigOf) }, 'thinking...', text);
   };
   const onUndo = async () => {
     if (busy) {
@@ -342,7 +342,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   });
   if (new URLSearchParams(location.search).get('dev') === '1') {
     new DevConsole(hudRoot, (steps: Step[]) =>
-      void runStream(`/api/worlds/${slug}/script`, { steps, context: compactWorld(engine.world, targetId, 40, rigOf) }, 'script...').catch(() => engine.run(resolveStepsLocally(steps))),
+      void runStream(`/api/worlds/${slug}/script`, { steps, context: compactWorld(engine, targetId, 40, rigOf) }, 'script...').catch(() => engine.run(resolveStepsLocally(steps))),
     );
   }
 

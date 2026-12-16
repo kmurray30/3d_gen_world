@@ -1152,7 +1152,7 @@ const OP_OFF = ['close', 'closed', 'shut', 'off', 'stop', 'in', 'dark', 'retract
 const OP_UP = ['up', 'raise', 'lift'];
 const OP_DOWN = ['down', 'lower'];
 /** Primary grips by the kind of what they open (§3.5 `pick … primary`). */
-const PRIMARY_KINDS = ['door', 'lid', 'hatch', 'drawer', 'gate', 'flap', 'curtain', 'zip'];
+export const PRIMARY_KINDS = ['door', 'lid', 'hatch', 'drawer', 'gate', 'flap', 'curtain', 'zip'];
 
 /** A part's pose written back, dropped when it is at rest. */
 function writePartPose(e: Entity, part: string, p: PartPose): void {

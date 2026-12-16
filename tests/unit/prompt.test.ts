@@ -28,6 +28,30 @@ describe('prompt', () => {
     expect(u).toContain('COMMAND: "make it bigger"');
   });
 
+  it('prints the world line\'s size, anchors, flags and verbs (§6.1)', () => {
+    const u = buildUserPrompt('x', {
+      player: { pos: [0, 0, 0], yaw: 0 },
+      entities: [
+        {
+          id: 'toaster_1',
+          word: 'toaster',
+          kind: 'object',
+          pos: [0, 0, -2],
+          h: 0.21,
+          size: [0.2134, 0.36, 0.18],
+          anchors: ['slot(slot, free)', 'slot2(slot, free)', 'sliderL(slider, 0, lever)', 'base', 'top'],
+          flags: ['electric', 'conductive'],
+          does: ['insert', 'toast'],
+          state: { op_lever: false },
+        },
+      ],
+    });
+    expect(u).toContain('- toaster_1: toaster | 2m ahead | size 0.21x0.36x0.18m | anchors: slot(slot, free), slot2(slot, free), sliderL(slider, 0, lever), base, top | is: electric, conductive | does: insert, toast\n');
+    // a mover's state is in its anchor, not in the state flags
+    const open = buildUserPrompt('x', { player: { pos: [0, 0, 0], yaw: 0 }, entities: [{ id: 'door_1', word: 'door', kind: 'object', pos: [0, 0, -3], h: 2.3, state: { op_door: true } }] });
+    expect(open).toContain('- door_1: door | 3m ahead\n');
+  });
+
   it('turns with the player', () => {
     const turned = { ...ctx, player: { pos: [0, 0, 0] as [number, number, number], yaw: Math.PI / 2 } };
     const u = buildUserPrompt('x', turned);
