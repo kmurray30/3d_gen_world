@@ -1,12 +1,13 @@
 /**
  * Where a v2 `reach` step lowers to a task (design §3.5, §3.8, §7.4). Every reach the act language runs starts
- * here, through `startReach`, so the real analytic IK (engine/ik.ts's ReachTask) replaces this one function and
- * nothing else.
+ * here, through `startReach`.
  *
- * Until then this stub plays the canned clip that fits the reach (a clap for both hands, a facepalm for the face,
- * a salute for the brow, a look for the head, a graze or nod for the mouth, a stomp for a foot, a point for a hand)
- * for the reach's time, and, for a hand on a loose thing's grip, attaches that thing to the hand anchor at the end.
- * `back` ends at once (the clip has already let go).
+ * A hand, both hands or the mouth reaching a thing, an anchor, a part or the player runs the analytic IK
+ * (engine/ik.ts's ReachTask): it walks up if it must, leans, crouches or bows, holds the pose and takes a loose
+ * thing's grip in hand. What the IK does not do yet (a foot or the head, `follow`, `meet`, `bring`, `times` above
+ * one, a reach given only an offset) plays the canned clip that fits it instead (a clap for both hands, a
+ * facepalm for the face, a salute for the brow, a look for the head, a graze or nod for the mouth, a stomp for a
+ * foot, a point for a hand) for the reach's time, and a hand on a loose thing's grip takes it at the end.
  */
 import type { Entity, Vec3 } from '../types';
 import type { Engine } from './index';
@@ -17,6 +18,8 @@ import { GESTURE_SECONDS, type Gesture } from '../gestures';
 import { anchorsOf } from '../figure/anchors';
 import { figureOfEntity } from './transform';
 import { bodyHeight } from './sizing';
+import { pointOf } from '../program/rel';
+import { startReach as startIk, type ReachHand, type ReachTask } from './ik';
 
 /** The most reaches one command runs at once (§3.9). */
 export const MAX_REACHES = 8;
@@ -50,8 +53,8 @@ export interface ReachArgs {
   hold: number;
   /** There and back this many times (a clap). */
   times: number;
-  /** Seconds to get there (each time). */
-  dur: number;
+  /** Seconds to get there (each time); unset, the IK picks (0.4, 0.7 when the body lowers) and a clip 0.5. */
+  dur?: number;
   /** Seconds before it starts (the step's `delay`). */
   delay: number;
 }
@@ -90,13 +93,102 @@ function takes(engine: Engine, args: ReachArgs, actor: Entity): Entity | null {
   return item;
 }
 
+const IK_HAND: Partial<Record<ReachLimb, ReachHand>> = { handR: 'R', handL: 'L', hands: 'both', mouth: 'mouth' };
+
+/** A target as the IK takes it: an entity id, an anchor reference (`door_1.handle`) or, where the IK cannot read
+ *  the thing's figure (a structure, the player), the point it is at now. */
+function ikTarget(engine: Engine, t: Target): string | Vec3 | null {
+  if (t.k === 'ent') return t.id;
+  const e = t.k === 'player' ? undefined : engine.world.get(t.id);
+  if (e && figureOfEntity(e)) {
+    if (t.k === 'anchor' && t.a.name) return `${t.id}.${t.a.name}`;
+    if (t.k === 'part' && t.parts.length === 1) return `${t.id}.${t.parts[0]}`;
+  }
+  return pointOf(engine, t)?.at ?? null;
+}
+
+/** The IK's arguments for a reach it can do, else null (the clip plays). */
+function ikArgs(engine: Engine, args: ReachArgs, actor: Entity) {
+  const hand = IK_HAND[args.limb];
+  if (!hand || args.follow || args.meet || args.bring || args.times > 1) return null;
+  if (args.back) return { actor: args.actor, hand, back: true, ...(args.dur !== undefined ? { dur: args.dur } : {}) };
+  const goals = args.targets.map((t) => ikTarget(engine, t)).filter((g): g is string | Vec3 => g !== null);
+  if (!goals.length) return null;
+  return {
+    actor: args.actor,
+    hand,
+    target: goals[0],
+    ...(goals.length > 1 ? { alt: goals.slice(1) } : {}),
+    ...(args.off ? { off: args.off } : {}),
+    ...(args.lean ? { lean: true } : {}),
+    ...(takes(engine, args, actor) ? { grip: true } : {}),
+    ...(args.dur !== undefined ? { dur: args.dur } : {}),
+    hold: args.hold,
+    clip: clipFor(engine, args, actor),
+  };
+}
+
 /**
  * Start a reach: the tasks that play it. The only call site of reaching in the act language (tasks.ts lowers
- * every `reach` step through here). MERGE: engine/ik.ts's ReachTask replaces the body of this function.
+ * every `reach` step through here).
  */
 export function startReach(engine: Engine, script: Script, args: ReachArgs): Task[] {
-  if (!engine.world.has(args.actor)) return [];
+  const actor = engine.world.get(args.actor);
+  if (!actor) return [];
+  const ik = ikArgs(engine, args, actor);
+  if (ik) return [new IkReach(script.root, startIk(engine, script, ik), args.delay, engine)];
+  if (args.back) return [];
   return [new StubReach(engine, script.root, args)];
+}
+
+/** The IK's reach, counted against the command's reach budget while it runs. */
+class IkReach implements Task {
+  entity: string;
+  channel: Task['channel'];
+  claims: Task['claims'];
+  started = false;
+  preempted = false;
+  private counted = false;
+  constructor(
+    private readonly root: Script,
+    readonly inner: ReachTask,
+    public delay: number,
+    private readonly engine: Engine,
+  ) {
+    this.entity = inner.entity;
+    this.channel = inner.channel;
+    this.claims = inner.claims;
+  }
+  start(): boolean {
+    if (!this.inner.args.back) {
+      if (this.root.reaches >= MAX_REACHES) {
+        this.engine.warn('BUDGET_STEPS', `more than ${MAX_REACHES} reaches at once in ${this.root.id}: one is skipped`);
+        return false;
+      }
+      this.root.reaches++;
+      this.counted = true;
+    }
+    this.inner.started = true;
+    if (this.inner.start()) return true;
+    this.end();
+    return false;
+  }
+  update(dt: number): boolean {
+    if (!this.inner.update(dt)) return false;
+    this.end();
+    return true;
+  }
+  cancel(): void {
+    this.inner.preempted = this.preempted;
+    this.inner.cancel();
+    this.end();
+  }
+  private end(): void {
+    if (this.counted) {
+      this.root.reaches--;
+      this.counted = false;
+    }
+  }
 }
 
 /** The stand-in reach: the canned clip for the reach's time on the gesture channel. */
@@ -128,7 +220,7 @@ class StubReach implements Task {
     this.root.reaches++;
     this.counted = true;
     this.name = clipFor(this.engine, this.args, actor);
-    this.dur = Math.max(this.args.dur * Math.max(1, this.args.times) + this.args.hold, 0.2);
+    this.dur = Math.max((this.args.dur ?? 0.5) * Math.max(1, this.args.times) + this.args.hold, 0.2);
     this.engine.emit({ type: 'anim', id: actor.id, name: this.name, times: 1 });
     return true;
   }

@@ -12,7 +12,7 @@ import type { Place2, Step2, StepOf } from '../program/schema';
 import { MAX_BOUND_STEPS } from '../program/bind';
 import { anchorNamed, entitiesOf, evalCond, extentsOf, fitsAt, frameToWorld, freeFor, lenOf, partsCentre, pointOf, pointRef, resolveRef, type Target } from '../program/rel';
 import { CallTask, EachTask, IfTask, UseTask } from './subscript';
-import { startReach, type ReachArgs } from './reach-stub';
+import { startReach, type ReachArgs } from './reach';
 import type { Cause } from './codes';
 import { GESTURE_SECONDS, isGesture } from '../gestures';
 import { clipForGesture } from '../figure/anim';
@@ -2094,7 +2094,7 @@ function reachArgs(step: StepOf<'reach'>, actor: string, script: Script, engine:
     back: !!step.back,
     hold: step.hold ?? 0,
     times: step.times ?? 1,
-    dur: step.dur ?? 0.5,
+    ...(step.dur !== undefined ? { dur: step.dur } : {}),
     delay: step.delay ?? 0,
   };
 }

@@ -3,6 +3,8 @@ import { MAX_ENTITIES, WORLD_RADIUS, worldRadius } from '../types';
 import { figureOfEntity, parentAnchor, worldPos } from './transform';
 import { authorSocket } from '../figure/anchors';
 import { openingRot } from '../props/units';
+import { bindPoseHost, type ClipState, type IkHold, type PoseHost } from '../figure/pose';
+import type { Figure } from '../figure/types';
 import { terrainField, type TerrainField, type TerrainSpec } from '../terrain/field';
 
 export const ATTACH_MAX_DEPTH = 4;
@@ -17,19 +19,21 @@ export interface Transient {
   /** Being walked by a move: 'face' turns a model to where it goes, 'keep' (a step aside inside an act, backing
    *  up) keeps the way it faces. Nothing else (a shove, a teleport) turns it. */
   walk?: 'face' | 'keep';
-  /** The locomotion clip a move is playing (engine/gait.ts): its name, when it started (engine time), its rate
-   *  (cycles a second, last step) and its phase in cycles, advanced by distance (`v·dt / stride`) and never
-   *  wrapped. Views and poses read it instead of keeping a clock of their own. */
-  clip?: { name: string; t0: number; rate: number; phase: number };
+  /** The locomotion clip a move is playing (engine/gait.ts), sampled into the pose (figure/pose.ts, §7.3): its
+   *  name, when it started (engine time), its rate (cycles a second, last step) and its phase in cycles, advanced
+   *  by distance (`v·dt / stride`) and never wrapped. Views and poses read it instead of keeping a clock. */
+  clip?: ClipState;
   /** Each wheel anchor's spin in radians, by anchor name: distance ÷ (r × scale), accumulated (engine/wheels.ts). */
   wheels?: Record<string, number>;
+  /** The pose a reach holds (engine/ik.ts), blended over the clip until the next reach or `back`. */
+  ik?: IkHold;
 }
 
 /**
  * Mutable world state with entity bookkeeping. The engine mutates entities in place (tweens write pos/scale/tilt
  * directly); `toWorld()` produces the saveable snapshot.
  */
-export class WorldModel {
+export class WorldModel implements PoseHost {
   readonly entities = new Map<string, Entity>();
   readonly transient = new Map<string, Transient>();
   player: PlayerState;
@@ -55,7 +59,7 @@ export class WorldModel {
     this.rev = world.rev;
     this.createdAt = world.createdAt;
     this.player = { pos: [...world.player.pos], yaw: world.player.yaw, pitch: world.player.pitch };
-    for (const e of byId(world.entities)) this.entities.set(e.id, cloneEntity(e));
+    for (const e of byId(world.entities)) this.entities.set(e.id, this.bind(cloneEntity(e)));
     // a made world bigger than the cap (the town) still has room for what its things make (toast, a dropped slice)
     this.cap = world.entities.length > MAX_ENTITIES ? world.entities.length + 400 : MAX_ENTITIES;
     this.preset = world.preset;
@@ -128,8 +132,19 @@ export class WorldModel {
   /** Add a thing (false when its id is taken or the world is full; one client's own things don't fill it). */
   add(e: Entity): boolean {
     if (this.entities.has(e.id) || (!e.local && this.sharedSize() >= this.cap)) return false;
-    this.entities.set(e.id, e);
+    this.entities.set(e.id, this.bind(e));
     return true;
+  }
+
+  /** Its pose sees this world: its seat, its clip, its reach (figure/pose.ts). */
+  private bind(e: Entity): Entity {
+    bindPoseHost(e, this);
+    return e;
+  }
+
+  /** The figure an entity is simulated as (null for buildings and pictures). */
+  figureOf(e: Entity): Figure | null {
+    return figureOfEntity(e);
   }
 
   /** Remove an entity. Children are detached (their world position baked in) and returned so the engine can drop them. */
@@ -248,7 +263,7 @@ export class WorldModel {
     this.loads++;
     this.entities.clear();
     this.transient.clear();
-    for (const e of byId(world.entities)) this.entities.set(e.id, cloneEntity(e));
+    for (const e of byId(world.entities)) this.entities.set(e.id, this.bind(cloneEntity(e)));
     this.player.pos = [...world.player.pos];
     this.player.yaw = world.player.yaw;
     this.player.pitch = world.player.pitch;

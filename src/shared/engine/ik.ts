@@ -1,0 +1,1035 @@
+/**
+ * Reaching (design §7.4): a hand, both hands or a mouth goes to a target, on the body's own two-bone chains by
+ * analytic IK (figure/limbs.ts), writing pose deltas that the engine's pose (figure/pose.ts) blends over the clip.
+ *
+ * Out of reach, the fallbacks run in order: an `alt` target; with `lean`, a lean of the head (at most 25°) and the
+ * torso (at most 15°) where the body stands (CCD); then, for a target elsewhere, a crouch and stoop (a person: knees
+ * from 180° to 45°, torso to 80°, hips dropping with the feet planted) or a bow (a four-legged animal's mouth: the
+ * neck down, then the body pitched nose-down up to 25° about the hind feet with the front legs planted), found by
+ * bisection, after walking to where that pose puts the reaching shoulder (both shoulders' midpoint, the mouth)
+ * straight above the target; a part of the body itself (a hat) is brought down to the hand; else `UNREACHABLE` and
+ * the canned clip. The search runs once, when the reach starts, at most two per logic step (the rest wait), and the
+ * body keeps the pose until the next reach or `back`.
+ */
+import type { Entity, Vec3 } from '../types';
+import type { Figure } from '../figure/types';
+import type { Channel, Script, Task } from './scheduler';
+import type { Engine } from './index';
+import type { AnimAction } from '../schema';
+import { ANIM } from '../schema';
+import { figureOfEntity } from './transform';
+import { renderHeight } from './sizing';
+import { anchorWorld, applyBodyTerms, framesOf, restFacing, toWorldAxes, type IkHold } from '../figure/pose';
+import { anchorByName, anchorLocal, anchorRest, anchorsOf, parseAnchorRef, partsOfKind, resolveAnchor, type FigAnchor } from '../figure/anchors';
+import { boxCentre, kindOf, restGeometry } from '../figure/kinds';
+import { apply, euler, mul, transpose, type M3 } from '../figure/math';
+import {
+  axisAngle,
+  deltaFor,
+  frameOf,
+  limbReach,
+  limbSpan,
+  limbsOf,
+  movesWith,
+  partMap,
+  pointOf,
+  restWorld,
+  rotX,
+  toAxisAngle,
+  twoBone,
+  upperJoint,
+  v3add,
+  v3cross,
+  v3dot,
+  v3len,
+  v3mul,
+  v3sub,
+  v3unit,
+  type BodyPose,
+  type Limb,
+} from '../figure/limbs';
+import { makeTasks } from './tasks';
+import { endTravel, gaitSpeed, travel } from './gait';
+
+export { twoBone, type BodyPose, type Limb } from '../figure/limbs';
+
+const DEG = Math.PI / 180;
+
+/* ----- what a reach is asked to do ----- */
+
+/** Which limb reaches: a hand, both hands, or the mouth (neck and head; a four-legged animal bows). */
+export type ReachHand = 'L' | 'R' | 'both' | 'mouth';
+
+export interface ReachArgs {
+  /** The entity that reaches. */
+  actor: string;
+  /** An entity id (its grip, else its centre), an anchor reference (`door_1@grip`, `self.brow`, `self%hat.grip`;
+   *  `self` is the actor), or a world point. Not needed with `back`. */
+  target?: string | Vec3;
+  hand: ReachHand;
+  /** Let the body help: lean, then crouch and stoop or bow. */
+  lean?: boolean;
+  /** Take hold of the target entity once the hand (both hands: the chest; the mouth) is on it. */
+  grip?: boolean;
+  /** Fallback targets, tried in order when the target is out of reach (`alt` in §3.5). */
+  alt?: Array<string | Vec3>;
+  /** Offset from the target in the actor's frame (+x its left, +y up, +z its front), metres. */
+  off?: Vec3;
+  /** Seconds to move into the pose (default 0.4; 0.7 when the body lowers). */
+  dur?: number;
+  /** Seconds to hold the pose before the step ends (it stays held after, until the next reach or `back`). */
+  hold?: number;
+  /** Return the body to its clip pose instead of reaching. */
+  back?: boolean;
+  /** The canned clip to play when nothing reaches (an anim name: `salute`, `clap`...). */
+  clip?: string;
+}
+
+/** What the search found. Angles in degrees; lengths in metres. */
+export interface ReachPlan {
+  kind: 'direct' | 'alt' | 'lean' | 'crouch' | 'bow' | 'bring' | 'unreachable';
+  /** Which target reached: 0 the target, 1 and on its `alt` entries (-1 none reached, -2 none found). */
+  goal: number;
+  /** Where the actor walks first (its feet) and the yaw it ends with. */
+  spot?: { pos: Vec3; yaw: number };
+  /** The crouch and stoop: knees' inside angle (180 straight), the torso from upright, how far the hips dropped. */
+  knee?: number;
+  torso?: number;
+  drop?: number;
+  /** The bow: the neck lowered by, and the body pitched by. */
+  neck?: number;
+  bow?: number;
+  /** The pose held, once worked out (after any walk). */
+  pose?: BodyPose;
+}
+
+/* ----- the body a reach works with ----- */
+
+interface Quad {
+  neck: string;
+  head: string;
+  front: Array<{ leg: string; paw?: string }>;
+  hind: Array<{ leg: string; paw?: string }>;
+  /** The hind feet's contact point at rest: the bow's pivot. */
+  pivot: Vec3;
+  /** The neck turn that points the mouth straight down from the neck joint. */
+  neckMax: number;
+}
+interface Body {
+  fig: Figure;
+  arms: { L: Limb | null; R: Limb | null };
+  legs: Limb[];
+  hands: { L?: FigAnchor; R?: FigAnchor };
+  mouth?: FigAnchor;
+  torso?: string;
+  head?: string;
+  quad?: Quad;
+}
+const bodyMemo = new WeakMap<Figure, Body>();
+
+function bodyOf(fig: Figure): Body {
+  const hit = bodyMemo.get(fig);
+  if (hit) return hit;
+  const limbs = limbsOf(fig);
+  const byKind = (k: string) => fig.parts.filter((p) => kindOf(fig, p.name) === k);
+  const torso = byKind('torso')[0]?.name;
+  const head = byKind('head')[0]?.name;
+  const body: Body = {
+    fig,
+    arms: limbs.arms,
+    legs: limbs.legs,
+    hands: { L: anchorByName(fig, 'handL'), R: anchorByName(fig, 'handR') },
+    mouth: anchorByName(fig, 'mouth'),
+    torso,
+    head,
+  };
+  const neck = byKind('neck').find((p) => p.parent === torso)?.name;
+  if (fig.rig === 'quad' && torso && neck && head && body.mouth && movesWith(fig, head, neck)) {
+    const g = restGeometry(fig);
+    const mid = boxCentre(g.world.get(torso)!)[2];
+    const legs = fig.parts.filter((p) => p.parent === torso && kindOf(fig, p.name) === 'thigh');
+    const paw = (leg: string) => fig.parts.find((p) => p.parent === leg && kindOf(fig, p.name) === 'foot')?.name;
+    const front = legs.filter((l) => g.frames.get(l.name)!.T[2] >= mid).map((l) => ({ leg: l.name, paw: paw(l.name) }));
+    const hind = legs.filter((l) => g.frames.get(l.name)!.T[2] < mid).map((l) => ({ leg: l.name, paw: paw(l.name) }));
+    const feet = anchorsOf(fig).list.filter((a) => a.type === 'foot' && hind.some((h) => h.paw === a.on));
+    if (front.length && feet.length) {
+      const pts = feet.map((a) => anchorRest(fig, a));
+      const pivot: Vec3 = [0, Math.min(...pts.map((p) => p[1])), pts.reduce((s, p) => s + p[2], 0) / pts.length];
+      const pivotN = g.frames.get(neck)!.T;
+      const m = anchorRest(fig, body.mouth);
+      const neckMax = Math.max(0, Math.min(140, Math.atan2(m[2] - pivotN[2], -(m[1] - pivotN[1])) / DEG));
+      body.quad = { neck, head, front, hind, pivot, neckMax };
+    }
+  }
+  bodyMemo.set(fig, body);
+  return body;
+}
+
+/** The actor's pose without a reach: its seat and part poses (no clip: the reach holds over whatever clip plays;
+ *  no earlier hold: a new reach solves from the body as it is without one). */
+function bodyPose(e: Entity, fig: Figure): BodyPose {
+  const p = { j: {} as Record<string, Vec3>, t: {} as Record<string, Vec3>, root: [0, 0, 0] as Vec3, rootRot: [0, 0, 0] as Vec3 };
+  applyBodyTerms(p, e, fig, 0, 0);
+  return p;
+}
+
+const clonePose = (p: BodyPose): BodyPose => ({
+  j: { ...p.j },
+  t: { ...(p.t ?? {}) },
+  root: p.root ? [...p.root] : [0, 0, 0],
+  rootRot: p.rootRot ? [...p.rootRot] : [0, 0, 0],
+});
+
+/* ----- where the actor stands: figure space and world ----- */
+
+interface Stand {
+  feet: Vec3;
+  facing: number;
+  scale: number;
+}
+function standOf(engine: Engine, e: Entity, fig: Figure): Stand {
+  return { feet: engine.world.worldPos(e), facing: restFacing(e, fig), scale: e.scale || 1 };
+}
+function toFig(st: Stand, w: Vec3): Vec3 {
+  const a = st.facing * DEG;
+  const d = v3sub(w, st.feet);
+  const c = Math.cos(a), s = Math.sin(a);
+  return [(d[0] * c - d[2] * s) / st.scale, d[1] / st.scale, (d[0] * s + d[2] * c) / st.scale];
+}
+function dirToFig(st: Stand, d: Vec3): Vec3 {
+  const a = st.facing * DEG;
+  const c = Math.cos(a), s = Math.sin(a);
+  return [d[0] * c - d[2] * s, d[1], d[0] * s + d[2] * c];
+}
+
+/* ----- targets ----- */
+
+interface Goal {
+  label: string;
+  /** On the actor's own body: an anchor, or parts (a hat), read under a pose. */
+  self?: { anchor?: FigAnchor; parts?: string[] };
+  /** Elsewhere: its world point now. */
+  at?: () => Vec3 | null;
+  /** The entity it is on (to take hold of; both hands go either side of it). */
+  entity?: string;
+  /** Across, metres, for both hands. */
+  width?: number;
+  /** On the actor's own body: the offset in its figure units. */
+  offF?: Vec3;
+}
+
+/** The parts a part reference moves as one: a hat group, else the part with its numbered siblings (`hat_bow_0`,
+ *  `hat_bow_1` hung from one parent). */
+function groupOf(fig: Figure, part: string): string[] {
+  if (kindOf(fig, part) === 'hat') {
+    const g = partsOfKind(fig, 'hat').find((gr) => gr.some((n) => movesWith(fig, part, n)));
+    if (g) return g;
+  }
+  const parts = partMap(fig);
+  const p = parts.get(part);
+  if (!p) return [part];
+  const stem = part.replace(/_?\d+$/, '');
+  if (stem === part) return [part];
+  return fig.parts.filter((q) => q.parent === p.parent && q.name.replace(/_?\d+$/, '') === stem).map((q) => q.name);
+}
+
+function resolveGoal(engine: Engine, actor: Entity, ref: string | Vec3, off: Vec3 | undefined, stand: Stand): Goal | null {
+  const w = engine.world;
+  const offW = (): Vec3 => {
+    if (!off) return [0, 0, 0];
+    const a = stand.facing * DEG;
+    // the actor's frame turned into world axes (as toWorldAxes, unscaled: the offset is in metres)
+    return [off[0] * Math.cos(a) + off[2] * Math.sin(a), off[1], -off[0] * Math.sin(a) + off[2] * Math.cos(a)];
+  };
+  if (typeof ref !== 'string') {
+    const p: Vec3 = [ref[0], ref[1], ref[2]];
+    return { label: 'a point', at: () => v3add(p, offW()) };
+  }
+  const plain = w.get(ref);
+  if (plain) {
+    if (plain.id === actor.id) return null;
+    const tf = figureOfEntity(plain);
+    const grip = tf ? anchorsOf(tf).list.find((a) => a.type === 'grip' && (a.kind === 'handle' || a.kind === 'held_item')) : undefined;
+    return {
+      label: plain.word,
+      entity: plain.id,
+      width: tf ? 2 * tf.halfW * plain.scale : renderHeight(plain) * 0.5,
+      at: () => {
+        const t = w.get(plain.id);
+        if (!t) return null;
+        const base = w.worldPos(t);
+        const p = tf && grip ? v3add(base, anchorWorld(t, tf, grip).at) : v3add(base, [0, renderHeight(t) / 2, 0]);
+        return v3add(p, offW());
+      },
+    };
+  }
+  const r = parseAnchorRef(ref);
+  if (!r) return null;
+  const role = r.role === 'self' ? actor.id : r.role;
+  const te = w.get(role);
+  const tf = te ? figureOfEntity(te) : null;
+  if (!te || !tf) return null;
+  const local = r.role === 'self' ? role + ref.slice(r.role.length) : ref;
+  const res = resolveAnchor(tf, local, 'point', { strict: false, cls: 'thing' });
+  if (!res.ok) return null;
+  const a = res.anchors[0];
+  const parts = a ? undefined : res.parts ?? (res.part ? groupOf(tf, res.part) : undefined);
+  if (!a && !parts) return null;
+  if (te.id === actor.id) {
+    return { label: ref, self: a ? { anchor: a } : { parts }, ...(off ? { offF: v3mul(off, 1 / stand.scale) } : {}) };
+  }
+  return {
+    label: ref,
+    entity: te.id,
+    width: 2 * tf.halfW * te.scale,
+    at: () => {
+      const t = w.get(te.id);
+      if (!t) return null;
+      const base = w.worldPos(t);
+      const p = a ? anchorWorld(t, tf, a).at : partCentreWorld(t, tf, parts!);
+      return v3add(v3add(base, p), offW());
+    },
+  };
+}
+
+/** A part group's centre at rest, in its first part's joint frame. */
+function groupLocal(fig: Figure, parts: string[]): Vec3 {
+  const g = restGeometry(fig);
+  let lo: Vec3 = [Infinity, Infinity, Infinity];
+  let hi: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const n of parts) {
+    const b = g.world.get(n);
+    if (!b) continue;
+    lo = [Math.min(lo[0], b.min[0]), Math.min(lo[1], b.min[1]), Math.min(lo[2], b.min[2])];
+    hi = [Math.max(hi[0], b.max[0]), Math.max(hi[1], b.max[1]), Math.max(hi[2], b.max[2])];
+  }
+  const c = boxCentre({ min: lo, max: hi });
+  const f = g.frames.get(parts[0])!;
+  return apply(transpose(f.R), v3sub(c, f.T));
+}
+function partCentreWorld(e: Entity, fig: Figure, parts: string[]): Vec3 {
+  const f = framesOf(e, fig).get(parts[0]);
+  const l = groupLocal(fig, parts);
+  return toWorldAxes(e, fig, f ? v3add(f.T, apply(f.R, l)) : l);
+}
+
+/** A goal's point in the actor's figure space under a pose. */
+function goalPoint(body: Body, goal: Goal, pose: BodyPose, stand: Stand): Vec3 | null {
+  if (goal.self) {
+    const offF = goal.offF;
+    let p: Vec3;
+    if (goal.self.anchor) {
+      const a = goal.self.anchor;
+      p = a.on ? pointOf(body.fig, pose, a.on, anchorLocal(body.fig, a)) : anchorLocal(body.fig, a);
+    } else p = pointOf(body.fig, pose, goal.self.parts![0], groupLocal(body.fig, goal.self.parts!));
+    return offF ? v3add(p, offF) : p;
+  }
+  const w = goal.at?.();
+  return w ? toFig(stand, w) : null;
+}
+/** The host part a self goal rides (for CCD: which joints move it). */
+function goalHost(goal: Goal): string | undefined {
+  return goal.self ? (goal.self.anchor ? goal.self.anchor.on || undefined : goal.self.parts![0]) : undefined;
+}
+
+/* ----- solving limbs ----- */
+
+/** Elbows down and back, out to the side as the hand rises past the shoulder. */
+function elbowPole(limb: Limb, S: Vec3, T: Vec3): Vec3 {
+  const d = v3sub(T, S);
+  const up = Math.max(0, Math.min(1, d[1] / Math.max(1e-9, v3len(d))));
+  return v3unit([limb.side * (0.35 + 0.9 * up), -1 + 0.6 * up, -0.7 + 0.3 * up]);
+}
+
+interface ArmGoal {
+  side: 'L' | 'R';
+  at: Vec3;
+  /** Palm facing (its normal) and the fingers' way, when the hand must turn (palms together). */
+  palm?: { n: Vec3; fingers: Vec3 };
+}
+
+/** Solve arms onto their points from a pose; returns the pose with them and whether every one reached. */
+function solveArms(body: Body, pose: BodyPose, goals: ArmGoal[]): { pose: BodyPose; ok: boolean; worst: number } {
+  const out = clonePose(pose);
+  let ok = true;
+  let worst = 0;
+  for (const g of goals) {
+    const limb = body.arms[g.side];
+    if (!limb) return { pose: out, ok: false, worst: Infinity };
+    const S = upperJoint(body.fig, limb, out);
+    if (g.palm) {
+      // the hand turned so the palm faces n with the fingers along `fingers`; the wrist goes where that puts the palm
+      const z = v3unit(g.palm.n);
+      const f = v3sub(g.palm.fingers, v3mul(z, v3dot(g.palm.fingers, z)));
+      const y = v3mul(v3unit(f, [0, 1, 0]), -1);
+      const x = v3cross(y, z);
+      const Rh: M3 = [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]];
+      const wrist = v3sub(g.at, apply(Rh, limb.tip));
+      const sol = twoBone(body.fig, { ...limb, tip: [0, 0, 0] }, out, wrist, elbowPole(limb, S, wrist));
+      Object.assign(out.j, sol.j);
+      out.j[limb.end] = deltaFor(body.fig, out, limb.end, Rh);
+      ok &&= sol.ok;
+      worst = Math.max(worst, sol.dist / Math.max(1e-9, sol.reach));
+    } else {
+      const sol = twoBone(body.fig, limb, out, g.at, elbowPole(limb, S, g.at));
+      Object.assign(out.j, sol.j);
+      ok &&= sol.ok;
+      worst = Math.max(worst, sol.dist / Math.max(1e-9, sol.reach));
+    }
+  }
+  return { pose: out, ok, worst };
+}
+
+/** Where a palm is under a pose. */
+function palmAt(body: Body, side: 'L' | 'R', pose: BodyPose): Vec3 | null {
+  const limb = body.arms[side];
+  return limb ? pointOf(body.fig, pose, limb.end, limb.tip) : null;
+}
+
+/** The arm goals a reach makes for a target point (figure space). */
+function armGoals(hand: ReachHand, T: Vec3, goal: Goal, stand: Stand): ArmGoal[] {
+  if (hand === 'L' || hand === 'R') return [{ side: hand, at: T }];
+  if (hand !== 'both') return [];
+  // both palms on one point, facing each other; on another thing, one each side of it, half its width out
+  const half = goal.self || !goal.width ? 0 : goal.width / 2 / stand.scale;
+  const fingers: Vec3 = goal.self ? [0, 0.6, 1] : [0, -0.2, 1];
+  return [
+    { side: 'L', at: v3add(T, [half, 0, 0]), palm: { n: [-1, 0, 0], fingers } },
+    { side: 'R', at: v3add(T, [-half, 0, 0]), palm: { n: [1, 0, 0], fingers } },
+  ];
+}
+
+/** The mouth's point under a pose. */
+function mouthAt(body: Body, pose: BodyPose): Vec3 | null {
+  const a = body.mouth;
+  if (!a) return null;
+  return a.on ? pointOf(body.fig, pose, a.on, anchorLocal(body.fig, a)) : anchorLocal(body.fig, a);
+}
+/** How close a mouth must come: a hundredth of the body's height. */
+const mouthTol = (body: Body) => 0.01 * body.fig.heightM;
+
+/** Try a goal from a pose without moving the body: arms by IK, a mouth only if it is already there. */
+function reachFrom(body: Body, pose: BodyPose, hand: ReachHand, goal: Goal, stand: Stand): { pose: BodyPose; ok: boolean } | null {
+  const T = goalPoint(body, goal, pose, stand);
+  if (!T) return null;
+  if (hand === 'mouth') {
+    const m = mouthAt(body, pose);
+    return m ? { pose, ok: v3len(v3sub(m, T)) <= mouthTol(body) } : null;
+  }
+  const r = solveArms(body, pose, armGoals(hand, T, goal, stand));
+  return { pose: r.pose, ok: r.ok };
+}
+
+/* ----- the lean in place (CCD) ----- */
+
+interface LeanJoint {
+  name: string;
+  max: number;
+}
+
+/** Turn a joint so the point `moving` (which it carries) swings toward `goal`, within `max` degrees of `base`. */
+function ccdStep(fig: Figure, pose: BodyPose, base: BodyPose, j: LeanJoint, moving: Vec3, goal: Vec3): void {
+  const f = frameOf(fig, pose, j.name);
+  const u = v3sub(moving, f.T);
+  const v = v3sub(goal, f.T);
+  const lu = v3len(u), lv = v3len(v);
+  if (lu < 1e-9 || lv < 1e-9) return;
+  const axis = v3cross(u, v);
+  const sin = v3len(axis) / (lu * lv);
+  const cos = v3dot(u, v) / (lu * lv);
+  const ang = Math.atan2(sin, cos);
+  if (ang < 1e-6) return;
+  let R = mul(axisAngle(v3unit(axis), ang), f.R);
+  const R0 = frameOf(fig, base, j.name).R;
+  const rel = toAxisAngle(mul(R, transpose(R0)));
+  if (rel.angle > j.max * DEG) R = mul(axisAngle(rel.axis, j.max * DEG), R0);
+  pose.j[j.name] = deltaFor(fig, pose, j.name, R);
+}
+
+/** A lean that makes `done` true, as little of it as does: CCD to the limits, then bisection on its size. */
+function leanTo(body: Body, base: BodyPose, joints: LeanJoint[], moving: (p: BodyPose) => Vec3 | null, goal: (p: BodyPose) => Vec3 | null, done: (p: BodyPose) => boolean): BodyPose | null {
+  if (!joints.length) return null;
+  const full = clonePose(base);
+  for (let pass = 0; pass < 4; pass++) {
+    for (const j of joints) {
+      const m = moving(full), g = goal(full);
+      if (!m || !g) return null;
+      ccdStep(body.fig, full, base, j, m, g);
+    }
+  }
+  if (!done(full)) return null;
+  const at = (k: number): BodyPose => {
+    const p = clonePose(base);
+    for (const j of joints) {
+      const a = base.j[j.name] ?? [0, 0, 0];
+      const b = full.j[j.name] ?? [0, 0, 0];
+      p.j[j.name] = [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+    }
+    return p;
+  };
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) / 2;
+    if (done(at(mid))) hi = mid;
+    else lo = mid;
+  }
+  return at(hi);
+}
+
+/** The lean joints for a reach, and which of the two points (the limb's reference, the goal) each one carries. */
+function leanFor(body: Body, hand: ReachHand, goal: Goal, base: BodyPose, stand: Stand): BodyPose | null {
+  const fig = body.fig;
+  const host = goalHost(goal);
+  const T = (p: BodyPose) => goalPoint(body, goal, p, stand);
+  if (hand === 'mouth') {
+    const joints: LeanJoint[] = body.quad ? [{ name: body.quad.head, max: 25 }, { name: body.quad.neck, max: Math.max(15, body.quad.neckMax) }] : [body.head && { name: body.head, max: 25 }, body.torso && { name: body.torso, max: 15 }].filter((x): x is LeanJoint => !!x);
+    const usable = joints.filter((j) => !host || !movesWith(fig, host, j.name));
+    return leanTo(body, base, usable, (p) => mouthAt(body, p), T, (p) => {
+      const m = mouthAt(body, p), t = T(p);
+      return !!m && !!t && v3len(v3sub(m, t)) <= mouthTol(body);
+    });
+  }
+  const sides: Array<'L' | 'R'> = hand === 'both' ? ['L', 'R'] : [hand];
+  const limbs = sides.map((s) => body.arms[s]).filter((l): l is Limb => !!l);
+  if (limbs.length !== sides.length) return null;
+  const ref = (p: BodyPose): Vec3 => {
+    const pts = limbs.map((l) => upperJoint(fig, l, p));
+    return v3mul(pts.reduce((s, q) => v3add(s, q), [0, 0, 0] as Vec3), 1 / pts.length);
+  };
+  const done = (p: BodyPose) => reachFrom(body, p, hand, goal, stand)?.ok ?? false;
+  // the torso carries the shoulders toward the goal; on the body's own head, the head carries the goal toward them
+  const out: LeanJoint[] = [];
+  if (body.head && host && movesWith(fig, host, body.head)) out.push({ name: body.head, max: 25 });
+  if (body.torso && !(host && movesWith(fig, host, body.torso))) out.push({ name: body.torso, max: 15 });
+  if (!out.length) return null;
+  const headJoint = out[0].name === body.head;
+  const posed = leanTo(body, base, out, headJoint ? T : ref, headJoint ? ref : T, () => true);
+  if (!posed) return null;
+  // the lean found, as little of it as the arms need
+  const at = (k: number): BodyPose => {
+    const p = clonePose(base);
+    for (const j of out) {
+      const a = base.j[j.name] ?? [0, 0, 0];
+      const b = posed.j[j.name] ?? [0, 0, 0];
+      p.j[j.name] = [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+    }
+    return p;
+  };
+  if (!done(at(1))) return null;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 16; i++) {
+    const mid = (lo + hi) / 2;
+    if (done(at(mid))) hi = mid;
+    else lo = mid;
+  }
+  return at(hi);
+}
+
+/* ----- lowering the body: the crouch and stoop, the bow ----- */
+
+interface Lowered {
+  pose: BodyPose;
+  knee?: number;
+  torso?: number;
+  drop?: number;
+  neck?: number;
+  bow?: number;
+}
+
+/** A person along the one path from standing, through the lean (s to 1), to the crouch and stoop (s to 2). */
+function personPath(body: Body, base: BodyPose, s: number): Lowered {
+  const fig = body.fig;
+  const p = clonePose(base);
+  const add = (name: string | undefined, dx: number) => {
+    if (!name) return;
+    const v = p.j[name] ?? [0, 0, 0];
+    p.j[name] = [v[0] + dx, v[1], v[2]];
+  };
+  const lean = Math.min(1, s);
+  const u = Math.max(0, s - 1);
+  const torso = 15 * lean + 65 * u;
+  add(body.torso, torso);
+  // the head nods with the lean, then lifts as the body goes down, so the face looks ahead of the feet
+  add(body.head, 25 * lean - 40 * u);
+  if (u <= 0 || !body.legs.length) return { pose: p, knee: 180, torso, drop: 0 };
+  // knees from straight to 45° inside; the hips drop as far as that brings them to the planted ankles
+  const fold = 135 * u * DEG;
+  const leg = body.legs[0];
+  const rest: BodyPose = { j: {} };
+  const H0 = upperJoint(fig, leg, rest);
+  const A0 = frameOf(fig, rest, leg.end).T;
+  const d = v3sub(H0, A0);
+  const span = limbSpan(fig, leg, fold);
+  const drop = d[1] - Math.sqrt(Math.max(0, span * span - d[0] * d[0] - d[2] * d[2]));
+  const r = p.root ?? [0, 0, 0];
+  p.root = [r[0], r[1] - drop, r[2]];
+  for (const l of body.legs) {
+    const ankle = frameOf(fig, rest, l.end).T;
+    Object.assign(p.j, twoBone(fig, l, p, ankle, [0, 0.2, 1]).j);
+  }
+  for (const l of body.legs) p.j[l.end] = deltaFor(fig, p, l.end, restWorld(fig, l.end));
+  // a hand the reach does not use rests on top of its thigh by the knee (the reaching ones are solved after)
+  for (const [side, arm] of [[1, body.arms.L], [-1, body.arms.R]] as const) {
+    const l = body.legs.find((x) => x.side === side);
+    if (!arm || !l) continue;
+    const th = partMap(fig).get(l.upper)!;
+    const f = frameOf(fig, p, l.upper);
+    const T = v3add(f.T, apply(f.R, [0, -0.8 * Math.hypot(...partMap(fig).get(l.mid)!.at), Math.min(th.size[0], th.size[2]) / 2]));
+    Object.assign(p.j, twoBone(fig, arm, p, T, elbowPole(arm, upperJoint(fig, arm, p), T)).j);
+  }
+  return { pose: p, knee: 180 - 135 * u, torso, drop: drop };
+}
+
+/** A four-legged animal along its path: the neck down (s to 1), then the bow about the hind feet (s to 2). */
+function quadPath(body: Body, base: BodyPose, s: number): Lowered {
+  const fig = body.fig;
+  const q = body.quad!;
+  const p = clonePose(base);
+  const neck = q.neckMax * Math.min(1, s);
+  const nv = p.j[q.neck] ?? [0, 0, 0];
+  p.j[q.neck] = [nv[0] + neck, nv[1], nv[2]];
+  const bow = 25 * Math.max(0, s - 1);
+  if (bow <= 0) return { pose: p, neck, bow: 0 };
+  const R = rotX(bow * DEG);
+  const H = q.pivot;
+  const r0 = p.root ?? [0, 0, 0];
+  p.root = v3add(r0, v3sub(H, apply(R, H)));
+  const rr = p.rootRot ?? [0, 0, 0];
+  p.rootRot = [rr[0] + bow, rr[1], rr[2]];
+  // the front legs swing forward to keep their feet on the ground
+  for (const f of q.front) {
+    const legPart = partMap(fig).get(f.leg)!;
+    const contact = f.paw ? pawContact(fig, f.paw) : ([0, -Math.hypot(...legPart.size) / 2, 0] as Vec3);
+    const pf = frameOf(fig, p, legPart.parent!);
+    const S = v3add(pf.T, apply(pf.R, legPart.at));
+    // the paw's contact in the leg's frame as the leg hangs at rest, turned by the leg's own rest turn
+    const legRest = frameOf(fig, { j: {} }, f.leg).R;
+    const c = apply(legRest, contact);
+    // the body turned by `bow` about x; find the extra turn g about x putting the contact on y = 0
+    const cy = c[1], cz = c[2];
+    const rho = Math.hypot(cy, cz);
+    const phi0 = Math.atan2(cz, cy);
+    const want = -S[1] / Math.max(1e-9, rho);
+    if (Math.abs(want) > 1) continue;
+    const a1 = Math.acos(want) - phi0, a2 = -Math.acos(want) - phi0;
+    const pick = (x: number) => Math.abs(wrapRad(x - bow * DEG));
+    const gamma = pick(a1) <= pick(a2) ? a1 : a2;
+    const v = p.j[f.leg] ?? [0, 0, 0];
+    p.j[f.leg] = [v[0] + gamma / DEG - bow, v[1], v[2]];
+  }
+  for (const l of [...q.front, ...q.hind]) if (l.paw) p.j[l.paw] = deltaFor(fig, p, l.paw, restWorld(fig, l.paw));
+  return { pose: p, neck, bow };
+}
+const wrapRad = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+
+/** The point a paw stands on (its box's bottom middle), in its leg's joint frame. */
+function pawContact(fig: Figure, paw: string): Vec3 {
+  const p = partMap(fig).get(paw)!;
+  const b = restGeometry(fig).local.get(paw)!;
+  const c = boxCentre(b);
+  return v3add(p.at, apply(euler(p.rot), [c[0], b.min[1], c[2]]));
+}
+
+/** The first point along a path that makes `ok` true (bisection), or null when its end does not. */
+function firstAlong<P>(path: (s: number) => P, ok: (p: P) => boolean, sMax: number): { s: number; p: P } | null {
+  const p0 = path(0);
+  if (ok(p0)) return { s: 0, p: p0 };
+  if (sMax <= 0) return null;
+  const pm = path(sMax);
+  if (!ok(pm)) return null;
+  let lo = 0, hi = sMax, best = pm;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    const pmid = path(mid);
+    if (ok(pmid)) {
+      hi = mid;
+      best = pmid;
+    } else lo = mid;
+  }
+  return { s: hi, p: best };
+}
+
+/* ----- the plan ----- */
+
+interface Working {
+  engine: Engine;
+  actor: Entity;
+  body: Body;
+  args: ReachArgs;
+  goals: Array<Goal | null>;
+  base: BodyPose;
+  stand: Stand;
+}
+
+/** Reach a goal by walking and lowering the body (lean allowing): the plan, with where to stand. */
+function lowerFor(wk: Working, gi: number): ReachPlan | null {
+  const { engine, actor, body, args, base } = wk;
+  const goal = wk.goals[gi];
+  if (!goal?.at || goal.self) return null;
+  const T = goal.at();
+  if (!T) return null;
+  const world = engine.world;
+  const k = wk.stand.scale;
+  const floor = world.ground(T[0], T[2]);
+  const ty = (T[1] - floor) / k;
+  const fig = body.fig;
+  const sides: Array<'L' | 'R'> = args.hand === 'both' ? ['L', 'R'] : args.hand === 'mouth' ? [] : [args.hand];
+  const limbs = sides.map((s) => body.arms[s]);
+  if (limbs.some((l) => !l)) return null;
+  if (args.hand === 'mouth' && !body.mouth) return null;
+  const quad = args.hand === 'mouth' && !!body.quad;
+  if (!quad && !body.torso) return null;
+  const path = (s: number) => (quad ? quadPath(body, base, s) : personPath(body, base, s));
+  const ref = (p: BodyPose): Vec3 => {
+    if (args.hand === 'mouth') return mouthAt(body, p)!;
+    const pts = limbs.map((l) => upperJoint(fig, l!, p));
+    return v3mul(pts.reduce((s, q) => v3add(s, q), [0, 0, 0] as Vec3), 1 / pts.length);
+  };
+  const reachOf = (p: BodyPose): number => (args.hand === 'mouth' ? mouthTol(body) : Math.min(...limbs.map((l) => limbReach(fig, l!, p))));
+  const margin = args.hand === 'mouth' ? 1 : 0.98;
+  // the target within reach straight below the reference point (lowering the body only takes it further from one
+  // above)
+  const ok = (low: Lowered) => ref(low.pose)[1] - ty <= reachOf(low.pose) * margin;
+  if (ty - ref(base)[1] > reachOf(base) * margin) return null;
+  const found = firstAlong(path, ok, args.lean ? 2 : 0);
+  if (!found) return null;
+  const P = ref(found.p.pose);
+  const R = reachOf(found.p.pose);
+  const dy = Math.abs(P[1] - ty);
+  const ahead = args.hand === 'mouth' ? 0 : Math.sqrt(Math.max(0, (0.95 * R) ** 2 - dy * dy));
+  // face the target from where the actor stands, and stand so the reference point is over it
+  const feet = world.worldPos(actor);
+  const dx = T[0] - feet[0], dz = T[2] - feet[2];
+  const facing = Math.hypot(dx, dz) > 1e-3 ? Math.atan2(dx, dz) / DEG : restFacing(actor, fig);
+  const a = facing * DEG;
+  const lx = P[0] * k, lz = (P[2] + ahead) * k;
+  const ox = lx * Math.cos(a) + lz * Math.sin(a), oz = -lx * Math.sin(a) + lz * Math.cos(a);
+  const x = T[0] - ox, z = T[2] - oz;
+  const yaw = fig.view === 'side' ? facing + 90 : facing;
+  const kind: ReachPlan['kind'] = found.s > 1 ? (quad ? 'bow' : 'crouch') : found.s > 0 ? 'lean' : gi ? 'alt' : 'direct';
+  const low = found.p;
+  return {
+    kind,
+    goal: gi,
+    spot: { pos: [x, world.ground(x, z), z], yaw },
+    ...(low.knee !== undefined && found.s > 1 ? { knee: low.knee, torso: low.torso, drop: (low.drop ?? 0) * k } : {}),
+    ...(quad ? { neck: low.neck, bow: low.bow } : {}),
+    pose: low.pose,
+  };
+}
+
+/** Bring a part of the actor's own body (a hat) down to the hand that reaches up for it. */
+function bringFor(wk: Working, gi: number): ReachPlan | null {
+  const { body, args, base, stand } = wk;
+  const goal = wk.goals[gi];
+  if (!goal?.self || (args.hand !== 'L' && args.hand !== 'R')) return null;
+  const limb = body.arms[args.hand];
+  if (!limb) return null;
+  const host = goalHost(goal);
+  if (!host || movesWith(body.fig, host, limb.upper)) return null;
+  const parts = goal.self.parts ?? groupOf(body.fig, host);
+  const G = goalPoint(body, goal, base, stand)!;
+  const S = upperJoint(body.fig, limb, base);
+  const reach = limbReach(body.fig, limb, base);
+  const toward = v3sub(G, S);
+  const palmGoal = v3add(S, v3mul(v3unit(toward), Math.min(v3len(toward), 0.85 * reach)));
+  const arm = solveArms(body, base, [{ side: args.hand, at: palmGoal }]);
+  const pose = arm.pose;
+  const palm = palmAt(body, args.hand, pose)!;
+  const move = v3sub(palm, G);
+  pose.t ??= {};
+  const parts0 = partMap(body.fig);
+  for (const n of parts) {
+    const parent = parts0.get(n)?.parent;
+    const pf = parent ? frameOf(body.fig, pose, parent) : { R: [1, 0, 0, 0, 1, 0, 0, 0, 1] as M3, T: [0, 0, 0] as Vec3 };
+    const local = apply(transpose(pf.R), move);
+    pose.t[n] = v3add(pose.t[n] ?? [0, 0, 0], local);
+  }
+  return { kind: 'bring', goal: gi, pose };
+}
+
+/** Work out a reach: what reaches the target (or a fallback), and the pose, unless it walks first. */
+export function planReach(engine: Engine, args: ReachArgs): ReachPlan {
+  const actor = engine.world.get(args.actor);
+  const fig = actor ? figureOfEntity(actor) : null;
+  if (!actor || !fig || args.target === undefined) return { kind: 'unreachable', goal: -1 };
+  const body = bodyOf(fig);
+  const stand = standOf(engine, actor, fig);
+  {
+    const base = bodyPose(actor, fig);
+    const goals = [args.target, ...(args.alt ?? [])].map((r) => resolveGoal(engine, actor, r, args.off, stand));
+    if (goals.every((g) => !g)) return { kind: 'unreachable', goal: -2 };
+    const wk: Working = { engine, actor, body, args, goals, base, stand };
+    // where it stands: the target, then each fallback
+    for (let i = 0; i < goals.length; i++) {
+      const g = goals[i];
+      if (!g) continue;
+      const r = reachFrom(body, base, args.hand, g, stand);
+      if (r?.ok) return { kind: i ? 'alt' : 'direct', goal: i, pose: r.pose };
+    }
+    if (args.lean) {
+      for (let i = 0; i < goals.length; i++) {
+        const g = goals[i];
+        if (!g) continue;
+        const leaned = leanFor(body, args.hand, g, base, stand);
+        if (!leaned) continue;
+        const r = reachFrom(body, leaned, args.hand, g, stand);
+        if (r?.ok) return { kind: 'lean', goal: i, pose: r.pose };
+      }
+    }
+    // walking and lowering the body: things elsewhere, for a body that stands on its own feet
+    if (!actor.parent) {
+      for (let i = 0; i < goals.length; i++) {
+        const p = lowerFor(wk, i);
+        if (p) return p;
+      }
+    }
+    const b = bringFor(wk, 0);
+    if (b) return b;
+    return { kind: 'unreachable', goal: -1 };
+  }
+}
+
+/** The pose for a plan once the actor stands where it reaches from: the lowered body, the limb on the target. */
+function finalPose(engine: Engine, args: ReachArgs, plan: ReachPlan): BodyPose | null {
+  const actor = engine.world.get(args.actor);
+  const fig = actor ? figureOfEntity(actor) : null;
+  if (!actor || !fig || !plan.pose) return null;
+  if (!plan.spot) return plan.pose;
+  const body = bodyOf(fig);
+  const stand = standOf(engine, actor, fig);
+  const ref = plan.goal === 0 ? args.target : args.alt?.[plan.goal - 1];
+  if (ref === undefined) return plan.pose;
+  const goal = resolveGoal(engine, actor, ref, args.off, stand);
+  if (!goal) return plan.pose;
+  if (args.hand === 'mouth') return plan.pose;
+  const T = goalPoint(body, goal, plan.pose, stand);
+  if (!T) return plan.pose;
+  return solveArms(body, plan.pose, armGoals(args.hand, T, goal, stand)).pose;
+}
+
+/* ----- the task ----- */
+
+/** Searches started per logic step, per engine. */
+export const SEARCHES_PER_STEP = 2;
+const budgets = new WeakMap<Engine, { tick: number; n: number }>();
+function takeSearch(engine: Engine): boolean {
+  const b = budgets.get(engine);
+  if (!b || b.tick !== engine.tick) {
+    budgets.set(engine, { tick: engine.tick, n: 1 });
+    return true;
+  }
+  if (b.n >= SEARCHES_PER_STEP) return false;
+  b.n++;
+  return true;
+}
+
+const smooth = (k: number) => k * k * (3 - 2 * k);
+
+/** A reach on the scheduler: it plans when it starts (or waits its turn), walks if it must, moves into the pose,
+ *  takes hold if asked, and holds. With `back`, it blends the body back to its clip pose. */
+export class ReachTask implements Task {
+  entity: string;
+  channel: Channel = 'pose:@reach';
+  /** Its feet, while it runs: idle life leaves a reaching body where it is, and a move on it ends the reach. */
+  claims: Array<{ entity: string; channel: Channel }> = [];
+  delay = 0;
+  started = false;
+  preempted = false;
+  /** What the search found (null until it has run). */
+  plan: ReachPlan | null = null;
+  private phase: 'plan' | 'walk' | 'blend' | 'hold' | 'clip' | 'back' | 'done' = 'plan';
+  private t = 0;
+  private dur = 0.4;
+  private walking = false;
+  private clipTask: Task | null = null;
+  private hold: IkHold | null = null;
+  private backFrom = 1;
+
+  constructor(
+    private readonly engine: Engine,
+    private readonly script: Script,
+    readonly args: ReachArgs,
+  ) {
+    this.entity = args.actor;
+    if (!args.back) this.claims = [{ entity: args.actor, channel: 'xz' }];
+  }
+
+  start(): boolean {
+    if (!this.engine.world.has(this.args.actor)) return false;
+    if (this.args.back) {
+      const ik = this.engine.world.trans(this.args.actor).ik;
+      if (!ik) return false;
+      this.phase = 'back';
+      this.backFrom = ik.w;
+      this.dur = this.args.dur ?? 0.4;
+    }
+    return true;
+  }
+
+  update(dt: number): boolean {
+    const w = this.engine.world;
+    const e = w.get(this.args.actor);
+    if (!e) return true;
+    const tr = w.trans(e.id);
+    switch (this.phase) {
+      case 'plan': {
+        if (!takeSearch(this.engine)) return false;
+        const plan = planReach(this.engine, this.args);
+        this.plan = plan;
+        if (plan.kind === 'unreachable') {
+          const where = typeof this.args.target === 'string' ? this.args.target : 'a point';
+          if (plan.goal === -2) this.engine.warn('ANCHOR_MISSING', `${e.word}: nothing to reach at ${where}`);
+          else this.engine.warn('UNREACHABLE', `${e.word} cannot reach ${where} with ${this.args.hand === 'mouth' ? 'its mouth' : this.args.hand === 'both' ? 'both hands' : `hand ${this.args.hand}`}`);
+          const name = this.args.clip;
+          if (name && (ANIM as readonly string[]).includes(name)) {
+            const action = { op: 'anim', id: e.id, name } as AnimAction;
+            this.clipTask = makeTasks(action, this.script, this.engine)[0] ?? null;
+            if (this.clipTask && this.clipTask.start()) {
+              this.phase = 'clip';
+              return false;
+            }
+          }
+          return true;
+        }
+        this.dur = this.args.dur ?? (plan.kind === 'crouch' || plan.kind === 'bow' ? 0.7 : 0.4);
+        if (plan.spot && Math.hypot(plan.spot.pos[0] - e.pos[0], plan.spot.pos[2] - e.pos[2]) > 0.02) {
+          this.phase = 'walk';
+          this.walking = true;
+          tr.walk = 'face';
+          return false;
+        }
+        if (plan.spot) this.arrive(e);
+        this.beginBlend();
+        return false;
+      }
+      case 'walk': {
+        const spot = this.plan!.spot!;
+        if (tr.ik) {
+          // an earlier hold lets go as the walk starts
+          tr.ik.w = Math.max(0, tr.ik.w - dt / 0.3);
+          if (tr.ik.w <= 0) delete tr.ik;
+        }
+        const dx = spot.pos[0] - e.pos[0], dz = spot.pos[2] - e.pos[2];
+        const dist = Math.hypot(dx, dz);
+        // a gait's speed for its legs, the feet planted by the walk clip (§7.5)
+        const speed = gaitSpeed(e, e.kind === 'animal' ? 2.2 : 1.4, 'walk');
+        const step = speed * dt;
+        if (dist <= step) {
+          e.pos[0] = spot.pos[0];
+          e.pos[2] = spot.pos[2];
+          e.pos[1] = w.ground(e.pos[0], e.pos[2]);
+          this.endWalk();
+          this.arrive(e);
+          this.beginBlend();
+          return false;
+        }
+        const fig = figureOfEntity(e);
+        const heading = Math.atan2(dx, dz) / DEG;
+        e.yaw = fig?.view === 'side' ? heading + 90 : heading;
+        e.flip = false;
+        e.faceDir = [dx / dist, dz / dist];
+        e.pos[0] += (dx / dist) * step;
+        e.pos[2] += (dz / dist) * step;
+        e.pos[1] = w.ground(e.pos[0], e.pos[2]);
+        travel(this.engine, e, step, dt, 'walk');
+        return false;
+      }
+      case 'blend': {
+        this.t += dt;
+        const k = Math.min(1, this.t / Math.max(1e-6, this.dur));
+        if (this.hold) {
+          this.hold.w = smooth(k);
+          if (k >= 1) delete this.hold.from;
+        }
+        if (k < 1) return false;
+        if (this.args.grip) this.takeHold(e);
+        this.phase = 'hold';
+        this.t = 0;
+        return (this.args.hold ?? 0) <= 0;
+      }
+      case 'hold':
+        this.t += dt;
+        return this.t >= (this.args.hold ?? 0);
+      case 'clip':
+        if (!this.clipTask || this.clipTask.update(dt)) return true;
+        return false;
+      case 'back': {
+        this.t += dt;
+        const k = Math.min(1, this.t / Math.max(1e-6, this.dur));
+        const ik = tr.ik;
+        if (!ik) return true;
+        ik.w = this.backFrom * (1 - smooth(k));
+        if (k >= 1) {
+          delete tr.ik;
+          return true;
+        }
+        return false;
+      }
+      default:
+        return true;
+    }
+  }
+
+  cancel(): void {
+    this.endWalk();
+    this.clipTask?.cancel?.();
+    const tr = this.engine.world.transient.get(this.args.actor);
+    if (tr?.ik && this.hold === tr.ik) delete tr.ik.from;
+  }
+
+  /** At the spot: face the target exactly, then work the pose out where it stands. */
+  private arrive(e: Entity): void {
+    const plan = this.plan!;
+    if (plan.spot) {
+      e.yaw = plan.spot.yaw;
+      e.flip = false;
+    }
+    plan.pose = finalPose(this.engine, this.args, plan) ?? plan.pose;
+  }
+
+  private beginBlend(): void {
+    const tr = this.engine.world.trans(this.args.actor);
+    const old = tr.ik;
+    this.hold = { pose: this.plan!.pose!, w: 0, ...(old && old.w > 0 ? { from: { pose: old.pose, w: old.w } } : {}) };
+    tr.ik = this.hold;
+    this.phase = 'blend';
+    this.t = 0;
+  }
+
+  /** Take the target in the reaching hand (both hands: against the chest; the mouth: in it). */
+  private takeHold(e: Entity): void {
+    // an entity, or the thing an anchor reference is on (`cup_1.handle`)
+    const ref = this.args.target;
+    const target = typeof ref === 'string' ? (this.engine.world.get(ref) ?? this.engine.world.get(parseAnchorRef(ref)?.role ?? '')) : undefined;
+    if (!target || target.id === e.id) return;
+    const where: `@${string}` = this.args.hand === 'both' ? '@chest' : this.args.hand === 'mouth' ? '@mouth' : `@hand${this.args.hand}`;
+    const fig = figureOfEntity(e);
+    if (!fig || !anchorByName(fig, where.slice(1))) return;
+    if (this.engine.world.attach(target.id, e.id, where)) this.engine.emit({ type: 'attach', id: target.id, to: e.id });
+  }
+
+  private endWalk(): void {
+    if (!this.walking) return;
+    this.walking = false;
+    const tr = this.engine.world.transient.get(this.args.actor);
+    if (tr) delete tr.walk;
+    endTravel(this.engine, this.args.actor);
+  }
+}
+
+/**
+ * The reach step's entry point: a task for the scheduler (the act language's `reach` makes one per step). It plans
+ * when it starts, at most SEARCHES_PER_STEP per logic step.
+ */
+export function startReach(engine: Engine, script: Script, args: ReachArgs): ReachTask {
+  return new ReachTask(engine, script, args);
+}
+
+/** Run one reach as a script of its own (tests, the console, v1 callers): returns the task to watch. */
+export function runReach(engine: Engine, args: ReachArgs, id?: string): ReachTask {
+  const script = engine.run([], id);
+  const task = startReach(engine, script, args);
+  script.running.push(task);
+  return task;
+}

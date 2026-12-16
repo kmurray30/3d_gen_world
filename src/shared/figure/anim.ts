@@ -600,6 +600,11 @@ function findClip(fig: Figure, name: string): Clip | undefined {
   return clipsOf(fig).get(name);
 }
 
+/** A clip's length in seconds (one cycle of a loop); the rig's first clip's for a name it lacks, as samplePose. */
+export function clipDuration(fig: Figure, name: string): number {
+  return (findClip(fig, name) ?? CLIPS[fig.rig][0]).dur;
+}
+
 export function samplePose(fig: Figure, name: string, t: number): Pose {
   const clip = findClip(fig, name) ?? CLIPS[fig.rig][0];
   // loops run on continuous time (wrapping would jump any sine that is not a whole number of cycles per loop)

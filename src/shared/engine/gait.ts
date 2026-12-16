@@ -3,7 +3,8 @@
  * step of a move calls `travel` once with the distance it went: it turns the thing's wheels, and for a figure that
  * walks, swims, hops or flutters it keeps the locomotion clip in `Transient.clip`, its phase advanced by
  * `distance / cycle length` (the stride sampled from the clip), so the planted feet stay where they are on the
- * ground. Views and poses read the clip from there. New move tasks call the same two functions.
+ * ground. Views and poses read the clip from there. New move tasks call the same two functions. A pose a reach
+ * left held lets go as the figure walks off.
  */
 import type { Entity } from '../types';
 import type { Engine } from './index';
@@ -48,6 +49,11 @@ export function travel(engine: Engine, e: Entity, dist: number, dt: number, styl
   if (!g || dt <= 0) return false;
   const v = Math.abs(dist) / dt;
   const tr = engine.world.trans(e.id);
+  // walking off lets go of a pose a reach left held (a salute, a crouch), over 0.3 s
+  if (tr.ik && dist !== 0) {
+    tr.ik.w -= dt / 0.3;
+    if (tr.ik.w <= 0) delete tr.ik;
+  }
   const prev = tr.clip?.name;
   let name: string = style === 'fly' ? (hasWings(g) ? chooseLocomotion(g, e.scale, v, prev, true) : '') : chooseLocomotion(g, e.scale, v, prev);
   if (style === 'hop' && planClips(g).has('hopping')) name = 'hopping';

@@ -21,6 +21,7 @@ import { Occupancy } from './occupancy';
 import { ProgramLibrary, bindProgram, type BoundProgram } from '../program/bind';
 import type { Program, Step2 } from '../program/schema';
 import type { ThingProps } from '../program/rel';
+import { runReach, type ReachArgs, type ReachTask } from './ik';
 import { WorldModel } from './world';
 import { turnWheels } from './wheels';
 import { Rules } from './rules';
@@ -826,6 +827,12 @@ export class Engine {
 
   get busy(): boolean {
     return this.scheduler.busy;
+  }
+
+  /** Start a reach (engine/ik.ts) as a script of its own, for tests, the console and v1 callers. The act
+   *  language's `reach` step makes its task with startReach instead. */
+  reach(args: ReachArgs): ReachTask {
+    return runReach(this, args);
   }
 
   /** A frame of `dt` seconds: with `fixedStep`, as many fixed steps as real time has room for; else one step of

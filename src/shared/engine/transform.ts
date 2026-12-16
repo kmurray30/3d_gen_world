@@ -52,6 +52,14 @@ export function topHeight(e: Entity): number {
 /** Anchor types that hold a thing by its grip (design §1.3): the grip goes on the anchor. */
 const HOLDERS = new Set(['hand', 'chest', 'mouth']);
 
+const grips = new WeakMap<Figure, FigAnchor | null>();
+/** The grip a thing is held by: a handle's or a held item's. */
+function gripOf(fig: Figure): FigAnchor | undefined {
+  let g = grips.get(fig);
+  if (g === undefined) grips.set(fig, (g = anchorsOf(fig).list.find((a) => a.type === 'grip' && (a.kind === 'handle' || a.kind === 'held_item')) ?? null));
+  return g ?? undefined;
+}
+
 /**
  * Where a held child's feet go for a holding anchor at `at` (normal `n`): its grip (a handle, a held item's
  * handle) on the anchor, else its centre half its extent out along the normal, so a football rests against the
@@ -59,7 +67,7 @@ const HOLDERS = new Set(['hand', 'chest', 'mouth']);
  */
 function holdOffset(at: Vec3, n: Vec3 | undefined, child: Entity): Vec3 {
   const fig = figureOfEntity(child);
-  const grip = fig ? anchorsOf(fig).list.find((a) => a.type === 'grip' && (a.kind === 'handle' || a.kind === 'held_item')) : undefined;
+  const grip = fig ? gripOf(fig) : undefined;
   if (fig && grip) {
     const g = anchorWorld(child, fig, grip).at;
     return [at[0] - g[0], at[1] - g[1], at[2] - g[2]];

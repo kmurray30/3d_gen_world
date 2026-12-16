@@ -82,20 +82,39 @@ describe.each(VARIANTS)('the worked examples (%s)', (v) => {
     });
   });
 
-  it('3: a dog eats bread off the ground; a man bites a watermelon', () => {
-    at(['dog', 'man', 'slice of bread', 'watermelon'], (k, p) => [thing('d', 'dog', p(0, 0, 0), { scale: k }), thing('b', 'slice of bread', p(1.5, 0, 0.5), { scale: k }), thing('m', 'man', p(-3, 0, 0), { scale: k }), thing('w', 'watermelon', p(-3, 0, 2), { scale: k })], (e) => {
+  it('3: a dog eats bread off the ground; a boy and a man bite a watermelon', () => {
+    at(['dog', 'man', 'boy', 'slice of bread', 'watermelon'], (k, p) => [
+      thing('d', 'dog', p(0, 0, 0), { scale: k }),
+      thing('b', 'slice of bread', p(1.5, 0, 0.5), { scale: k }),
+      thing('m', 'man', p(-3, 0, 0), { scale: k }),
+      thing('w', 'watermelon', p(-3, 0, 2), { scale: k }),
+      thing('y', 'boy', p(3, 0, -3), { scale: k }),
+      thing('w2', 'watermelon', p(3, 0, -1), { scale: k }),
+    ], (e) => {
       const w = warnings(e);
       const evs = events(e);
       e.runProgram(EAT_QUAD, { self: 'd', item: 'b' });
+      e.runProgram(EAT, { self: 'y', item: 'w2' });
       e.runProgram(EAT, { self: 'm', item: 'w' });
-      settle(e);
+      let boyLow = Infinity;
+      while (e.busy) {
+        e.step();
+        const ik = e.world.transient.get('y')?.ik;
+        if (ik && ik.w > 0.99) boyLow = Math.min(boyLow, ik.pose.root?.[1] ?? 0);
+      }
       expect(e.world.has('b')).toBe(false);
       expect(e.world.get('w')!.state.bitten).toBe(true);
-      expect(saidBy(evs)).toEqual(['Nom!']);
+      expect(e.world.get('w2')!.state.bitten).toBe(true);
+      expect(saidBy(evs)).toEqual(['Nom!', 'Nom!']);
       // the dog walked up to the bread: it ate where the bread was
       const d = e.world.get('d')!.pos;
       expect(Math.hypot(d[0] - 1.5 * R, d[2] - 0.5 * R)).toBeLessThan(1.5 * R);
-      expect(w.all).toEqual([]);
+      // the boy crouched and stooped to the top (§7.4); on the floor the man's mouth stops just above it, so his
+      // bite is UNREACHABLE and plays the canned clip (§10 example 3)
+      expect(boyLow).toBeLessThan(0);
+      expect(evs.some((ev) => ev.type === 'anim' && ev.id === 'm' && ev.name === 'nod')).toBe(true);
+      expect(w.all.map((x) => x.code)).toEqual(['UNREACHABLE']);
+      expect(w.all[0].msg).toContain('man');
     });
   });
 
@@ -190,9 +209,11 @@ describe.each(VARIANTS)('the worked examples (%s)', (v) => {
     at(['man', 'woman', 'farmer'], (k, p) => [thing('m', 'man', p(0, 0, 0), { scale: k }), thing('w', 'woman', p(0, 0, 0.9), { scale: k, yaw: 180 }), thing('f', 'farmer', p(3, 0, 0), { scale: k })], (e) => {
       const w = warnings(e);
       const evs = events(e);
+      const held: boolean[] = [];
       for (const g of [CLAP, SALUTE, FACEPALM]) {
         e.runProgram(g, { self: 'm' });
         settle(e);
+        held.push((e.world.transient.get('m')?.ik?.w ?? 0) > 0.99);
       }
       e.runProgram(HANDSHAKE, { self: 'm', other: 'w' });
       e.runProgram(TIP_HAT, { self: 'f' });
@@ -210,7 +231,10 @@ describe.each(VARIANTS)('the worked examples (%s)', (v) => {
       // lifted by 0.3 of its size in figure units: three times as far on a figure drawn three times bigger
       expect(lift).toBeCloseTo(base.lift * (v === 'figure x3' ? 3 : 1), 4);
       const clips = evs.flatMap((ev) => (ev.type === 'anim' ? [`${ev.id}:${ev.name}`] : []));
-      expect(clips.filter((c) => c.startsWith('m:'))).toEqual(['m:clap', 'm:salute', 'm:facepalm', 'm:wave']);
+      // the salute and the facepalm are reached by the IK (held poses, no clip); the clap (three times), the
+      // handshake (meet) and the tip's follow still play clips
+      expect(clips.filter((c) => c.startsWith('m:'))).toEqual(['m:clap', 'm:wave']);
+      expect(held).toEqual([false, true, true]);
       expect(clips).toContain('f:point');
       expect(w.all).toEqual([]);
     });
