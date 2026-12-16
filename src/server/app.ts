@@ -9,6 +9,8 @@ import { commandRoutes } from './routes/command';
 import { worldsRoutes } from './routes/worlds';
 import { animRatingsRoutes } from './routes/anim-ratings';
 import { modelsRoutes } from './routes/models';
+import { fillRoutes, offersRoutes } from './routes/offers';
+import { Filler } from './gen/fill';
 import { ModelService } from './gen/models';
 import { townWorld } from '../shared/city/town';
 import { extraWords, type TownWord, type Tag } from '../shared/city/items';
@@ -66,6 +68,8 @@ export function createApp(deps: AppDeps): Hono {
   if (stale && deps.log) console.log(`[ladder] dropped ${stale} programs stored under an older contract`);
   const ladder = new Ladder({ db: deps.db, provider: deps.provider, model: deps.provider.name, embedder: deps.embedder ?? null, jev: deps.jev ?? null, log: process.env.VITEST ? undefined : (m) => console.log(m) });
   const router = deps.router === false ? undefined : new Router(ladder);
+  // offers on the set and the bulk fill (§8.4 1f)
+  const filler = new Filler({ db: deps.db, ladder, warm: !process.env.VITEST, log: process.env.VITEST ? undefined : (m) => console.log(m) });
   const avatarHit = deps.vocab.resolveWord(deps.avatarWord ?? 'boy', 'human');
   const avatarRes = avatarHit ? deps.vocab.entry(avatarHit) : null;
   const avatar = avatarRes ? { word: avatarRes.word, sprite: avatarRes.sprite, heightM: avatarRes.heightM } : undefined;
@@ -151,6 +155,10 @@ export function createApp(deps: AppDeps): Hono {
 
   app.route('/api/worlds', worldsRoutes(deps.db, deps.vocab, models));
   app.route('/api/models', modelsRoutes(models));
+  app.use('/api/offers', requireAuth(deps.auth));
+  app.use('/api/offers/*', requireAuth(deps.auth));
+  app.route('/api/offers', offersRoutes(filler));
+  app.route('/api/admin/fill', fillRoutes(filler));
   app.route(
     '/api/worlds',
     commandRoutes({

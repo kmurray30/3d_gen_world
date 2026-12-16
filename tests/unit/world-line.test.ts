@@ -33,18 +33,18 @@ function lines(...entities: Entity[]): { engine: Engine; line: (id: string) => s
 describe('the world line', () => {
   it('prints a toaster: its size, slots, lever, flags and what a person can do with it', () => {
     const { line } = lines(thing('toaster_1', 'toaster', [0, 0, -2]));
-    expect(line('toaster_1')).toBe('- toaster_1: toaster | 2m ahead | size 0.21x0.36x0.18m | anchors: slot(slot, free), slot2(slot, free), sliderL(slider, 0, lever), base, top | is: conductive, electric | does: insert, toast, pick_up');
+    expect(line('toaster_1')).toBe('- toaster_1: toaster | 2m ahead | size 0.21x0.36x0.18m | anchors: slot(slot, free), slot2(slot, free), sliderL(slider, 0, lever), base, top | is: conductive, electric | does: toast, press, operate');
   });
 
   it('counts a taken slot and shows the lever down', () => {
     const { engine, line } = lines(thing('toaster_1', 'toaster', [0, 0, -2]), thing('bread_1', 'slice of bread', [0, 0, 0], { parent: 'toaster_1', anchor: '@slot' }));
     // bread in: toasting comes first
     expect(line('toaster_1')).toContain('anchors: slot(slot, 1/1), slot2(slot, free), sliderL(slider, 0, lever), base, top');
-    expect(line('toaster_1')).toContain('does: toast, insert, pick_up');
+    expect(line('toaster_1')).toContain('does: toast, press, operate');
     engine.world.get('toaster_1')!.state.op_lever = true;
     // toasting now: the lever is down, and it cannot be toasted again until it pops
     expect(line('toaster_1')).toContain('sliderL(slider, 1, lever)');
-    expect(line('toaster_1')).toContain('does: insert, pick_up');
+    expect(line('toaster_1')).toContain('does: press, operate, pick_up');
     expect(line('toaster_1')).not.toContain('op_lever');
   });
 
@@ -53,33 +53,33 @@ describe('the world line', () => {
     expect(line('sofa_1')).toBe('- sofa_1: sofa | 5m ahead-right | size 0.92x2x0.9m | anchors: seatR(seat, free), seat(seat, free), seatL(seat, free), base, top | is: flammable, soft | does: sit | parts: pillow');
     const taken = lines(thing('sofa_1', 'sofa', [3, 0, -4]), thing('man_1', 'man', [0, 0, 0], { parent: 'sofa_1', anchor: '@seat' }));
     expect(taken.line('sofa_1')).toContain('anchors: seatR(seat, free), seat(seat, 1/1), seatL(seat, free), base, top');
-    expect(taken.line('man_1')).toBe('- man_1: man | on sofa_1 | size 1.8x0.63x0.41m | anchors: base, top | is: alive');
+    expect(taken.line('man_1')).toBe('- man_1: man | on sofa_1 | size 1.8x0.63x0.41m | anchors: base, top | is: alive | does: handshake, hug');
   });
 
   it('prints a door shut and open: its hinge\'s state flips and so does the verb', () => {
     const { engine, line } = lines(thing('door_1', 'door', [-3, 0, -4]));
-    expect(line('door_1')).toBe('- door_1: door | 5m ahead-left | size 2.3x1.3x0.36m | anchors: hingeR(hinge, 0, door), base, top | is: flammable | does: open');
+    expect(line('door_1')).toBe('- door_1: door | 5m ahead-left | size 2.3x1.3x0.36m | anchors: hingeR(hinge, 0, door), base, top | is: flammable | does: open, operate, pull');
     engine.world.get('door_1')!.state.op_door = true;
-    expect(line('door_1')).toBe('- door_1: door | 5m ahead-left | size 2.3x1.3x0.36m | anchors: hingeR(hinge, 1, door), base, top | is: flammable | does: close');
+    expect(line('door_1')).toBe('- door_1: door | 5m ahead-left | size 2.3x1.3x0.36m | anchors: hingeR(hinge, 1, door), base, top | is: flammable | does: close, operate');
   });
 
   it('prints a dog without its body points', () => {
     const { line } = lines(thing('dog_1', 'dog', [1, 0, -5]));
-    expect(line('dog_1')).toBe('- dog_1: dog | 5m ahead | size 0.59x0.29x0.95m | anchors: base, top | is: alive');
+    expect(line('dog_1')).toBe('- dog_1: dog | 5m ahead | size 0.59x0.29x0.95m | anchors: base, top | is: alive | does: hug');
   });
 
   it('prints a building: the mailbox, and a house with its door before its windows', () => {
     const { line } = lines(built('mailbox_1', 'mailbox', {}, [-4, 0, -6]));
-    expect(line('mailbox_1')).toBe('- mailbox_1: mailbox | 7m ahead-left | size 1.2x0.27x0.47m | anchors: hinge(hinge, 0, door), hingeL(hinge, 0, flag), base, top | is: flammable | does: open | parts: door (closed), flag (down) | building mailbox: color #e8493b, flag true');
+    expect(line('mailbox_1')).toBe('- mailbox_1: mailbox | 7m ahead-left | size 1.2x0.27x0.47m | anchors: hinge(hinge, 0, door), hingeL(hinge, 0, flag), base, top | is: flammable | does: open, operate, pull | parts: door (closed), flag (down) | building mailbox: color #e8493b, flag true');
 
     const h = lines(built('house_1', 'house', { w: 6, d: 5, stories: 1 }, [-10, 0, 0]));
     const l = h.line('house_1');
     expect(l).toMatch(/^- house_1: house \| 10m left \| size 5\.2x6\.1x6\.1m \| anchors: inside\(inside, free\), hingeR5\(hinge, 0, door\), hingeR\(hinge, 0, window_5\), /);
-    expect(l).toContain(', base, top | is: flammable | does: open | parts: door (closed), windows (closed), roof, chimney | building house: w 6, d 5, stories 1');
+    expect(l).toContain(', base, top | is: flammable | does: open, operate, pull | parts: door (closed), windows (closed), roof, chimney | building house: w 6, d 5, stories 1');
     h.engine.world.get('house_1')!.state.door_open = true;
     expect(h.line('house_1')).toContain('hingeR5(hinge, 1, door), hingeR(hinge, 0, window_5)');
     // `open` works the primary grip (the door), which is open now: only `close` is offered
-    expect(h.line('house_1')).toContain('| does: close | parts: door (open), windows (closed)');
+    expect(h.line('house_1')).toContain('| does: close, operate, pull | parts: door (open), windows (closed)');
   });
 
   it('keeps to the schema\'s limits: 16 anchors of 40 characters, base and top last', () => {
@@ -96,6 +96,6 @@ describe('the world line', () => {
     expect(CompactWorldSchema.safeParse(ctx).success).toBe(true);
     // a microwave's door ranks before its buttons, the laptop's lid stands open
     expect(ctx.entities.find((e) => e.id === 'x0')!.anchors!.slice(0, 2)).toEqual(['insideR(inside, free)', 'hingeR(hinge, 0, door)']);
-    expect(ctx.entities.find((e) => e.id === 'x4')).toMatchObject({ anchors: ['hinge(hinge, 1, lid)', 'light(light, 1, screen)', 'base', 'top'], does: ['close', 'pick_up'] });
+    expect(ctx.entities.find((e) => e.id === 'x4')).toMatchObject({ anchors: ['hinge(hinge, 1, lid)', 'light(light, 1, screen)', 'base', 'top'], does: ['switch', 'close', 'operate'] });
   });
 });

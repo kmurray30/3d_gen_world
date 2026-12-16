@@ -3,7 +3,7 @@
  * the results, and the query's cost.
  */
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RADIUS, queryOffers, warmOffers, type Offer } from '../../src/shared/engine/offers';
+import { DEFAULT_RADIUS, OFFER_VERBS, queryOffers, warmOffers, type Offer } from '../../src/shared/engine/offers';
 import { generate } from '../../src/shared/structure/index';
 import { structureEntity } from '../../src/shared/structure/entity';
 import type { Entity, Vec3 } from '../../src/shared/types';
@@ -28,19 +28,22 @@ describe('offers: who plays which role', () => {
     expect(byVerb(all, 'eat')).toMatchObject({ target: 'b', ok: true, roles: { self: 'm', item: 'b' } });
     // no handle: it is taken by its centre grip (§1.4)
     expect(byVerb(all, 'pick_up')).toMatchObject({ target: 'b', ok: true, anchor: 'grip', roles: { self: 'm', item: 'b' } });
-    // the sofa and the door are not food and not holdable: no offer at all
-    expect(all.filter((o) => o.target === 's').map((o) => o.verb)).toEqual(['sit']);
-    expect(all.filter((o) => o.target === 'd').map((o) => o.verb).sort()).toEqual(['close', 'open']);
+    // the sofa and the door are not food and not holdable: no eat or pick_up offer (walking up to a thing and
+    // pushing it are offered on anything: generic)
+    const specific = (id: string) => all.filter((o) => o.target === id && !OFFER_VERBS[o.verb].generic).map((o) => o.verb);
+    expect(specific('s')).toEqual(['sit']);
+    expect(specific('d').sort()).toEqual(['close', 'open', 'operate', 'pull']);
   });
 
   it('has the toaster fill self and take the slice the person holds as its item', () => {
     const e = world(thing('m', 'man', [0, 0, 5]), inHand('b', 'slice of bread', 'm'), thing('t', 'toaster', [0, 0, 7]));
     const ins = byVerb(queryOffers(e, 'm', { target: 't' }), 'insert')!;
     expect(ins).toMatchObject({ target: 't', ok: true, anchor: 'slot', slot: 0, roles: { self: 't', item: 'b' } });
-    // holding a slice to put in, insert is worth more than with empty hands
+    // with empty hands there is nothing to put in: offered, but not ok (no program binds without an item)
     const empty = world(thing('m', 'man', [0, 0, 5]), thing('t', 'toaster', [0, 0, 7]));
     const bare = byVerb(queryOffers(empty, 'm', { target: 't' }), 'insert')!;
-    expect(bare).toMatchObject({ ok: true, roles: { self: 't' } });
+    expect(bare).toMatchObject({ ok: false, why: 'state', roles: { self: 't' } });
+    expect(bare.roles.item).toBeUndefined();
     expect(ins.score).toBeGreaterThan(bare.score);
     // toast is the toaster's alone; an empty toaster's toast is worth less than one with bread in
     expect(byVerb(queryOffers(empty, 'm', { target: 't' }), 'toast')).toMatchObject({ ok: true, anchor: 'sliderL', roles: { self: 't' } });
@@ -48,7 +51,7 @@ describe('offers: who plays which role', () => {
     const full = byVerb(queryOffers(loaded, 'm', { target: 't' }), 'toast')!;
     expect(full.score).toBeGreaterThan(byVerb(queryOffers(empty, 'm', { target: 't' }), 'toast')!.score);
     // the slot with bread in is taken: insert offers the other one
-    expect(byVerb(queryOffers(loaded, 'm', { target: 't' }), 'insert')).toMatchObject({ ok: true, anchor: 'slot2', slot: 0 });
+    expect(byVerb(queryOffers(loaded, 'm', { target: 't' }), 'insert')).toMatchObject({ ok: false, why: 'state', anchor: 'slot2', slot: 0 });
   });
 
   it('fits one unit of a held thing (§2.7): a cheese wedge goes in as a slice', () => {
@@ -72,7 +75,7 @@ describe('offers: who plays which role', () => {
     const e = world(thing('s', 'sofa', [0, 0, 7]), thing('t', 'toaster', [1, 0, 7]));
     const all = queryOffers(e, 'player');
     expect(byVerb(all, 'sit')).toMatchObject({ ok: true, roles: { self: 'player', target: 's' } });
-    expect(byVerb(all, 'insert')).toMatchObject({ ok: true, roles: { self: 't' } });
+    expect(byVerb(all, 'insert')).toMatchObject({ ok: false, why: 'state', roles: { self: 't' } });
     expect(queryOffers(e, 'nobody')).toEqual([]);
   });
 });

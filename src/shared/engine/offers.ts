@@ -8,10 +8,17 @@
  * verb's other role (`target` when the verb has one, else its first other role: `item` in `eat`). A query then
  * looks up which role the offered thing fills:
  *
- *  - when the actor can be `self` (a person and `sit`, `eat`, `open`), the thing fills that other role;
- *  - otherwise the thing fills `self` (the toaster's `insert` and `toast`): the actor only starts the verb, and an
- *    `item` role takes what the actor holds. With nothing held, the offer stands only when the item needs nothing
- *    (anything can be put in a toaster; only food can be fed to a dog);
+ *  - when the actor can be `self` (a person and `sit`, `eat`, `open`), the thing fills that other role; a role
+ *    left over (throw's `item`, extinguish's `tool`) takes what the actor holds, and with nothing fit held there is
+ *    no such offer;
+ *  - otherwise, for the verbs that allow it, the thing fills `self` (the toaster's `insert` and `toast`): the actor
+ *    only starts the verb (with hands, but for nosing a ball along), and an `item` role takes what the actor holds.
+ *    With nothing held, the offer stands only when the item needs nothing (anything can be put in a toaster; only
+ *    food can be fed to a dog), and it is not ok (`state`): no program binds without an item;
+ *
+ * The verbs are every library verb with a role a thing can fill (OFFER_VERBS, §8.4 1f), and with `acts` the
+ * thing's own click acts. A verb that means nothing out of a state (put out, put down, get off) is offered only in
+ * it. Each actor and thing pair's static part (which programs their needs allow) is compiled once (`pairOf`).
  *
  * and checks only what changes: free slots (occupancy, §1.8), open or closed, on fire, held by someone else,
  * distance, and the actor's own state (carried off, knocked out, hands full). A failed check keeps the offer with
@@ -76,18 +83,80 @@ export interface OfferQuery {
   /** A mind's reflex: only offers that are ok, at most 8 unless `limit` says otherwise. */
   reflex?: boolean;
   limit?: number;
+  /** Offer each thing's own click acts too, as verb `click` (default off: the world line and model checks want
+   *  verbs a `call` can name). */
+  acts?: boolean;
 }
 
-/** What the stub verbs are worth and what class they are (§2.6). The 1d library fills in the rest. */
-export const OFFER_VERBS: Readonly<Record<string, { cls: OfferClass; utility: number }>> = {
-  insert: { cls: 'interact', utility: 0.8 },
-  toast: { cls: 'interact', utility: 0.7 },
+/** How an offered verb is valued and checked (§2.6). */
+export interface OfferVerb {
+  cls: OfferClass;
+  /** The static value of the verb, 0 to 1. */
+  utility: number;
+  /** The thing may play `self` with the actor only starting it (the toaster's insert and toast, a dog fed what the
+   *  actor holds, a ball rolled). Off for verbs whose self is the one who does it (a woman does not put down what
+   *  the man holds). Starting it takes hands, unless `anyStarter` (a dog noses a ball along). */
+  thingSelf?: boolean;
+  anyStarter?: boolean;
+  /** The dynamic check when the verb has none of its own: `reach` (the thing's foot within what the actor reaches
+   *  up to, and not held by someone else), or `none`. Default `reach`. */
+  check?: 'reach' | 'none';
+  /** Extra needs on the role the thing fills, for the offer only: what the verb's own needs admit but no one
+   *  would offer (pressing a door). The program's needs are unchanged. */
+  offerNeed?: Need;
+  /** Any thing at all fills its role, so it says nothing about the thing (walk up to it, push it): the world
+   *  line's `does:` leaves it out. */
+  generic?: boolean;
+}
+
+/**
+ * Every library verb with a role a thing can fill, and what it is worth (§2.6, §8.4 1f). `act` is a motion aimed at
+ * something (throw, push); `interact` is using a thing or being with someone (open, sit, ride, press, give, hug,
+ * eat); `evil` is harming or stealing, which no library verb does yet. Not offered: `catch` (a reaction: `throw`
+ * calls it, with a `from` no thing can fill), `melt` (the kernel's, §2.4), and the verbs a body does alone
+ * (stand_up, wave, dance...), which have no role a thing fills.
+ */
+export const OFFER_VERBS: Readonly<Record<string, OfferVerb>> = {
+  insert: { cls: 'interact', utility: 0.8, thingSelf: true },
+  toast: { cls: 'interact', utility: 0.7, thingSelf: true },
   sit: { cls: 'interact', utility: 0.6 },
   open: { cls: 'interact', utility: 0.6 },
-  eat: { cls: 'interact', utility: 0.6 },
+  eat: { cls: 'interact', utility: 0.6, thingSelf: true },
   close: { cls: 'interact', utility: 0.4 },
   pick_up: { cls: 'interact', utility: 0.4 },
+  // the 1d library (§8.4)
+  ride: { cls: 'interact', utility: 0.7 },
+  mount: { cls: 'interact', utility: 0.5 },
+  dismount: { cls: 'interact', utility: 0.5 },
+  drink: { cls: 'interact', utility: 0.6, thingSelf: true },
+  switch: { cls: 'interact', utility: 0.6 },
+  // a hinge alone is a door or a lid: those open and close, they are not pressed or toggled
+  press: { cls: 'interact', utility: 0.45, offerNeed: { not: ['openable'] } },
+  toggle: { cls: 'interact', utility: 0.5, offerNeed: { not: ['openable'] } },
+  operate: { cls: 'interact', utility: 0.4 },
+  pull: { cls: 'interact', utility: 0.4 },
+  turn: { cls: 'interact', utility: 0.4 },
+  give: { cls: 'interact', utility: 0.6 },
+  handshake: { cls: 'interact', utility: 0.5 },
+  hug: { cls: 'interact', utility: 0.5 },
+  fetch: { cls: 'interact', utility: 0.5, check: 'none' },
+  put_down: { cls: 'interact', utility: 0.4 },
+  drop: { cls: 'interact', utility: 0.3 },
+  carry: { cls: 'interact', utility: 0.35, check: 'none' },
+  roll: { cls: 'interact', utility: 0.4, thingSelf: true, anyStarter: true },
+  extinguish: { cls: 'interact', utility: 0.9, check: 'none' },
+  walk: { cls: 'interact', utility: 0.15, check: 'none', generic: true },
+  run: { cls: 'interact', utility: 0.1, check: 'none', generic: true },
+  throw: { cls: 'act', utility: 0.5, check: 'none' },
+  push: { cls: 'act', utility: 0.35, generic: true },
 };
+
+/** A thing's own click acts (§3.6, figure/set-acts.ts), offered with `acts: true` as verb `click`: the thing plays
+ *  its next click program, the actor only starts it. Using a thing, so `interact`. */
+export const CLICK_OFFER: Readonly<OfferVerb> = { cls: 'interact', utility: 0.5, thingSelf: true, check: 'none' };
+
+/** Library verbs with a role a thing could fill that are deliberately not offered (see OFFER_VERBS). */
+export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt']);
 
 /** Where a radius query looks when it is given none. */
 export const DEFAULT_RADIUS = 8;
@@ -138,11 +207,15 @@ interface GripInfo {
 interface ThingInfo {
   caps: Caps;
   /** Per offer verb, per program (in the library's order): can it be `self`, can it be the other role. */
-  verbs: Map<string, { self: boolean[]; other: boolean[] }>;
+  /** By the verb's index in the table. */
+  verbs: Array<{ self: boolean[]; other: boolean[] }>;
   seats: FigAnchor[];
+  /** Decks to stand on (a scooter's), which `mount` and `ride` take when there is no seat. */
+  stands: FigAnchor[];
   slots: FigAnchor[];
   grips: GripInfo[];
   sliders: Array<{ a: FigAnchor; mover: MoverRef }>;
+  hinges: Array<{ a: FigAnchor; mover: MoverRef }>;
   /** The first grip's name (what `pick_up` holds it by). */
   grip?: string;
   /** Crown height and arm reach at scale 1 (what it can reach up to). */
@@ -150,18 +223,30 @@ interface ThingInfo {
   reach: number;
   /** Its unit's principal extents at scale 1 (§2.7), when it has one. */
   unit?: Vec3;
+  /** How many click programs its own act has (§3.6). */
+  clicks: number;
 }
 
 interface VerbEntry {
+  /** Its index in the table (what a thing's entry is indexed by). */
+  idx: number;
   verb: string;
   cls: OfferClass;
   utility: number;
   progs: Program[];
-  /** The role the thing fills when the actor is `self`: `target`, else the first other role; null for none, or
-   *  when the program has more roles than self and that one. */
+  /** The role the thing fills when the actor is `self`: `target`, else the first other role; null when the
+   *  program has no other role. */
   other: Array<string | null>;
-  /** Whether the thing can be `self` with the actor only starting it: every other role is `item`. */
+  /** The roles left when the actor is `self` and the thing `other`: what the actor holds fills them (an `item` to
+   *  throw or give, a `tool` to put a fire out with); more than one, and the program is not offered that way. */
+  rest: string[][];
+  /** Whether the thing can be `self` with the actor only starting it: the verb allows it and every other role is
+   *  `item`. */
   selfable: boolean[];
+  anyStarter: boolean;
+  check: 'reach' | 'none';
+  offerNeed?: Need;
+  generic: boolean;
 }
 
 interface Table {
@@ -171,6 +256,16 @@ interface Table {
   byStruct: WeakMap<Structure, ThingInfo>;
   byPic: Map<string, ThingInfo>;
   player: ThingInfo;
+  /** Per actor entry, per thing entry: the verbs they could do together and in which programs (`pairOf`). */
+  pairs: WeakMap<ThingInfo, WeakMap<ThingInfo, Pair[]>>;
+}
+
+/** A verb an actor and a thing could do together: the programs where the actor is self and the thing the other
+ *  role (`as`), and those where the thing is self and the actor only starts it (`ts`), each in the library's order. */
+interface Pair {
+  v: VerbEntry;
+  as: number[];
+  ts: number[];
 }
 
 const tables = new WeakMap<Engine, Table>();
@@ -183,15 +278,13 @@ function tableOf(engine: Engine): Table {
   for (const [verb, info] of Object.entries(OFFER_VERBS)) {
     const progs = engine.programs.candidates(verb);
     if (!progs.length) continue;
-    const other = progs.map((p) => {
-      const roles = Object.keys(p.roles).filter((r) => r !== 'self');
-      const o = roles.includes('target') ? 'target' : (roles[0] ?? null);
-      return o && roles.length === 1 ? o : null;
-    });
-    const selfable = progs.map((p) => Object.keys(p.roles).every((r) => r === 'self' || r === 'item'));
-    verbs.push({ verb, cls: info.cls, utility: info.utility, progs, other, selfable });
+    const others = progs.map((p) => Object.keys(p.roles).filter((r) => r !== 'self'));
+    const other = others.map((roles) => (roles.includes('target') ? 'target' : (roles[0] ?? null)));
+    const rest = others.map((roles, i) => roles.filter((r) => r !== other[i]));
+    const selfable = progs.map((p) => !!info.thingSelf && Object.keys(p.roles).every((r) => r === 'self' || r === 'item'));
+    verbs.push({ idx: verbs.length, verb, cls: info.cls, utility: info.utility, progs, other, rest, selfable, check: info.check ?? 'reach', anyStarter: !!info.anyStarter, generic: !!info.generic, ...(info.offerNeed ? { offerNeed: info.offerNeed } : {}) });
   }
-  const t: Table = { version: engine.programs.version, verbs, byFig: new WeakMap(), byStruct: new WeakMap(), byPic: new Map(), player: null as unknown as ThingInfo };
+  const t: Table = { version: engine.programs.version, verbs, byFig: new WeakMap(), byStruct: new WeakMap(), byPic: new Map(), player: null as unknown as ThingInfo, pairs: new WeakMap() };
   t.player = compile(t, PLAYER_CAPS, [], null, null, 1.7, 0.7);
   tables.set(engine, t);
   return t;
@@ -206,19 +299,18 @@ const PLAYER_CAPS: Caps = {
 };
 
 function compile(t: Table, caps: Caps, list: readonly FigAnchor[], e: Entity | null, fig: Figure | null, crown: number, reach: number): ThingInfo {
-  const verbs = new Map<string, { self: boolean[]; other: boolean[] }>();
-  for (const v of t.verbs) {
-    verbs.set(v.verb, {
-      self: v.progs.map((p) => meets(caps, p.roles.self)),
-      other: v.progs.map((p, i) => (v.other[i] ? meets(caps, p.roles[v.other[i]!]) : false)),
-    });
-  }
+  const verbs = t.verbs.map((v) => ({
+    self: v.progs.map((p) => meets(caps, p.roles.self)),
+    other: v.progs.map((p, i) => (v.other[i] && v.rest[i].length <= 1 ? meets(caps, p.roles[v.other[i]!]) && (!v.offerNeed || meets(caps, v.offerNeed)) : false)),
+  }));
   const grips: GripInfo[] = [];
   const sliders: Array<{ a: FigAnchor; mover: MoverRef }> = [];
+  const hinges: Array<{ a: FigAnchor; mover: MoverRef }> = [];
   if (e) {
     for (const a of list) {
       if (a.type === 'grip') grips.push({ a, rank: openerRank(e, fig, a), mover: moverOf(e, fig, a), rest: restOf(e, fig, a) });
       else if (a.type === 'slider') sliders.push({ a, mover: moverOf(e, fig, a) });
+      else if (a.type === 'hinge') hinges.push({ a, mover: moverOf(e, fig, a) });
     }
     // canonical order is the list's; the rank comes first, as `pick … primary` has it (ties: nearest, at query)
     grips.sort((x, y) => x.rank - y.rank);
@@ -227,12 +319,15 @@ function compile(t: Table, caps: Caps, list: readonly FigAnchor[], e: Entity | n
     caps,
     verbs,
     seats: list.filter((a) => a.type === 'seat'),
+    stands: list.filter((a) => a.type === 'stand'),
     slots: list.filter((a) => a.type === 'slot'),
     grips,
     sliders,
+    hinges,
     grip: list.find((a) => a.type === 'grip')?.name,
     crown,
     reach,
+    clicks: fig?.act?.v2?.click.length ?? 0,
   };
 }
 
@@ -326,6 +421,30 @@ function restOf(e: Entity, fig: Figure | null, a: FigAnchor): Vec3 {
   return fig ? anchorRest(fig, a) : [a.u[0], a.u[1], a.u[2]];
 }
 
+/** The verbs an actor and a thing could do together, compiled once per pair of entries: what the static needs
+ *  allow, so a query only runs the dynamic checks. */
+function pairOf(t: Table, a: ThingInfo, info: ThingInfo): Pair[] {
+  let byThing = t.pairs.get(a);
+  if (!byThing) t.pairs.set(a, (byThing = new WeakMap()));
+  let list = byThing.get(info);
+  if (list) return list;
+  list = [];
+  const hands = a.caps.types.has('hand');
+  for (const v of t.verbs) {
+    const A = a.verbs[v.idx];
+    const T = info.verbs[v.idx];
+    const as: number[] = [];
+    const ts: number[] = [];
+    for (let i = 0; i < v.progs.length; i++) {
+      if (A.self[i] && T.other[i]) as.push(i);
+      if (T.self[i] && v.selfable[i] && (hands || v.anyStarter)) ts.push(i);
+    }
+    if (as.length || ts.length) list.push({ v, as, ts });
+  }
+  byThing.set(info, list);
+  return list;
+}
+
 /* ----- the query ----- */
 
 interface Ctx {
@@ -341,6 +460,14 @@ interface Ctx {
   height: number;
   /** What the actor holds (in a hand, at the chest, in the mouth), in id order. */
   held: Entity[];
+  /** The first held thing's caps (what roles it can fill), when it holds one. */
+  heldCaps: Caps | null;
+  /** Offer click acts too. */
+  acts: boolean;
+  /** The actor has hands (to start a thing's own verb: a toaster's lever, a click). */
+  hands: boolean;
+  /** The thing being looked at, and what the checks read of it, each found once (NaN, undefined: not yet). */
+  cur: { id: string; lift: number; holder: Entity | null | undefined };
   /** The actor is carried off or knocked out: it can do nothing. */
   busy: boolean;
   kids: Map<string, Entity[]>;
@@ -395,6 +522,18 @@ function liftOf(engine: Engine, e: Entity): number {
   return p[1] - w.ground(p[0], p[2]);
 }
 
+/** The thing's lift and holder, for the checks: found once per thing a query looks at. */
+function liftOfCur(c: Ctx, e: Entity): number {
+  if (c.cur.id !== e.id) c.cur = { id: e.id, lift: NaN, holder: undefined };
+  if (Number.isNaN(c.cur.lift)) c.cur.lift = liftOf(c.engine, e);
+  return c.cur.lift;
+}
+function holderOfCur(c: Ctx, e: Entity): Entity | null {
+  if (c.cur.id !== e.id) c.cur = { id: e.id, lift: NaN, holder: undefined };
+  if (c.cur.holder === undefined) c.cur.holder = holderOf(c.engine, e);
+  return c.cur.holder;
+}
+
 /** Whether a held thing fits a free slot of the target, whole or one unit of it (§2.7): the slot, or null. */
 function fitSlot(c: Ctx, target: Entity, slots: FigAnchor[], item: Entity): FigAnchor | null {
   const free = slots.filter((a) => freeSlot(c, target.id, a) !== null);
@@ -415,12 +554,16 @@ interface Verdict {
   /** Added to the utility for the score: what the actor holds, the thing's state. */
   bonus?: number;
   roles?: Record<string, string>;
+  /** Not an offer at all in this state: the verb means nothing without it (putting out what does not burn,
+   *  putting down what one does not hold, getting off what one is not on). */
+  none?: boolean;
 }
 
 /** The checks for what changes, verb by verb, with the thing in `role`. */
 function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInfo): Verdict {
   const engine = c.engine;
-  const handReach = () => liftOf(engine, thing) > c.handTop;
+  // what the actor holds is not walked to, pushed or thrown at
+  if ((v.check === 'none' || v.generic) && role !== 'self' && role !== 'item' && c.actor && holderOfCur(c, thing)?.id === c.actor.id) return { none: true };
   switch (v.verb) {
     case 'sit': {
       if (c.actor?.parent === thing.id && info.seats.some((a) => c.actor!.anchor === `@${a.name}`)) return { why: 'state' };
@@ -436,27 +579,27 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
       if (!g) return { why: 'state' };
       const open = moverOn(thing, g.mover);
       if (open === (v.verb === 'open')) return { why: 'state', anchor: g.a.name };
-      const y = liftOf(engine, thing) + g.rest[1] * thing.scale;
+      const y = liftOfCur(c, thing) + g.rest[1] * thing.scale;
       return y > c.handTop ? { why: 'unreachable', anchor: g.a.name } : { anchor: g.a.name };
     }
     case 'pick_up': {
       const at = { anchor: info.grip ?? 'top' };
       if (thing.parent && c.actor && thing.parent === c.actor.id) return { why: 'state', ...at };
-      const holder = holderOf(engine, thing);
+      const holder = holderOfCur(c, thing);
       if (holder && holder.id !== c.actor?.id) return { why: 'busy', ...at };
       if (c.held.length) return { why: 'busy', ...at };
       // too big to get the arms round (a chair is not, for a boy), else too heavy for them (§2.1: 0.4 of their mass)
       const ext = itemExtents(thing);
       if (Math.max(ext[0], ext[1], ext[2]) > 0.8 * c.height) return { why: 'too_big', ...at };
       if (c.actor && !canLift(engine, c.actor, thing)) return { why: 'too_heavy', ...at };
-      return handReach() ? { why: 'unreachable', ...at } : at;
+      return liftOfCur(c, thing) > c.handTop ? { why: 'unreachable', ...at } : at;
     }
     case 'eat': {
       if (role === 'self') return { bonus: 0.2 };
-      const holder = holderOf(engine, thing);
+      const holder = holderOfCur(c, thing);
       if (holder && holder.id !== c.actor?.id) return { why: 'busy' };
       const top = c.ainfo.caps.rig === 'quad' ? c.mouthTop : c.handTop;
-      if (liftOf(engine, thing) > top) return { why: 'unreachable' };
+      if (liftOfCur(c, thing) > top) return { why: 'unreachable' };
       return holder ? { bonus: 0.2 } : {};
     }
     case 'insert': {
@@ -474,8 +617,49 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
       const full = info.slots.some((a) => occupants(c, thing.id, a.name).n > 0);
       return { ...anchor, bonus: full ? 0.3 : -0.2 };
     }
+    case 'mount':
+    case 'ride': {
+      // on it already; else a free seat, or a free deck to stand on
+      if (c.actor && c.actor.parent === thing.id) return { why: 'state' };
+      const places = info.seats.length ? info.seats : info.stands;
+      for (const a of places) {
+        const s = freeSlot(c, thing.id, a);
+        if (s !== null) return { anchor: a.name, slot: s };
+      }
+      return { why: 'no_slot', ...(places[0] ? { anchor: places[0].name } : {}) };
+    }
+    case 'dismount':
+      return c.actor && c.actor.parent === thing.id ? {} : { none: true };
+    case 'put_down':
+    case 'drop':
+      // only what the actor holds
+      return c.actor && holderOfCur(c, thing)?.id === c.actor.id ? {} : { none: true };
+    case 'drink': {
+      if (role === 'self') return { bonus: 0.2 };
+      const holder = holderOfCur(c, thing);
+      if (holder && holder.id !== c.actor?.id) return { why: 'busy' };
+      const top = c.ainfo.caps.rig === 'quad' ? c.mouthTop : c.handTop;
+      if (liftOfCur(c, thing) > top) return { why: 'unreachable' };
+      return holder ? { bonus: 0.2 } : {};
+    }
+    case 'extinguish':
+      return thing.state.on_fire === true ? {} : { none: true };
+    case 'pull': {
+      // pulled all the way already: every lever and handle it has is on
+      const ms = [...info.hinges, ...info.sliders];
+      if (ms.length && ms.every((x) => moverOn(thing, x.mover))) return { why: 'state', anchor: ms[0].a.name };
+      break;
+    }
+    case 'roll':
+      // a held or attached thing does not roll off
+      return thing.parent ? { why: 'busy' } : {};
   }
-  return {};
+  if (v.check === 'none') return {};
+  // the rest: not in someone else's hands, and within what the actor reaches up to (a mouth, for a quadruped)
+  const holder = holderOfCur(c, thing);
+  if (holder && holder.id !== c.actor?.id) return { why: 'busy' };
+  const top = c.ainfo.caps.rig === 'quad' ? c.mouthTop : c.handTop;
+  return liftOfCur(c, thing) > top ? { why: 'unreachable' } : {};
 }
 
 /** The grip `pick … primary` would choose: the best rank, ties the nearest to the actor, then canonical order. */
@@ -499,59 +683,72 @@ function primaryGrip(c: Ctx, thing: Entity, info: ThingInfo): GripInfo | undefin
 }
 
 /** The offers on one thing. */
-function offersOn(c: Ctx, thing: Entity, dist: number, verbs: VerbEntry[], out: Offer[]): void {
+function offersOn(c: Ctx, thing: Entity, dist: number, allow: boolean[] | null, out: Offer[]): void {
   const info = infoOf(c.engine, c.table, thing);
   const recent = c.engine.time - (c.engine.idle.lastScripted.get(thing.id) ?? -1e9) < RECENT_S;
   const burning = thing.state.on_fire === true;
   const actorId = c.actor?.id ?? 'player';
-  for (const v of verbs) {
-    const A = c.ainfo.verbs.get(v.verb)!;
-    const T = info.verbs.get(v.verb)!;
+  for (const { v, as, ts } of pairOf(c.table, c.ainfo, info)) {
+    if (allow && !allow[v.idx]) continue;
     let role: string | null = null;
     let roles: Record<string, string> = {};
-    // the actor plays self and the thing the verb's other role, in the first program whose needs they meet
-    for (let i = 0; i < v.progs.length && !role; i++) {
-      if (A.self[i] && T.other[i]) {
+    // the thing plays self but its program needs an item the actor does not hold: offered, not ok (no program binds)
+    let noItem = false;
+    // the actor plays self and the thing the verb's other role, in the first program whose needs they meet; a role
+    // left over (throw's item, extinguish's tool) is what the actor holds, when it meets that role's needs
+    for (let k = 0; k < as.length && !role; k++) {
+      const i = as[k];
+      const rest = v.rest[i];
+      if (rest.length) {
+        if (!c.heldCaps || c.held[0] === thing || !meets(c.heldCaps, v.progs[i].roles[rest[0]])) continue;
+        role = v.other[i]!;
+        roles = { self: actorId, [role]: thing.id, [rest[0]]: c.held[0].id };
+      } else {
         role = v.other[i]!;
         roles = { self: actorId, [role]: thing.id };
       }
     }
     // else the thing plays self, the actor only starts it, and an item is what the actor holds
-    for (let i = 0; i < v.progs.length && !role; i++) {
-      if (!T.self[i] || !v.selfable[i]) continue;
-      const need = v.progs[i].roles.item;
-      if (!('item' in v.progs[i].roles)) {
+    for (let k = 0; k < ts.length && !role; k++) {
+      const p = v.progs[ts[k]];
+      if (!('item' in p.roles)) {
         role = 'self';
         roles = { self: thing.id };
-        continue;
+        break;
       }
       const item = c.held[0];
-      if (item ? meets(infoOf(c.engine, c.table, item).caps, need) : needsNothing(need)) {
+      if (item ? item !== thing && meets(c.heldCaps!, p.roles.item) : needsNothing(p.roles.item)) {
         role = 'self';
-        roles = { self: thing.id, ...(item ? { item: item.id } : {}) };
+        roles = item ? { self: thing.id, item: item.id } : { self: thing.id };
+        noItem = !item;
       }
     }
     if (!role) continue;
-    const got: Verdict = c.busy ? { why: 'busy' } : burning ? { why: 'state' } : check(c, v, role, thing, info);
-    const ok = !got.why;
-    let score = (v.utility + (got.bonus ?? 0)) / (1 + dist / 10);
-    if (recent) score *= 0.8;
-    if (!ok) score *= 0.1;
-    out.push({
-      id: `${v.verb}:${thing.id}:${got.anchor ?? ''}`,
-      target: thing.id,
-      verb: v.verb,
-      ...(got.anchor !== undefined ? { anchor: got.anchor } : {}),
-      ...(got.slot !== undefined ? { slot: got.slot } : {}),
-      class: v.cls,
-      ok,
-      ...(got.why ? { why: got.why } : {}),
-      dist: Math.round(dist * 1000) / 1000,
-      utility: v.utility,
-      score: Math.round(score * 1e6) / 1e6,
-      roles: { ...roles, ...got.roles },
-    });
+    // a burning thing offers nothing but putting it out
+    const got: Verdict = c.busy ? { why: 'busy' } : burning && v.verb !== 'extinguish' ? { why: 'state' } : check(c, v, role, thing, info);
+    if (got.none) continue;
+    if (noItem && !got.why) got.why = 'state';
+    push(out, thing, dist, v.verb, v.cls, v.utility, got, roles, recent);
   }
+  // its own click acts: the thing plays the next one, the actor only starts it
+  if (c.acts && c.hands && info.clicks > 0) {
+    const got: Verdict = c.busy ? { why: 'busy' } : burning ? { why: 'state' } : {};
+    push(out, thing, dist, 'click', CLICK_OFFER.cls, CLICK_OFFER.utility, got, { self: thing.id }, recent);
+  }
+}
+
+/** One offer, scored: the utility and the check's bonus, less with distance, less on a thing just touched, and
+ *  sunk when a check failed. */
+function push(out: Offer[], thing: Entity, dist: number, verb: string, cls: OfferClass, utility: number, got: Verdict, roles: Record<string, string>, recent: boolean): void {
+  const ok = !got.why;
+  let score = (utility + (got.bonus ?? 0)) / (1 + dist / 10);
+  if (recent) score *= 0.8;
+  if (!ok) score *= 0.1;
+  const o: Offer = { id: verb + ':' + thing.id + ':' + (got.anchor ?? ''), target: thing.id, verb, class: cls, ok, dist: Math.round(dist * 1000) / 1000, utility, score: Math.round(score * 1e6) / 1e6, roles: got.roles ? { ...roles, ...got.roles } : roles };
+  if (got.anchor !== undefined) o.anchor = got.anchor;
+  if (got.slot !== undefined) o.slot = got.slot;
+  if (got.why) o.why = got.why;
+  out.push(o);
 }
 
 /**
@@ -606,14 +803,19 @@ export function queryOffers(engine: Engine, actor: string, o: OfferQuery = {}): 
     mouthTop: ainfo.crown * k,
     height: ainfo.crown * k,
     held,
+    heldCaps: held.length ? infoOf(engine, table, held[0]).caps : null,
+    acts: !!o.acts,
+    hands: ainfo.caps.types.has('hand'),
+    cur: { id: '', lift: NaN, holder: undefined },
     busy: !!a && (!!holderOf(engine, a) || a.state.knocked_out === true),
     kids,
   };
-  const verbs = table.verbs.filter((v) => (!o.verbs || o.verbs.includes(v.verb)) && (!o.classes || o.classes.includes(v.cls)));
+  const allow = o.verbs || o.classes ? table.verbs.map((v) => (!o.verbs || o.verbs.includes(v.verb)) && (!o.classes || o.classes.includes(v.cls))) : null;
+  c.acts = c.acts && (!o.verbs || o.verbs.includes('click')) && (!o.classes || o.classes.includes(CLICK_OFFER.cls));
   const out: Offer[] = [];
   const consider = (e: Entity, d: number) => {
     if (e.local || e.hidden || e.id === actor) return;
-    offersOn(c, e, d, verbs, out);
+    offersOn(c, e, d, allow, out);
   };
   const distTo = (e: Entity) => {
     const p = rootOf(engine, e).pos;

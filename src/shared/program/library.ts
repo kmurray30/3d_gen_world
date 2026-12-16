@@ -206,7 +206,8 @@ export const EAT: Program = {
 
 /* ----- §10 example 4: open, and close ----- */
 
-/** Open or close by the primary grip (a door before a lid before a drawer...), the hand following it. */
+/** Open or close by the primary grip (a door before a lid before a drawer...), the hand following it, stooping to
+ *  one low down. */
 function openClose(verb: 'open' | 'close', to: 0 | 1): Program {
   return {
     v: 2,
@@ -220,7 +221,8 @@ function openClose(verb: 'open' | 'close', to: 0 | 1): Program {
         id: 'self',
         at: 'g',
         do: [
-          { op: 'reach', id: 'self', limb: 'handR', to: 'g' },
+          // stooping to a grip low down (a box's lid, a drawer, a car's door handle), as pick_up does
+          { op: 'reach', id: 'self', limb: 'handR', to: 'g', lean: true },
           {
             op: 'par',
             do: [
