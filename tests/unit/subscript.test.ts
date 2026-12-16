@@ -1,12 +1,15 @@
 /**
  * Sub-scripts (design §3.8): `if`, `each`, `use` and `call` run their steps as child scripts of the command. A child
  * never takes a thing from its own command; another command's claim makes the whole chain lose the thing. Calls
- * nest at most four deep and never cycle; an `each` runs at most eight members (§3.9).
+ * nest at most four deep and never cycle; an `each` runs at most eight members (§3.9). A `par`'s branches start in
+ * the same tick (float up's rise and flap).
  */
 import { describe, expect, it } from 'vitest';
 import type { Program } from '../../src/shared/program/schema';
+import { STEP_S } from '../../src/shared/engine/index';
+import { extentsOf } from '../../src/shared/program/rel';
 import { run, settle, thing, warnings, world } from './program-helpers';
-import { SIT } from './programs.fixtures';
+import { FLOAT_UP, SIT } from './programs.fixtures';
 
 const P = (verb: string, steps: string, roles = '{"self":{}}', cls = 'shared'): Program => JSON.parse(`{"v":2,"class":"${cls}","verb":"${verb}","roles":${roles},"steps":${steps}}`);
 
@@ -201,5 +204,38 @@ describe('if', () => {
     });
     expect(draws[0]).toBe(draws[1]);
     expect(draws[0].split(' ')).toHaveLength(2);
+  });
+});
+
+describe('par: float up (§10 example 6, §9)', () => {
+  it('rises 0.4 h in 1.2 s, flapping from the same tick on the fairy and the angel, bobbing at most 0.1 h', () => {
+    for (const [w, clip] of [['fairy', 'flap'], ['angel', 'flap'], ['man', 'arms_up']] as const) {
+      for (const k of [0.25, 1, 3]) {
+        const e = world(thing('a', w, [0, 0, 0], { scale: k }));
+        const h = extentsOf(e, { k: 'ent', id: 'a' })!.h;
+        let tick = 0;
+        const anims: Array<[number, string]> = [];
+        e.on((ev) => {
+          if (ev.type === 'anim' && ev.id === 'a') anims.push([tick, ev.name]);
+        });
+        e.runProgram(FLOAT_UP, { self: 'a' });
+        const y0 = e.world.get('a')!.pos[1];
+        let rise = -1, top = -1, bob = 0;
+        for (tick = 1; tick < 300 && e.busy; tick++) {
+          e.step();
+          const y = e.world.get('a')!.pos[1];
+          if (rise < 0 && y > y0 + 1e-6) rise = tick;
+          if (top < 0 && y >= y0 + 0.4 * h - 1e-6) top = tick;
+          bob = Math.max(bob, Math.abs(e.world.trans('a').ofs?.[1] ?? 0));
+        }
+        const at = `${w} at ${k}x`;
+        expect(rise, at).toBe(1);
+        // the rise is 1.2 s long (36 steps), give or take a step
+        expect(Math.abs((top - rise + 1) * STEP_S - 1.2), at).toBeLessThanOrEqual(STEP_S + 1e-9);
+        expect(anims[0], at).toEqual([rise, clip]);
+        expect(bob, at).toBeLessThanOrEqual(0.1 * h);
+        expect(e.world.get('a')!.pos[1], at).toBeCloseTo(y0, 6);
+      }
+    }
   });
 });

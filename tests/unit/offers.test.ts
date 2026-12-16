@@ -3,7 +3,7 @@
  * the results, and the query's cost.
  */
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_RADIUS, queryOffers, type Offer } from '../../src/shared/engine/offers';
+import { DEFAULT_RADIUS, queryOffers, warmOffers, type Offer } from '../../src/shared/engine/offers';
 import { generate } from '../../src/shared/structure/index';
 import { structureEntity } from '../../src/shared/structure/entity';
 import type { Entity, Vec3 } from '../../src/shared/types';
@@ -26,8 +26,8 @@ describe('offers: who plays which role', () => {
     expect(byVerb(all, 'sit')).toMatchObject({ target: 's', ok: true, anchor: 'seatR', slot: 0, roles: { self: 'm', target: 's' } });
     expect(byVerb(all, 'open')).toMatchObject({ target: 'd', ok: true, anchor: 'grip', roles: { self: 'm', target: 'd' } });
     expect(byVerb(all, 'eat')).toMatchObject({ target: 'b', ok: true, roles: { self: 'm', item: 'b' } });
-    // no handle: it is taken by its top (§1.4's centre grip is not derived)
-    expect(byVerb(all, 'pick_up')).toMatchObject({ target: 'b', ok: true, anchor: 'top', roles: { self: 'm', item: 'b' } });
+    // no handle: it is taken by its centre grip (§1.4)
+    expect(byVerb(all, 'pick_up')).toMatchObject({ target: 'b', ok: true, anchor: 'grip', roles: { self: 'm', item: 'b' } });
     // the sofa and the door are not food and not holdable: no offer at all
     expect(all.filter((o) => o.target === 's').map((o) => o.verb)).toEqual(['sit']);
     expect(all.filter((o) => o.target === 'd').map((o) => o.verb).sort()).toEqual(['close', 'open']);
@@ -247,5 +247,19 @@ describe('offers: the query', () => {
     // the budget is 0.1 ms and 0.3 ms; the bound here is loose for a busy machine
     expect(perTarget).toBeLessThan(1);
     expect(perRadius).toBeLessThan(3);
+  });
+});
+
+describe('offers: warming the table', () => {
+  it('compiles every thing a little at a time and leaves the answers unchanged', () => {
+    const make = () => world(thing('m', 'man', [0, 0, 0], { kind: 'human' }), thing('s', 'sofa', [1, 0, 1]), thing('d', 'door', [-1, 0, 1]), thing('t', 'toaster', [0, 0, 2]), thing('b', 'slice of bread', [0.5, 0, 0.5]));
+    const cold = make();
+    const warm = make();
+    let total = 0;
+    for (let i = 0; i < 20; i++) total += warmOffers(warm, 0);
+    // a zero budget still does one thing a call, and nothing is compiled twice
+    expect(total).toBe(5);
+    expect(warmOffers(warm, 5)).toBe(0);
+    expect(queryOffers(warm, 'm')).toEqual(queryOffers(cold, 'm'));
   });
 });

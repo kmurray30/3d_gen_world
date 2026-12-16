@@ -2,6 +2,8 @@
  * Check catalog chunks: every assigned word has an entry, every entry builds, has sane parts and size, sculpts
  * into a model, and has an act that runs in the real engine, does something on every click and raises no coded
  * warning beyond the reviewed baseline (scripts/check-catalog.baseline.json; outcomes like EMPTY never count).
+ * The MVP set's acts (scripts/mvp-set.json) run under ANCHORS_STRICT, so a missing or ambiguous anchor in one throws
+ * and fails it (the smoke test, design §9).
  *   npx tsx scripts/check-catalog.ts objects-01            (add --acts to print what each act does)
  *   npx tsx scripts/check-catalog.ts --all                 (every chunk of the catalog, as npm test and CI run it)
  *   npx tsx scripts/check-catalog.ts --all --baseline      (print the coded warnings as a baseline, to review)
@@ -37,6 +39,8 @@ const chunks: Array<[string, CatalogEntry[]]> = all
 const BASELINE_FILE = path.resolve('scripts/check-catalog.baseline.json');
 const baseline = new Set<string>(fs.existsSync(BASELINE_FILE) ? (JSON.parse(fs.readFileSync(BASELINE_FILE, 'utf8')) as { allowed: string[] }).allowed : []);
 const coded = new Set<string>();
+/** The MVP set's words, whose acts run strict. */
+const SET_WORDS = new Set((JSON.parse(fs.readFileSync(path.resolve('scripts/mvp-set.json'), 'utf8')) as Array<{ word: string; structure?: unknown }>).filter((en) => !en.structure).map((en) => en.word));
 
 const manifest = JSON.parse(fs.readFileSync(path.resolve('assets/manifest.json'), 'utf8')).words as Record<string, { t: string; hm: number }>;
 let failed = false;
@@ -112,6 +116,8 @@ function checkChunk(name: string, entries: CatalogEntry[]): boolean {
         if (a.op === 'attach' && a.to === 'self' && typeof a.where === 'string' && !['top', 'held', 'front', 'inside'].includes(a.where) && !sockets.has(a.where)) errors.push(`${where}: act attaches to socket "${a.where}", which it does not have`);
       }
     }
+    const strict = process.env.ANCHORS_STRICT;
+    if (SET_WORDS.has(f.key)) process.env.ANCHORS_STRICT = '1';
     try {
       const run = runAct(f);
       run.clicks.forEach((c, i) => {
@@ -125,6 +131,9 @@ function checkChunk(name: string, entries: CatalogEntry[]): boolean {
       if (showActs) console.log(`  ${where}: ${run.events.join(' | ')}`);
     } catch (err) {
       errors.push(`${where}: act fails in the engine: ${(err as Error).message}`);
+    } finally {
+      if (strict === undefined) delete process.env.ANCHORS_STRICT;
+      else process.env.ANCHORS_STRICT = strict;
     }
   }
 

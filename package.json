@@ -18,6 +18,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run && npm run check-catalog && npm run check-anchors",
     "check-anchors": "tsx scripts/gen-anchors.ts --check",
+    "check-contract": "tsx scripts/check-contract.ts",
     "check-catalog": "tsx scripts/check-catalog.ts --all && tsx scripts/check-catalog.ts examples",
     "test:watch": "vitest",
     "e2e": "playwright test",

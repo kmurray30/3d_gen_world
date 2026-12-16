@@ -26,7 +26,7 @@ import { GameSounds } from './audio/sounds';
 import { SOUND_MODES } from './audio/mixer';
 import { Traffic, setTrafficLook } from './traffic';
 import { DriveButton, DriveController, drawDistance, driveInput, townSprites } from './drive';
-import { queryOffers } from '../shared/engine/offers';
+import { queryOffers, warmOffers } from '../shared/engine/offers';
 
 declare global {
   interface Window {
@@ -479,6 +479,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     // cars stay round what is drawn: the camera (it flies free of you in the free view)
     traffic?.update(dt, cam.pos);
     engine.update(dt);
+    // the offer table fills in a little each frame, so the first query near new things never stalls a frame
+    warmOffers(engine, 1);
     store.tick();
     if (scene.sky.time !== engine.world.sky) {
       scene.sky.set(engine.world.sky);

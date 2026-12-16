@@ -4,10 +4,11 @@ import '../../src/shared/figure/catalog/index';
 import { CHUNKS } from '../../src/shared/figure/catalog/index';
 import { getFigure } from '../../src/shared/figure/items';
 import { measure } from '../../src/shared/figure/math';
+import { mirroredFigure as mirrored, scaledFigure as scaled } from '../../src/shared/figure/variants';
 import { anchorWorld } from '../../src/shared/figure/pose';
 import { AnchorError, anchorByName, anchorRest, anchorsOf, checkContract, deriveAnchors, resolveAnchor, type AnchorSet, type FigAnchor } from '../../src/shared/figure/anchors';
 import { partKinds } from '../../src/shared/figure/kinds';
-import type { Figure, FigPart, Socket } from '../../src/shared/figure/types';
+import type { Figure } from '../../src/shared/figure/types';
 import { coerceParams, generate, type GenName } from '../../src/shared/structure/index';
 import { checkStructureContract, decalQuad, doorHinge, structureAnchors } from '../../src/shared/structure/anchors';
 import { doorParts } from '../../src/shared/structure/joints';
@@ -45,42 +46,6 @@ function world(...entities: Entity[]): Engine {
 const run = (e: Engine, s: number) => {
   for (let t = 0; t < s; t += 0.05) e.update(0.05);
 };
-
-/** The same figure k times the size (every length, the slide movers' travel and the sockets with it). */
-function scaled(f: Figure, k: number): Figure {
-  const sc = (v: Vec3): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
-  const parts: FigPart[] = f.parts.map((p) => ({
-    ...p,
-    at: sc(p.at),
-    size: sc(p.size),
-    ...(p.off ? { off: sc(p.off) } : {}),
-    ...(p.mover?.kind === 'slide' ? { mover: { ...p.mover, amount: (p.mover.amount ?? 0.3) * k } } : {}),
-  }));
-  const sockets: Socket[] | undefined = f.sockets?.map((s) => ({ ...s, at: sc(s.at), ...(s.size !== undefined ? { size: s.size * k } : {}) }));
-  return measure({ ...f, parts, ...(sockets ? { sockets } : {}) });
-}
-
-/** The figure's mirror image across its centre plane (its left is now its right). */
-function mirrored(f: Figure): Figure {
-  const mx = (v: Vec3): Vec3 => [-v[0], v[1], v[2]];
-  const mr = (v?: Vec3): Vec3 | undefined => (v ? [v[0], -v[1], -v[2]] : undefined);
-  const parts: FigPart[] = f.parts.map((p) => {
-    const m = p.mover;
-    const ax = m?.axis ?? (m?.kind === 'slide' || m?.kind === 'spin' ? 'z' : 'x');
-    // a turn about y or z, or a slide along x, goes the other way in the mirror
-    const flip = m && ((m.kind !== 'slide' && ax !== 'x') || (m.kind === 'slide' && ax === 'x'));
-    return {
-      ...p,
-      at: mx(p.at),
-      ...(p.off ? { off: mx(p.off) } : {}),
-      ...(p.rot ? { rot: mr(p.rot) } : {}),
-      ...(p.srot ? { srot: mr(p.srot) } : {}),
-      ...(m && flip && m.amount !== undefined ? { mover: { ...m, amount: -m.amount } } : {}),
-    };
-  });
-  const sockets = f.sockets?.map((s) => ({ ...s, at: mx(s.at) }));
-  return measure({ ...f, parts, ...(sockets ? { sockets } : {}) });
-}
 
 describe('anchors: the MVP set', () => {
   it('derives exactly the locked anchors for every set figure and structure (npx tsx scripts/gen-anchors.ts)', () => {

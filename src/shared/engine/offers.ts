@@ -553,6 +553,28 @@ function offersOn(c: Ctx, thing: Entity, dist: number, verbs: VerbEntry[], out: 
 }
 
 /**
+ * Compile the table entries of things not yet seen, for at most `budgetMs` of wall time (at least one thing a call),
+ * so the first query near new things does not pay for them all at once (about 20 ms for a street on a desktop, more
+ * on a phone). Read-only: the entries are caches, so calling it never changes the world. Returns how many it did.
+ */
+export function warmOffers(engine: Engine, budgetMs = 1): number {
+  const t = tableOf(engine);
+  const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  let n = 0;
+  for (const e of engine.world.entities.values()) {
+    if (e.local) continue;
+    const fig = e.structure ? null : figureOfEntity(e);
+    const done = e.structure ? t.byStruct.has(e.structure) : fig ? t.byFig.has(fig) : t.byPic.has(`${e.kind}|${e.word}`);
+    if (done) continue;
+    infoOf(engine, t, e);
+    n++;
+    if (now() - t0 >= budgetMs) break;
+  }
+  return n;
+}
+
+/**
  * What `actor` (an entity id, or `player`) can do: to one `target`, or to everything within `radius` metres. Sorted
  * by score, then distance, then id; cut to `limit`.
  */
