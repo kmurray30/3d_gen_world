@@ -3499,7 +3499,7 @@ export const ENTRIES: CatalogEntry[] = [
       .box([2.6, 0.08, 0.8], [0, 1.85, -3.0], { color: '#f6d24a', edge: 'sharp' })
       .ball(0.42, [0, 1.6, 3.42], { color: '#3a3633', name: 'hub' })
       .box([0.16, 2.2, 0.08], [0, 1.6, 3.55], { color: 'darkwood', name: 'propeller', pivot: [0, 1.6, 3.55], mover: { kind: 'spin', axis: 'z', amount: 900 }, edge: 'sharp' })
-      .socket('pilot', [0, 1.9, -0.3], 'seat');
+      .socket('seat', [0, 1.9, -0.3], 'seat');
     b.pair((s) => {
       b.rod([s * 2.8, 1.12, 1.3], [s * 2.8, 2.76, 1.2], 0.06, 'darkwood').rod([s * 2.8, 1.12, 0.7], [s * 2.8, 2.76, 0.6], 0.06, 'darkwood');
       b.stick([s * 2.8, 1.12, 1.0], [s * 0.4, 2.76, 0.9], 0.015, 'gray');

@@ -860,7 +860,7 @@ export const ENTRIES: CatalogEntry[] = [
       .box([0.62, 0.32, 0.5], [0, 0.3, 0.08], { color: '#d4d7da', round: 0.1, parent: 'freezer' })
       .box([0.4, 0.035, 0.05], [0, 0.5, 0.43], { color: '#c9ccd1', round: 0.5, parent: 'freezer' });
     return b
-      .socket('shelf', [0.1, 0.97, -0.05], 'inside', { size: 0.3 })
+      .socket('insideL', [0.1, 0.97, -0.05], 'inside', { size: 0.3 })
       .act({
         click: [
           [A.par(A.operate('door', 'open'), A.operate('bulb', 'on')), A.say('Brrr!', 1.5), A.wait(2.5), A.par(A.operate('door', 'close'), A.operate('bulb', 'off'))],

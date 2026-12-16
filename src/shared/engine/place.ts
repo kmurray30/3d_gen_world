@@ -2,7 +2,8 @@ import type { Anchor, Entity, PlayerState, Vec3 } from '../types';
 import { PLAYER_RADIUS, WORLD_RADIUS } from '../types';
 import type { Place } from '../schema';
 import { DEG, add3, dir2, rotateY, scale3 } from './math';
-import { footprintRadius, renderHeight } from './sizing';
+import { footprintRadius } from './sizing';
+import { topHeight } from './transform';
 import type { WorldModel } from './world';
 import { structureTopAt } from '../structure/collide';
 
@@ -139,12 +140,12 @@ export function resolvePlace(place: Place, world: WorldModel, self: SelfInfo, rn
   switch (place.rel) {
     case 'on':
       if (target) {
-        return { pos: [0, 0, 0], parent: target.id, anchor: 'top' };
+        return { pos: [0, 0, 0], parent: target.id, anchor: '@top' };
       }
       pos = add3(P, scale3(f, d));
       break;
     case 'above': {
-      const topY = target ? world.worldPos(target)[1] + renderHeight(target) : world.ground(anchorPos[0], anchorPos[2]);
+      const topY = target ? world.worldPos(target)[1] + topHeight(target) : world.ground(anchorPos[0], anchorPos[2]);
       return { pos: [anchorPos[0], topY + ABOVE_M[place.height], anchorPos[2]] };
     }
     case 'at':
@@ -215,7 +216,8 @@ export function supportAt(world: WorldModel, x: number, z: number, exclude: Set<
     }
     const r = footprintRadius(e);
     if (Math.hypot(p[0] - x, p[2] - z) <= r) {
-      const top = p[1] + renderHeight(e);
+      // its derived top (a chair's seat), not its height (the chair's back)
+      const top = p[1] + topHeight(e);
       if (top > best.y && top <= maxY) best = { y: top, id: e.id };
     }
   }

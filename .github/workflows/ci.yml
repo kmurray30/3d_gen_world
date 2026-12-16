@@ -22,6 +22,8 @@ jobs:
         run: npx vitest run
       - name: Catalog smoke test (check-catalog, every chunk)
         run: npm run check-catalog
+      - name: Anchor lock (the MVP set's anchors, class contracts and socket names)
+        run: npm run check-anchors
       # CONTRACT TEST (1b, later): scripts/check-contract.ts diffs the MVP set's anchors against
       # src/shared/figure/anchors.lock.json, checks class contracts and clip coverage, and binds and simulates every
       # program on the stock figure and its five variants (design §9). Add it here when it lands:

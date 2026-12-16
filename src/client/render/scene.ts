@@ -1,5 +1,6 @@
 import { clipForGesture } from '../../shared/figure/anim';
 import { restFacing } from '../../shared/figure/pose';
+import { anchorByName, authorSocket } from '../../shared/figure/anchors';
 import * as THREE from 'three';
 import type { Entity, PlayerState, SpriteRef, Vec3 } from '../../shared/types';
 import { worldPos } from '../../shared/engine/transform';
@@ -412,7 +413,8 @@ export class SceneView {
         if (e.parent && e.anchor?.startsWith('@')) {
           const owner = byId.get(e.parent);
           const of = owner ? figureFor(owner.word) : null;
-          const sock = of?.sockets?.find((k) => k.name === e.anchor!.slice(1));
+          const held = of ? anchorByName(of, e.anchor.slice(1)) : undefined;
+          const sock = of ? authorSocket(of, e.anchor.slice(1)) : undefined;
           if (owner && of) {
             // the engine places it by how the owner stands; the owner may be drawn turned (walking, looking at
             // you), so turn it round the owner by the difference, and face it the way the owner faces
@@ -424,10 +426,11 @@ export class SceneView {
               const dx = pos[0] - o[0], dz = pos[2] - o[2];
               shownPos = [o[0] + dx * Math.cos(d) + dz * Math.sin(d), pos[1], o[2] - dx * Math.sin(d) + dz * Math.cos(d)];
             }
-            fv.heldFacing = shown + (sock?.yaw ?? 0);
+            // (a thing on its top keeps its own facing, as it did on the plain top)
+            if (held?.type !== 'top') fv.heldFacing = shown + (sock?.yaw ?? 0);
           }
           // a person in a seat (a chair, a saddle, a car's driving seat) sits in it
-          fv.seated = sock?.kind === 'seat';
+          fv.seated = held?.type === 'seat';
         }
         fv.update(e, shownPos, cam.yaw, cam.pitch, solidView ? e.flip : this.resolveFlip(e, pos, byId, camState), model.transient.get(e.id)?.sq ?? 1, dt, lookAt, this.groundView);
         continue;

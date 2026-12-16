@@ -262,10 +262,14 @@ const reach = (deg: number, inward = 8): Extra => tweak((list) => {
   part(list, 'armL').rot = [-deg, 0, -inward];
   part(list, 'armR').rot = [-deg, 0, inward];
 });
-/** Scale a whole figure (a doll with child proportions at any size). */
+/** Scale a whole figure (a doll with child proportions at any size), its sockets with it. */
 function shrink(f: Figure, k: number): Figure {
   const sc = (v: Vec3): Vec3 => [v[0] * k, v[1] * k, v[2] * k];
-  return measure({ ...f, parts: f.parts.map((p) => ({ ...p, at: sc(p.at), off: p.off ? sc(p.off) : undefined, size: sc(p.size) })) });
+  return measure({
+    ...f,
+    parts: f.parts.map((p) => ({ ...p, at: sc(p.at), off: p.off ? sc(p.off) : undefined, size: sc(p.size) })),
+    ...(f.sockets ? { sockets: f.sockets.map((s) => ({ ...s, at: sc(s.at), ...(s.size !== undefined ? { size: s.size * k } : {}) })) } : {}),
+  });
 }
 /** A rod in a plane of constant x, from (y1, z1) to (y2, z2). */
 const rodYZ = (x: number, y1: number, z1: number, y2: number, z2: number, t: number, c: string): [Shape, Vec3, Vec3, string, XO] => {
@@ -840,7 +844,7 @@ export const ENTRIES: CatalogEntry[] = [
       ['', 'cyl', [0.15, 0.24, 0.12], [x0 + 0.3, 0.78, z0], 'iron', { taper: 0.05, srot: [0, 0, -90], edge: 'sharp' }],
       ['', 'torus', [0.12, 0.12, 0.025], [x0 - 0.06, 0.835, z0], '#ff7a2a', { srot: [90, 0, 0], tube: 0.3, arc: 270, name: 'hot', glow: true, mover: { kind: 'light', on: true } }],
     ];
-  })] }), 'anvil', 'top', 'top', 0.3),
+  })] }), 'anvil', 'topR2', 'top', 0.3),
     [A.operate('hot', 'on'), to({ armR: [-150, 0, 5] }, undefined, 0.3), A.par(A.pose('armR', { rot: [-55, 0, 5], dur: 0.15 }), A.effect('sparkle', { dur: 0.6 }), A.say('Clang! Clang!', 1.8)), A.pose('armR', { rot: [-150, 0, 5], dur: 0.3 }), A.par(A.pose('armR', { rot: [-55, 0, 5], dur: 0.15 }), A.effect('sparkle', { dur: 0.6 })), A.pose('armR', { rot: [0, 0, 0], dur: 0.4 })],
     [A.par(A.operate('hot', 'off'), A.effect('steam', { dur: 1.6 }), A.anim('nod'), A.say('Hssss! Good, strong steel.', 2))],
   )),

@@ -2675,7 +2675,7 @@ export const ENTRIES: CatalogEntry[] = [
       .box([0.08, 0.02, 0.03], [0.6, 1.05, 0.52], { color: '#2a2726', round: 0 })
       .box([0.14, 0.02, 0.04], [0.45, 0.8, 0.52], { color: '#2a2726', round: 0 })
       .box([0.1, 0.36, 0.008], [0.45, 0.62, 0.54], { color: 'white', name: 'strip', scale: 0, round: 0 })
-      .socket('stool', [-0.4, 0.5, 0.25], 'seat');
+      .socket('seatR', [-0.4, 0.5, 0.25], 'seat');
     return b
       .act({
         click: [

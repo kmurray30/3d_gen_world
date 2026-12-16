@@ -22,14 +22,14 @@ export const EXAMPLES: CatalogEntry[] = [
       .box([0.03, 0.022, 0.05], [0.155, 0.16, 0], { color: 'black', name: 'lever', parent: 'body', mover: { kind: 'slide', axis: 'y', amount: -0.08 } })
       .cyl([0.03, 0.02, 0.03], [0.15, 0.06, 0.05], { color: 'black', rot: [0, 0, 90], parent: 'body' })
       .box([0.24, 0.012, 0.13], [0, 0.006, 0], { color: '#3a3633', edge: 'soft' })
-      .socket('slot1', [0, 0.2, 0.035], 'slot', { size: 0.13 })
-      .socket('slot2', [0, 0.2, -0.035], 'slot', { size: 0.13 })
+      .socket('slot2', [0, 0.2, 0.035], 'slot', { size: 0.13 })
+      .socket('slot', [0, 0.2, -0.035], 'slot', { size: 0.13 })
       .act({
-        setup: [A.spawn('a', 'slice of bread'), A.spawn('b', 'slice of bread'), A.attach('a', 'self', 'slot1'), A.attach('b', 'self', 'slot2')],
+        setup: [A.spawn('a', 'slice of bread'), A.spawn('b', 'slice of bread'), A.attach('a', 'self', 'slot2'), A.attach('b', 'self', 'slot')],
         click: [
-          [A.operate('lever', 'down'), A.say('Toasting...', 2.5), A.wait(3), A.par(A.morph('toast', 'self.slot1'), A.morph('toast', 'self.slot2')), A.operate('lever', 'up'), A.par(A.anim('hop', 1, 'self.slot1'), A.anim('hop', 1, 'self.slot2'), A.say('Ding!', 1.5))],
-          [A.operate('lever', 'down'), A.wait(3), A.effect('smoke', { dur: 2.5 }), A.par(A.morph('burnt toast', 'self.slot1'), A.morph('burnt toast', 'self.slot2')), A.operate('lever', 'up'), A.say('Oops...', 1.5)],
-          [A.par(A.remove('self.slot1', 'pop'), A.remove('self.slot2', 'pop')), A.spawn('a', 'slice of bread'), A.spawn('b', 'slice of bread'), A.attach('a', 'self', 'slot1'), A.attach('b', 'self', 'slot2'), A.say('Fresh bread!', 1.5)],
+          [A.operate('lever', 'down'), A.say('Toasting...', 2.5), A.wait(3), A.par(A.morph('toast', 'self.slot2'), A.morph('toast', 'self.slot')), A.operate('lever', 'up'), A.par(A.anim('hop', 1, 'self.slot2'), A.anim('hop', 1, 'self.slot'), A.say('Ding!', 1.5))],
+          [A.operate('lever', 'down'), A.wait(3), A.effect('smoke', { dur: 2.5 }), A.par(A.morph('burnt toast', 'self.slot2'), A.morph('burnt toast', 'self.slot')), A.operate('lever', 'up'), A.say('Oops...', 1.5)],
+          [A.par(A.remove('self.slot2', 'pop'), A.remove('self.slot', 'pop')), A.spawn('a', 'slice of bread'), A.spawn('b', 'slice of bread'), A.attach('a', 'self', 'slot2'), A.attach('b', 'self', 'slot'), A.say('Fresh bread!', 1.5)],
         ],
       })
       .done(),
@@ -80,7 +80,7 @@ export const EXAMPLES: CatalogEntry[] = [
       .cyl([1.0, 0.32, 1.0], [-1.12, 0.5, 4.0], { color: 'rubber', rot: [0, 0, 90], name: 'wheel2', edge: 'soft' })
       .cyl([1.0, 0.32, 1.0], [1.12, 0.5, -3.6], { color: 'rubber', rot: [0, 0, 90], name: 'wheel3', edge: 'soft' })
       .cyl([1.0, 0.32, 1.0], [-1.12, 0.5, -3.6], { color: 'rubber', rot: [0, 0, 90], name: 'wheel4', edge: 'soft' })
-      .socket('seat', [0.7, 1.0, 5.0], 'seat')
+      .socket('seatL', [0.7, 1.0, 5.0], 'seat')
       .act({
         click: [
           [A.operate('door', 'open'), A.say('All aboard!', 2), A.wait(2.5), A.operate('door', 'close')],
@@ -121,9 +121,9 @@ export const EXAMPLES: CatalogEntry[] = [
       .box([0.03, 0.3, 0.04], [-0.32, 1.4, 0.41], { color: 'silver', parent: 'freezer' })
       .box([0.03, 0.4, 0.04], [-0.32, 1.0, 0.41], { color: 'silver', parent: 'door' })
       .box([0.68, 0.06, 0.62], [0, 0.03, 0], { color: '#3a3633' })
-      .socket('shelf', [0, 0.9, 0.05], 'inside', { size: 0.4 })
+      .socket('inside', [0, 0.9, 0.05], 'inside', { size: 0.4 })
       .act({
-        setup: [A.spawn('milk', 'milk'), A.attach('milk', 'self', 'shelf')],
+        setup: [A.spawn('milk', 'milk'), A.attach('milk', 'self', 'inside')],
         click: [
           [A.operate('door', 'open'), A.say('Brrr!', 1.5), A.wait(2.5), A.operate('door', 'close')],
           [A.operate('freezer', 'open'), A.effect('snow', { dur: 1.5 }), A.wait(2), A.operate('freezer', 'close')],
@@ -195,7 +195,7 @@ export const EXAMPLES: CatalogEntry[] = [
           ['wheel'],
           { edge: 'soft' },
         ),
-        [{ name: 'tray', at: [0, 0.62, -0.05], kind: 'top', size: 0.5 }],
+        [{ name: 'top', at: [0, 0.62, -0.05], kind: 'top', size: 0.5 }],
       ),
       { click: [A.par(A.pose('wheel', { rot: [360, 0, 0], dur: 1 }), A.say('Squeak!', 1))] },
     ),

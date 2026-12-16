@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { WorldModel } from '../../src/shared/engine/world';
 import { meadowWorld } from '../helpers';
+import { topHeight } from '../../src/shared/engine/transform';
 
 describe('WorldModel', () => {
   it('attaches with top anchors, rejects cycles and self attachment', () => {
@@ -10,7 +11,8 @@ describe('WorldModel', () => {
     expect(w.attach('house_1', 'flower_1')).toBe(false); // cycle
     expect(w.attach('house_1', 'house_1')).toBe(false);
     const flowerPos = w.worldPos(w.get('flower_1')!);
-    expect(flowerPos[1]).toBeCloseTo(5 + 0.7, 5); // house top + rock top
+    // the house's derived top (its drawn model's roof, not its 5 m height) + the rock's
+    expect(flowerPos[1]).toBeCloseTo(topHeight(w.get('house_1')!) + topHeight(w.get('rock_1')!), 5);
   });
 
   it('caps attachment depth', () => {

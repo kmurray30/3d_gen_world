@@ -17,6 +17,7 @@ import type { FigPart, Figure } from '../shared/figure/types';
 import { buildRoadGraph, distToPolyline, pathAt, type Lane, type P2, type RoadGraph, type RoadPath, type Turn } from '../shared/city/roads';
 import { figureFor } from '../shared/figure/items';
 import { restFacing } from '../shared/figure/pose';
+import { anchorRest, anchorsOf, authorSocket } from '../shared/figure/anchors';
 import { figureOfEntity, isSolidFigure } from '../shared/engine/transform';
 import { makeEntity } from '../shared/engine/make-entity';
 import { defaultSprite, footprintRadius, renderHeight } from '../shared/engine/sizing';
@@ -299,7 +300,7 @@ export class Traffic {
     if (this.landed.length) {
       for (const id of this.landed) {
         const e = world.get(id);
-        if (!e || e.state.traffic !== true || !onFoot(e) || e.anchor?.startsWith('@')) continue;
+        if (!e || e.state.traffic !== true || !onFoot(e) || (e.anchor?.startsWith('@') && e.anchor !== '@top')) continue;
         const on = e.parent ? world.get(e.parent) : undefined;
         // on a deck, a roof, a pier: they stay up there, as anyone landing on one does (one of the townsfolk now)
         if (on?.structure) {
@@ -1299,7 +1300,7 @@ export class Traffic {
       const rid = eng.uniqueId(`${c.id}_p${k}`);
       // sitting, a person (hat or hair included) is a bit under three quarters of their height: in a low car they are made
       // a bit smaller so their head stays under the roof (the windows are see-through, so they still show)
-      const seatY = c.fig.sockets?.find((s) => s.name === seats[k].socket)?.at[1] ?? 0.55;
+      const seatY = seats[k].at[1];
       const fit = Math.max(0.6, Math.min(1, (c.fig.heightM - seatY - 0.06) / (0.72 * f.heightM)));
       const re = makeEntity({ id: rid, word, kind: 'human', heightM: f.heightM * fit, pos: [0, 0, 0] }, (w, kd) => this.sprite(w, kd) ?? defaultSprite(kd), eng.time);
       re.scale = Math.round(fit * 100) / 100;
@@ -1473,7 +1474,7 @@ export function ridersOf(e: Entity, fig: Figure | null, kids: Entity[]): Rider[]
   const used = new Set<number>();
   const out: Rider[] = [];
   for (const r of kids) {
-    if (r.state.traffic !== true || !r.anchor?.startsWith('@')) continue;
+    if (r.state.traffic !== true || !r.anchor?.startsWith('@') || r.anchor === '@top') continue;
     const socket = r.anchor.slice(1);
     const [px, py, pz] = r.pos;
     let delta: Vec3 = Math.hypot(px, py, pz) < 1e-6 ? [0, 0, 0] : [(px * ca - pz * sa) / k, py / k, (px * sa + pz * ca) / k];
@@ -1637,13 +1638,19 @@ function laneProfile(lane: Lane, obstacles: Obstacle[]): Float32Array | null {
   return out;
 }
 
-/** Where people sit in a vehicle: its seat sockets (driver first), then made-up seats beside and behind them. */
-export function seatSpots(fig: Figure): Array<{ socket: string; delta: Vec3 }> {
-  const real = (fig.sockets ?? []).filter((s) => s.kind === 'seat');
+/**
+ * Where people sit in a vehicle: its seat anchors (the driver's first), then made-up seats beside and behind them.
+ * `socket` is the anchor's canonical name (what an attachment stores), `at` the seat in figure space.
+ */
+export function seatSpots(fig: Figure): Array<{ socket: string; delta: Vec3; at: Vec3 }> {
+  const real = anchorsOf(fig)
+    .list.filter((a) => a.type === 'seat')
+    .map((a) => ({ name: a.name, at: anchorRest(fig, a), sock: authorSocket(fig, a.name) }));
   if (!real.length) return [];
-  real.sort((a, b) => (b.name === 'driver' ? 1 : 0) - (a.name === 'driver' ? 1 : 0));
+  real.sort((a, b) => (b.sock?.name === 'driver' ? 1 : 0) - (a.sock?.name === 'driver' ? 1 : 0));
   const out: Array<{ socket: string; delta: Vec3; at: Vec3 }> = real.map((s) => ({ socket: s.name, delta: [0, 0, 0] as Vec3, at: s.at }));
-  const base = real.find((s) => !s.part);
+  // made-up seats go beside an author seat on the body (not one on a moving part)
+  const base = real.find((s) => s.sock && !s.sock.part);
   if (base) {
     const taken = (p: Vec3) => out.some((o) => Math.hypot(o.at[0] - p[0], o.at[2] - p[2]) < 0.5);
     const add = (p: Vec3) => {
@@ -1671,7 +1678,7 @@ export function seatSpots(fig: Figure): Array<{ socket: string; delta: Vec3 }> {
       add([-x, y, z - 0.95]);
     }
   }
-  return out.map(({ socket, delta }) => ({ socket, delta }));
+  return out;
 }
 
 /** Whether this client draws the pictures look, where a car's seats are not drawn. */

@@ -173,8 +173,9 @@ export class WorldModel {
     return t.ofs;
   }
 
-  /** Attach child to parent at an anchor. Rejects cycles, self-attachment and chains deeper than ATTACH_MAX_DEPTH. */
-  attach(childId: string, parentId: string, anchor: Entity['anchor'] = 'top'): boolean {
+  /** Attach child to parent at an anchor (its derived top by default). Rejects cycles, self-attachment and chains
+   *  deeper than ATTACH_MAX_DEPTH. */
+  attach(childId: string, parentId: string, anchor: Entity['anchor'] = '@top'): boolean {
     const child = this.entities.get(childId);
     const parent = this.entities.get(parentId);
     if (!child || !parent || childId === parentId) return false;

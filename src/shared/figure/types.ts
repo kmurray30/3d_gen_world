@@ -8,6 +8,7 @@
  * figure's left (your right when it faces you). Rotations are Euler degrees in XYZ order, like Three.js.
  */
 import type { Step } from '../schema';
+import type { PartKind } from './kinds';
 
 export type Vec3 = [number, number, number];
 
@@ -22,8 +23,10 @@ export type Shape = 'ball' | 'capsule' | 'box' | 'cyl' | 'torus' | 'wedge' | 'do
  * A part something can operate (`operate` in a script): swing turns it about its joint by `amount` degrees (doors,
  * lids, levers, flaps; default 100), spin keeps turning it at `amount` degrees a second (propellers, fans, wheels,
  * turntables; default 720), slide moves it `amount` metres (drawers, plungers, a toaster's lever; default 0.3),
- * light makes it glow (lamps, screens, headlights). `axis` is in the part's own joint frame; a negative amount
- * goes the other way. `on` starts it open / spinning / out / lit.
+ * light makes it glow (lamps, screens, headlights). A swing or spin turns about `axis` as one of the joint's own
+ * Euler turns (math.ts solve: rest + extra); a slide moves the joint along `axis` of its *parent's* frame (math.ts:60),
+ * so a root part slides along figure axes. A negative amount goes the other way. `on` starts it open / spinning /
+ * out / lit.
  */
 export interface Mover {
   kind: 'swing' | 'spin' | 'slide' | 'light';
@@ -135,6 +138,9 @@ export interface FigPart {
   piece?: boolean;
   /** Something can operate it: see Mover. Movers are separate pieces too. */
   mover?: Mover;
+  /** What the part is (a lever, a lid, a seat): the author's word for it, which wins over the name lexicon
+   *  (kinds.ts). Anchors and programs find parts by kind, not by name. */
+  kind?: PartKind;
 }
 
 export type Rig = 'biped' | 'quad' | 'bird' | 'dragon' | 'fish' | 'bug' | 'snake' | 'prop';

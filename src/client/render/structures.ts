@@ -17,6 +17,7 @@ import type { Transient } from '../../shared/engine/world';
 import { buildStructureMesh, type MeshGroup } from '../../shared/structure/geometry';
 import { doorMover, doorParts, jointOn, windowParts } from '../../shared/structure/joints';
 import { WINDOW_SASH } from '../../shared/structure/openings';
+import { DOOR_OPEN, SASH_OPEN, doorHinge } from '../../shared/structure/anchors';
 import type { Joint, Structure } from '../../shared/structure/types';
 import { MaterialTiles } from './materials';
 import { applyCrayon } from './crayon';
@@ -28,7 +29,6 @@ const INK_WIDTH_M = 0.045;
 const FADE_ALPHA = 0.22;
 const FADE_SPEED = 7;
 const SASH = WINDOW_SASH;
-const SASH_OPEN = 1.75;
 const ROOM = '#2c2621';
 const LAMP_OFF = new THREE.Color('#b8b6aa');
 
@@ -378,33 +378,21 @@ export class StructureView {
     this.windows.push({ key: `open_window_${n}`, sashes, k: 0 });
   }
 
-  /** Move a door quad's origin to its hinge edge so it can swing open about it. */
+  /** Move a door quad's origin to its hinge edge so it can swing open about it (the hinge rule the engine's anchors use). */
   private hingeDoor(piece: Piece, geo: THREE.BufferGeometry, key: string): void {
     const p = geo.attributes.position as THREE.BufferAttribute;
     const n = geo.attributes.normal as THREE.BufferAttribute;
     if (!p || !n || p.count < 3) return;
-    const normal = new THREE.Vector3(n.getX(0), n.getY(0), n.getZ(0));
-    normal.y = 0;
-    if (normal.lengthSq() < 1e-6) return;
-    normal.normalize();
-    const right = new THREE.Vector3(0, 1, 0).cross(normal).normalize();
-    let min = Infinity;
-    let hinge = new THREE.Vector3();
-    for (let i = 0; i < p.count; i++) {
-      const v = new THREE.Vector3(p.getX(i), p.getY(i), p.getZ(i));
-      const d = v.dot(right);
-      if (d < min - 1e-6) {
-        min = d;
-        hinge = v;
-      }
-    }
-    geo.translate(-hinge.x, 0, -hinge.z);
+    const pts: Vec3[] = [];
+    for (let i = 0; i < p.count; i++) pts.push([p.getX(i), p.getY(i), p.getZ(i)]);
+    const h = doorHinge(pts, [n.getX(0), n.getY(0), n.getZ(0)]);
+    if (!h) return;
+    const [hx, , hz] = h.hinge;
+    geo.translate(-hx, 0, -hz);
     geo.computeBoundingBox();
-    piece.mesh.position.set(hinge.x, 0, hinge.z);
-    piece.box = geo.boundingBox!.clone().translate(new THREE.Vector3(hinge.x, 0, hinge.z));
-    // swing inward (away from the outward normal): pick the rotation sign that moves the free edge that way
-    const swung = right.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), 1);
-    piece.door = { k: 0, sign: swung.dot(normal) < 0 ? 1 : -1, key };
+    piece.mesh.position.set(hx, 0, hz);
+    piece.box = geo.boundingBox!.clone().translate(new THREE.Vector3(hx, 0, hz));
+    piece.door = { k: 0, sign: h.sign, key };
   }
 
   update(e: Entity, pos: Vec3, dt: number, gesture?: Transient['gesture']): void {
@@ -414,7 +402,7 @@ export class StructureView {
       const open = e.state[p.door.key] === true ? 1 : 0;
       p.door.k += (open - p.door.k) * Math.min(1, dt * 6);
       if (Math.abs(p.door.k - open) < 0.005) p.door.k = open;
-      p.mesh.rotation.y = p.door.sign * p.door.k * 1.8;
+      p.mesh.rotation.y = p.door.sign * p.door.k * DOOR_OPEN;
     }
     this.moveJoints(e, dt);
     if (this.uncut.size)

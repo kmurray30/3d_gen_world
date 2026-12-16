@@ -4562,7 +4562,7 @@ export const ENTRIES: CatalogEntry[] = [
     b.arc([0.16, 0.18, 0.008], [0, 0.21, 0], { color: '#3a3d42', tube: 0.08, name: 'handle', pivot: [0, 0.21, 0] });
     return withSockets(
       b.act({ click: [[A.operate('flame', 'off'), A.say('Fff...', 1)], [A.operate('flame', 'on'), A.pose('handle', { rot: [30, 0, 0], dur: 0.3 }), A.pose('handle', { rot: [-20, 0, 0], dur: 0.4 }), A.pose('handle', { rot: [0, 0, 0], dur: 0.3 })]] }).done(),
-      [{ name: 'handle', at: [0, 0.3, 0], kind: 'hook', part: 'handle' }],
+      [{ name: 'hook', at: [0, 0.3, 0], kind: 'hook', part: 'handle' }],
     );
   }),
   // A silver laptop, open: a screen in its bezel on the hinge, a keyboard and trackpad; the lid closes, then opens

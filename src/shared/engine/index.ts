@@ -5,6 +5,7 @@ import { getFigure } from '../figure/items';
 import { findPart, pieceFigure, restFacing } from '../figure/pose';
 import { reactionFor } from '../figure/anim';
 import type { Figure } from '../figure/types';
+import { v1AnchorName } from '../figure/anchors';
 import { apply as applyM, solve as solveFigure } from '../figure/math';
 import { hash32, makeRng } from './math';
 import type { CommandLog, LogInput } from './log';
@@ -402,7 +403,12 @@ export class Engine {
     const ids = (v: string): string[] | null => {
       if (v === 'self') return [e.id];
       if (v === 'player' || v === 'me') return ['player'];
-      if (v.startsWith('self.')) return this.world.children(e.id).filter((c) => c.anchor === `@${v.slice(5)}`).map((c) => c.id);
+      if (v.startsWith('self.')) {
+        // what sits on that anchor; a v1 socket name means its anchor (a person's `hand` is handR)
+        const fig = figureOfEntity(e);
+        const name = (fig && v1AnchorName(fig, v.slice(5))) || v.slice(5);
+        return this.world.children(e.id).filter((c) => c.anchor === `@${name}`).map((c) => c.id);
+      }
       const r = known.get(v);
       if (r && (this.world.has(r) || this.reserved.has(r))) return [r];
       return this.world.has(v) ? [v] : null;
@@ -947,7 +953,7 @@ export class Engine {
     };
     if (placement.parent) {
       e.parent = placement.parent;
-      e.anchor = placement.anchor ?? 'top';
+      e.anchor = placement.anchor ?? '@top';
     }
     if (!this.world.add(e)) {
       this.warn('WORLD_FULL', `world is full (${this.world.size})`);
