@@ -57,6 +57,16 @@ describe('jev classifier', () => {
   });
 });
 
+describe('typed commands', () => {
+  it('a number the schema clamps is reported as CLAMPED with its path, and the step still runs', async () => {
+    const v = new CommandValidator(vocab, { ...context, entities: [{ id: 'd', word: 'dog', kind: 'animal', pos: [0, 0, 0], state: {} } as never] });
+    const r = await v.handle({ op: 'pose', id: 'd', part: 'tail', rot: [0, 5000, 0] });
+    expect(r.step?.op).toBe('pose');
+    expect(r.errors).toEqual(['CLAMPED: pose rot.1: 5000 -> 1080']);
+    expect((await v.handle({ op: 'pose', id: 'd', part: 'tail', rot: [0, 50, 0] })).errors).toEqual([]);
+  });
+});
+
 describe('structure routing', () => {
   const resolver = new StructureResolver(vocab, new HeuristicClassifier());
 

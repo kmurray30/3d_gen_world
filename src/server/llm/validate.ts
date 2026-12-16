@@ -1,5 +1,5 @@
 import type { Action, CompactWorld, Place, ResolvedAction, ResolvedStep, Step } from '../../shared/schema';
-import { StepSchema } from '../../shared/schema';
+import { StepSchema, clampsIn } from '../../shared/schema';
 import type { Kind } from '../../shared/types';
 import type { StructureResolver } from '../structures';
 import type { Vocab } from '../vocab';
@@ -43,7 +43,8 @@ export class CommandValidator {
       return { errors: [`invalid step${typeof op === 'string' ? ` (${op})` : ''}: ${parsed.error.issues[0]?.message ?? 'schema'}`] };
     }
     const step: Step = parsed.data;
-    const errors: string[] = [];
+    // a number v1 clamped (or a tuple it dropped) is reported, not silent (§3.6)
+    const errors: string[] = clampsIn(raw, parsed.data).map((c) => `CLAMPED: ${step.op} ${c}`);
     if (step.op === 'par') {
       const actions: ResolvedAction[] = [];
       for (const a of step.do) {

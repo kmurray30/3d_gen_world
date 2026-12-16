@@ -37,12 +37,13 @@ function figureOf(e: Sized): Figure | null {
 const crowns = new WeakMap<Figure, number>();
 /**
  * A figure's height for measuring by (design §3.1): its crown, the top of its head at rest, when it has a head,
- * so a farmer's pitchfork or an angel's wings do not make them taller; else the top of its box.
+ * so a farmer's pitchfork, an angel's wings or a stag's antlers do not make them taller; else the top of its box.
+ * A head is the kit's (its role), or a creature's part named so; a prop's "head" (a mallet's) is not one.
  */
 export function crownHeight(fig: Figure): number {
   const hit = crowns.get(fig);
   if (hit !== undefined) return hit;
-  const head = fig.parts.find((p) => p.role === 'head') ?? fig.parts.find((p) => p.name === 'head');
+  const head = fig.parts.find((p) => p.role === 'head') ?? (fig.rig !== 'prop' ? fig.parts.find((p) => p.name === 'head') : undefined);
   let h = fig.heightM;
   if (head && head.scale !== 0) {
     const f = solve(fig).get(head.name)!;

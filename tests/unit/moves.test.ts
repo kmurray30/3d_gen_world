@@ -211,16 +211,20 @@ describe('lights switch in every look', () => {
 
   it("the lamp's bulb lights and goes out on paper", () => {
     fakeDocument();
-    const fig = getFigure('lamp')!;
-    const look = new PaperFigure(fig, 'l');
-    expect(look.lightParts).toEqual(['bulb']);
-    const i = fig.parts.filter((p) => p.only !== 'toon').findIndex((p) => p.name === 'bulb');
-    const lit = material(look, i) as { color: { getHex(): number } };
-    look.setLit('bulb', false);
-    const unlit = material(look, i) as { color: { getHex(): number } };
-    expect(unlit).not.toBe(lit);
-    expect(unlit.color.getHex()).toBeLessThan(lit.color.getHex());
-    look.setLit('bulb', true);
-    expect(material(look, i)).toBe(lit);
+    try {
+      const fig = getFigure('lamp')!;
+      const look = new PaperFigure(fig, 'l');
+      expect(look.lightParts).toEqual(['bulb']);
+      const i = fig.parts.filter((p) => p.only !== 'toon').findIndex((p) => p.name === 'bulb');
+      const lit = material(look, i) as { color: { getHex(): number } };
+      look.setLit('bulb', false);
+      const unlit = material(look, i) as { color: { getHex(): number } };
+      expect(unlit).not.toBe(lit);
+      expect(unlit.color.getHex()).toBeLessThan(lit.color.getHex());
+      look.setLit('bulb', true);
+      expect(material(look, i)).toBe(lit);
+    } finally {
+      delete (globalThis as { document?: unknown }).document;
+    }
   });
 });
