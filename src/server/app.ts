@@ -9,6 +9,8 @@ import { commandRoutes } from './routes/command';
 import { worldsRoutes } from './routes/worlds';
 import { animRatingsRoutes } from './routes/anim-ratings';
 import { modelsRoutes } from './routes/models';
+import { pairingRoutes } from './routes/pairing';
+import { ladderResolver } from './gen/pairing';
 import { ModelService } from './gen/models';
 import { townWorld } from '../shared/city/town';
 import { extraWords, type TownWord, type Tag } from '../shared/city/items';
@@ -95,6 +97,7 @@ export function createApp(deps: AppDeps): Hono {
   app.use('/api/worlds/*', requireAuth(deps.auth));
   app.use('/api/worlds', requireAuth(deps.auth));
   app.use('/api/models/*', requireAuth(deps.auth));
+  app.use('/api/models', requireAuth(deps.auth));
   // the animation viewer's ratings (see README, "Animation viewer")
   app.use('/api/anim-ratings', requireAuth(deps.auth));
   app.use('/api/anim-ratings/*', requireAuth(deps.auth));
@@ -151,6 +154,9 @@ export function createApp(deps: AppDeps): Hono {
 
   app.route('/api/worlds', worldsRoutes(deps.db, deps.vocab, models));
   app.route('/api/models', modelsRoutes(models));
+  // the pairing harness (§8.4 1f): owner only, through the context's `isOwner` (routes/pairing.ts)
+  app.use('/api/admin/pairing', requireAuth(deps.auth));
+  app.route('/api/admin/pairing', pairingRoutes({ provider: deps.provider, model: deps.provider.name, resolve: ladderResolver(ladder), log: process.env.VITEST ? undefined : (m) => console.log(m) }));
   app.route(
     '/api/worlds',
     commandRoutes({

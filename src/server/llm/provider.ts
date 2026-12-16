@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import type { CompactWorld } from '../../shared/schema';
 import type { Step2 } from '../../shared/program/schema';
-import { mockJob, mockModel, mockScript } from './mock-scripts';
+import { mockJob, mockJudge, mockModel, mockScript } from './mock-scripts';
 import { estimateTokens, type Usage } from './usage';
 
 export interface LlmRequest {
@@ -15,9 +15,22 @@ export interface LlmRequest {
   onUsage?: (u: Usage) => void;
 }
 
-/** What a generation job is, for providers that do not read the prompt (the mock): a program for a verb, or a
- *  model for a word. `attempt` is 1 for the first answer, 2 for the repair turn. */
-export type JobMeta = { job: 'program'; verb: string; phrase: string; attempt: number } | { job: 'model'; word: string; attempt: number };
+/** One (actor, verb, target) triple the pairing harness asks the judge about (gen/pairing.ts): what was asked and
+ *  a short trace of what happened when it played. */
+export interface JudgeItem {
+  id: number;
+  actor: string;
+  verb: string;
+  target: string;
+  trace: string[];
+}
+
+/** What a generation job is, for providers that do not read the prompt (the mock): a program for a verb, a model
+ *  for a word, or a batch of pairings to judge. `attempt` is 1 for the first answer, 2 for the repair turn. */
+export type JobMeta =
+  | { job: 'program'; verb: string; phrase: string; attempt: number }
+  | { job: 'model'; word: string; attempt: number }
+  | { job: 'judge'; items: JudgeItem[]; attempt: number };
 
 /** One job call (§4.7): a JSON object written in one go, not streamed. */
 export interface JobRequest {
@@ -58,11 +71,11 @@ export class MockProvider implements LlmProvider {
     req.onUsage?.({ tokensIn: estimateTokens(req.system + req.user), tokensOut: estimateTokens(text) });
   }
   /** A job's answer: the canned programs, or the canned models (an unknown word gets none: the job fails, and the
-   *  word keeps its card). */
+   *  word keeps its card), or the canned judge's verdicts. */
   async complete(req: JobRequest): Promise<JobResult> {
     if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
     const m = req.meta;
-    const text = JSON.stringify(m.job === 'model' ? (mockModel(m.word) ?? { error: `the mock has no model for "${m.word}"` }) : mockJob(m, req.messages));
+    const text = JSON.stringify(m.job === 'model' ? (mockModel(m.word) ?? { error: `the mock has no model for "${m.word}"` }) : m.job === 'judge' ? mockJudge(m.items) : mockJob(m, req.messages));
     return { text, usage: { tokensIn: estimateTokens(req.system + req.messages.map((x) => x.content).join('')), tokensOut: estimateTokens(text) } };
   }
 }
