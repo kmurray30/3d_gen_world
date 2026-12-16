@@ -20,6 +20,9 @@ import { endTravel, gaitSpeed, travel } from './gait';
 import { DEG, clamp, dir2, easeIn, easeInOut, easeOut, easeOutBack, lerp, rotateY } from './math';
 import { bodyHeight, footprintRadius, renderHeight, massClassFor } from './sizing';
 import { DIST_M, resolveOverlap, resolvePlace, stopAtEdge, supportAt, walkSurfaceAt } from './place';
+import { moverBody, pushOut, type MoverBody } from './collide';
+import { DETOUR, DETOUR_S, Steer } from './steer';
+import { PLAYER_BODY } from './body';
 import { faceViewer, flipFor, lerpAngle, visibleYaw, yawAlong } from './facing';
 import { structureEntity } from '../structure/entity';
 import type { Structure } from '../structure/types';
@@ -29,6 +32,9 @@ import type { Engine } from './index';
 const SPEED_M: Record<NonNullable<MoveAction['speed']>, number> = { slow: 0.7, walk: 1.4, run: 4, fly: 3, instant: Infinity };
 const CHASE_CAP_S = 12;
 const GRAVITY = 14;
+/** What a thing in flight keeps of its speed into what it hits (bouncing back), and of the rest (rubbing along). */
+const BOUNCE = 0.35;
+const SCRUB = 0.7;
 
 abstract class BaseTask implements Task {
   entity?: string;
@@ -166,6 +172,10 @@ class MoveTask extends BaseTask {
   private readonly rSelf: number = 0;
   /** Follows the ground (and bridges, patios) while moving instead of sliding in a straight line through hills. */
   private groundWalk = false;
+  /** Going round what is in the way (or, sliding, stopping at it): anything moving along the ground. */
+  private steer?: Steer;
+  /** Seconds before it stops trying: a chase's, or long enough to go round things on the way. */
+  private cap = CHASE_CAP_S;
   constructor(
     private readonly action: MoveAction,
     private readonly engine: Engine,
@@ -181,6 +191,8 @@ class MoveTask extends BaseTask {
     if (!e) return false;
     this.e = e;
     this.engine.world.trans(e.id).walk = this.keepYaw ? 'keep' : 'face';
+    // (getting up off a seat, it walks off it, not out through its back)
+    const from = e.parent;
     this.engine.world.detach(e.id);
     const kind = e.kind;
     const defaultSpeed = kind === 'animal' ? 2.2 : kind === 'human' || kind === 'humanoid' ? 1.4 : 2.5;
@@ -218,6 +230,12 @@ class MoveTask extends BaseTask {
     const w = this.engine.world;
     this.groundWalk = this.style !== 'fly' && to.height === 'ground' && Math.abs(e.pos[1] - walkSurfaceAt(w, e.pos[0], e.pos[2], e.pos[1] + 0.6)) < 0.3;
     if (this.groundWalk && !this.attachOnArrive) this.dest[1] = walkSurfaceAt(w, this.dest[0], this.dest[2], this.dest[1] + 0.6);
+    if (this.groundWalk && this.style !== 'fly' && this.speed !== Infinity) {
+      // one getting onto a thing goes right up to it; anyone else goes round it, and round everything else
+      const skip = [...(this.attachOnArrive && this.chase ? [this.chase.id] : []), ...(from ? [from] : [])];
+      this.steer = new Steer(w, e, moverBody(e, { skip, turns: !this.keepYaw }), this.style === 'slide' ? 'stop' : 'steer');
+      if (!this.chase) this.cap = Math.max(CHASE_CAP_S, (DETOUR * Math.hypot(this.dest[0] - e.pos[0], this.dest[2] - e.pos[2])) / this.speed + DETOUR_S);
+    }
     if (this.speed === Infinity) {
       e.pos = [...this.dest];
       this.finish();
@@ -250,26 +268,10 @@ class MoveTask extends BaseTask {
     const dz = this.dest[2] - e.pos[2];
     const dist = Math.hypot(dx, dz);
     const step = this.speed * dt;
-    if (dist > 0.02) {
-      e.faceDir = [dx / dist, dz / dist];
-      const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
-      if (fig) {
-        // a solid model faces where it is going (and stays facing that way when it stops; the view smooths the
-        // turn); a side-view one stands a quarter turn round from its yaw. Inside an act it keeps its facing
-        if (!this.keepYaw) {
-          const heading = (Math.atan2(dx, dz) * 180) / Math.PI;
-          e.yaw = wrapYaw(fig.view === 'side' ? heading + 90 : heading);
-          e.flip = false;
-        }
-      } else if (!this.keepYaw) {
-        // the paper turns to contain the direction of travel, nudged so the player still sees its face
-        const want = faceViewer(visibleYaw(yawAlong(dx / dist, dz / dist), e.pos, w.player.pos, 0.6), e.pos, w.player.pos);
-        e.yaw = lerpAngle(e.yaw ?? want, want, Math.min(1, dt * 8));
-        e.flip = flipFor(e.yaw, dx / dist, dz / dist);
-      }
-    }
+    if (this.steer) return this.steered(dist, step, dt);
+    if (dist > 0.02) this.face(dx, dz, dist, dt);
     const dy = this.dest[1] - e.pos[1];
-    if (dist <= step || this.elapsed > CHASE_CAP_S) {
+    if (dist <= step || this.elapsed > this.cap) {
       e.pos[0] = this.dest[0];
       e.pos[2] = this.dest[2];
       e.pos[1] = this.dest[1];
@@ -282,11 +284,60 @@ class MoveTask extends BaseTask {
     if (this.groundWalk) e.pos[1] = walkSurfaceAt(w, e.pos[0], e.pos[2], e.pos[1] + 0.6);
     // vertical: move toward the destination height proportionally to horizontal progress
     else e.pos[1] += dy * Math.min(1, step / dist);
-    const tr = w.trans(e.id);
+    this.gait(step, dx / dist, dz / dist, dt);
+    return false;
+  }
+  /** A step along the ground, round what is in the way: it ends there, or right by it with the way shut, or where it
+   *  stopped getting anywhere (or, sliding, where it hit something). */
+  private steered(dist: number, step: number, dt: number): boolean {
+    const e = this.e;
+    const w = this.engine.world;
+    const steer = this.steer!;
+    const [mx, mz] = steer.advance(this.dest[0], this.dest[2], step, dt);
+    const moved = Math.hypot(mx, mz);
+    if (moved > 1e-4) this.face(mx, mz, moved, dt);
+    else if (dist > 0.02) this.face(this.dest[0] - e.pos[0], this.dest[2] - e.pos[2], dist, dt);
+    e.pos[1] = walkSurfaceAt(w, e.pos[0], e.pos[2], e.pos[1] + 0.6);
+    const left = Math.hypot(this.dest[0] - e.pos[0], this.dest[2] - e.pos[2]);
+    // one that is taking too long with nothing in its way is put there, as a move always was
+    if (left < 1e-3 || (this.elapsed > CHASE_CAP_S && !steer.detoured)) e.pos = [...this.dest];
+    if (moved > 1e-6) this.gait(moved, mx / moved, mz / moved, dt);
+    const near = steer.body.r + steer.body.len + 0.75;
+    if (left < 1e-3 || this.elapsed > (steer.detoured ? this.cap : CHASE_CAP_S) || steer.stuck || (steer.blocked && (this.style === 'slide' || left < near))) {
+      this.finish();
+      return true;
+    }
+    return false;
+  }
+  /** Turn toward (dx, dz), of length `dist`. */
+  private face(dx: number, dz: number, dist: number, dt: number): void {
+    const e = this.e;
+    const w = this.engine.world;
+    e.faceDir = [dx / dist, dz / dist];
+    const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
+    if (fig) {
+      // a solid model faces where it is going (and stays facing that way when it stops; the view smooths the
+      // turn); a side-view one stands a quarter turn round from its yaw. Inside an act it keeps its facing
+      if (!this.keepYaw) {
+        const heading = (Math.atan2(dx, dz) * 180) / Math.PI;
+        e.yaw = wrapYaw(fig.view === 'side' ? heading + 90 : heading);
+        e.flip = false;
+      }
+    } else if (!this.keepYaw) {
+      // the paper turns to contain the direction of travel, nudged so the player still sees its face
+      const want = faceViewer(visibleYaw(yawAlong(dx / dist, dz / dist), e.pos, w.player.pos, 0.6), e.pos, w.player.pos);
+      e.yaw = lerpAngle(e.yaw ?? want, want, Math.min(1, dt * 8));
+      e.flip = flipFor(e.yaw, dx / dist, dz / dist);
+    }
+  }
+  /** Wheels roll and legs step by `step` metres gone along (x, z); else a bob, a hop or a flutter. */
+  private gait(step: number, x: number, z: number, dt: number): void {
+    const e = this.e;
+    const tr = this.engine.world.trans(e.id);
     this.phase += dt;
     const h = renderHeight(e);
     // wheels roll and a walker steps by the distance gone; one that animates its own travel needs no bob
-    if (travel(this.engine, e, step * this.ahead(e, dx / dist, dz / dist), dt, this.style)) {
+    if (travel(this.engine, e, step * this.ahead(e, x, z), dt, this.style)) {
       tr.ofs[1] = 0;
       tr.sq = 1;
     } else if (this.style === 'walk') {
@@ -298,7 +349,6 @@ class MoveTask extends BaseTask {
       // the bob scales with the flier: a fairy's is 1.8 cm, not a fixed 0.2 m that swamps her (§8.1)
       tr.ofs[1] = Math.sin(this.phase * 3) * 0.08 * bodyHeight(e);
     }
-    return false;
   }
   /** How much of a step along (x, z) goes the way it faces: all of it when it turns to face where it goes, the
    *  share ahead (negative backing up) when it keeps its facing. */
@@ -319,7 +369,8 @@ class MoveTask extends BaseTask {
       w.attach(e.id, this.chase.id, '@top');
     } else if (w.heightAboveGround(e) <= 0.05) {
       e.pos[1] = w.ground(e.pos[0], e.pos[2]);
-      resolveOverlap(w, e, this.engine.rngFor('overlap', e.id));
+      // one that came along the ground already kept out of everything's way
+      if (!this.steer) resolveOverlap(w, e, this.engine.rngFor('overlap', e.id));
     }
     delete tr.walk;
     if (this.action.face) this.engine.faceOnce(e, this.action.face);
@@ -347,6 +398,7 @@ export class FallTask extends BaseTask {
   private vz = 0;
   private landing = -1;
   private e!: Entity;
+  private body?: MoverBody;
   constructor(
     private readonly id: string,
     private readonly engine: Engine,
@@ -416,12 +468,32 @@ export class FallTask extends BaseTask {
       return false;
     }
     this.vy -= GRAVITY * dt;
-    e.pos[0] += this.vx * dt;
-    e.pos[1] += this.vy * dt;
-    e.pos[2] += this.vz * dt;
     const exclude = new Set([e.id, ...this.engine.descendants(e.id)]);
     if (this.popFrom) exclude.add(this.popFrom);
-    const support = supportAt(w, e.pos[0], e.pos[2], exclude, Infinity, e.local);
+    const was = e.pos[1];
+    const flat = Math.hypot(this.vx, this.vz) * dt;
+    if (flat > 0) {
+      // across in steps no longer than its radius, so nothing thin is jumped: a wall stops it, and it bounces off
+      // what it hits (the player and the body they are in never: it left their hands)
+      this.body ??= moverBody(e, { skip: [...exclude, PLAYER_BODY], player: false, stepUp: 0.02, over: 0.02 });
+      const n = Math.max(1, Math.ceil(flat / Math.max(0.05, this.body.r)));
+      for (let i = 0; i < n; i++) {
+        e.pos[0] += (this.vx * dt) / n;
+        e.pos[2] += (this.vz * dt) / n;
+        const push = pushOut(w, e, this.body, e.pos);
+        const l = Math.hypot(push.x, push.z);
+        if (l < 1e-9) continue;
+        const nx = push.x / l, nz = push.z / l;
+        const vn = this.vx * nx + this.vz * nz;
+        if (vn < 0) {
+          this.vx = (this.vx - (1 + BOUNCE) * vn * nx) * SCRUB;
+          this.vz = (this.vz - (1 + BOUNCE) * vn * nz) * SCRUB;
+        }
+      }
+    }
+    e.pos[1] += this.vy * dt;
+    // it lands on a top it came down onto, not one it went in under the edge of
+    const support = supportAt(w, e.pos[0], e.pos[2], exclude, was + 0.01, e.local);
     if (e.pos[1] <= support.y) {
       e.pos[1] = support.y;
       this.vy = this.vx = this.vz = 0;
@@ -434,7 +506,9 @@ export class FallTask extends BaseTask {
         const rel: Vec3 = [e.pos[0] - at[0] - top[0], 0, e.pos[2] - at[2] - top[2]];
         if (w.attach(e.id, parent.id, '@top')) e.pos = rel;
       } else {
-        resolveOverlap(w, e, this.engine.rngFor('overlap', e.id));
+        // on the ground: out of whatever it came down beside, the way it came (never out through a wall)
+        pushOut(w, e, moverBody(e, { skip: [...exclude, PLAYER_BODY], player: false, stepUp: 0.02, over: 0 }), e.pos);
+        e.pos[1] = supportAt(w, e.pos[0], e.pos[2], exclude, was + 0.01, e.local).y;
       }
       this.engine.emit({ type: 'land', id: e.id, on: support.id, height: support.y });
     }
@@ -1289,6 +1363,10 @@ class Move2Task extends BaseTask {
   private peak = 0;
   private style: NonNullable<StepOf<'move'>['style']> = 'walk';
   private last: Vec3 = [0, 0, 0];
+  /** Along the ground: round what is in the way at `speed` (or, sliding, stopped by it), over `flat0` metres. */
+  private steer?: Steer;
+  private speed = 0;
+  private flat0 = 0;
   constructor(
     private readonly step: StepOf<'move'>,
     id: string,
@@ -1342,6 +1420,18 @@ class Move2Task extends BaseTask {
     if (this.style === 'arc') this.peak = 0.25 * dist;
     this.last = [...this.from];
     w.trans(e.id).walk = this.keepYaw ? 'keep' : 'face';
+    // standing free on the ground to the ground (not out of a hand or a seat, not a throw or a flight): it goes round
+    // what is in the way, all but what it goes to
+    const grounded = (q: Vec3) => Math.abs(q[1] - walkSurfaceAt(w, q[0], q[2], q[1] + 0.3)) < Math.min(0.1, 0.25 * renderHeight(e));
+    if (!parent && this.style !== 'fly' && this.style !== 'arc' && this.dur > 1e-6 && grounded(this.from) && grounded(this.dest)) {
+      this.flat0 = Math.hypot(this.dest[0] - this.from[0], this.dest[2] - this.from[2]);
+      this.speed = this.flat0 / this.dur;
+      const skip = this.target && this.target.k !== 'player' ? [this.target.id] : [];
+      // what an act moves is not stopped by the one acting (the man pushing the car is right behind it)
+      const actor = this.script.lookup('self');
+      if (this.style === 'slide' && actor?.k === 'ent') skip.push(...actor.ids.filter((x) => x !== e.id));
+      if (this.flat0 > 1e-3) this.steer = new Steer(w, e, moverBody(e, { skip, turns: !this.keepYaw }), this.style === 'slide' ? 'stop' : 'steer');
+    }
     if (this.dur <= 1e-6) {
       e.pos = [...this.dest];
       this.finish();
@@ -1358,6 +1448,7 @@ class Move2Task extends BaseTask {
       if (at) this.dest = at;
     }
     this.t += dt;
+    if (this.steer) return this.steered(dt);
     const k = Math.min(1, this.t / this.dur);
     const p: Vec3 = [this.from[0] + (this.dest[0] - this.from[0]) * k, this.from[1] + (this.dest[1] - this.from[1]) * k, this.from[2] + (this.dest[2] - this.from[2]) * k];
     if (this.style === 'arc') p[1] += 4 * this.peak * k * (1 - k);
@@ -1381,6 +1472,37 @@ class Move2Task extends BaseTask {
     else if (this.style === 'hop') tr.ofs[1] = Math.abs(Math.sin(this.phase * 6)) * Math.min(0.5, h * 0.6);
     else if (this.style === 'fly') tr.ofs[1] = Math.sin(this.phase * 3) * 0.08 * h;
     if (k < 1) return false;
+    this.finish();
+    return true;
+  }
+  /** A step along the ground round what is in the way; its height goes from where it began to where it is going as
+   *  it gets nearer. It ends there, or right by it with the way shut, or where it stopped getting anywhere (or,
+   *  sliding, where it hit something), or when it has taken far longer than it should. */
+  private steered(dt: number): boolean {
+    const e = this.e;
+    const w = this.engine.world;
+    const steer = this.steer!;
+    const [mx, mz] = steer.advance(this.dest[0], this.dest[2], this.speed * dt, dt);
+    const moved = Math.hypot(mx, mz);
+    const left = Math.hypot(this.dest[0] - e.pos[0], this.dest[2] - e.pos[2]);
+    const k = clamp(1 - left / this.flat0, 0, 1);
+    e.pos[1] = this.from[1] + (this.dest[1] - this.from[1]) * k;
+    if (left < 1e-3) e.pos = [...this.dest];
+    if (moved > 1e-3 && !this.keepYaw && isSolidFigure(e)) {
+      const fig = figureOfEntity(e)!;
+      const heading = (Math.atan2(mx, mz) * 180) / Math.PI;
+      e.yaw = wrapYaw(fig.view === 'side' ? heading + 90 : heading);
+      e.flip = false;
+    }
+    const own = travel(this.engine, e, moved, dt, this.style);
+    const tr = w.trans(e.id);
+    this.phase += dt;
+    const h = bodyHeight(e);
+    if (own) tr.ofs[1] = 0;
+    else if (this.style === 'walk') tr.ofs[1] = Math.abs(Math.sin(this.phase * 9)) * Math.min(0.08, h * 0.05);
+    else if (this.style === 'hop') tr.ofs[1] = Math.abs(Math.sin(this.phase * 6)) * Math.min(0.5, h * 0.6);
+    const near = steer.body.r + steer.body.len + 0.75;
+    if (left >= 1e-3 && this.t < this.dur * DETOUR + DETOUR_S && !steer.stuck && !(steer.blocked && (this.style === 'slide' || left < near))) return false;
     this.finish();
     return true;
   }
@@ -1424,6 +1546,8 @@ class RollTask extends BaseTask {
   private sign = 1;
   private done = 0;
   private dist = 0;
+  /** On the ground it stops at what it runs into. */
+  private steer?: Steer;
   constructor(
     private readonly step: StepOf<'roll'>,
     id: string,
@@ -1468,6 +1592,7 @@ class RollTask extends BaseTask {
       this.place(1);
       return false;
     }
+    if (Math.abs(this.from[1] - w.ground(this.from[0], this.from[2])) < 0.05) this.steer = new Steer(w, e, moverBody(e), 'stop');
     return true;
   }
   private place(k: number): void {
@@ -1483,9 +1608,23 @@ class RollTask extends BaseTask {
     this.done = rolled;
   }
   update(dt: number): boolean {
-    if (!this.engine.world.has(this.e.id)) return true;
+    const w = this.engine.world;
+    if (!w.has(this.e.id)) return true;
     this.t += dt;
     const k = Math.min(1, this.t / this.dur);
+    if (this.steer) {
+      // as far toward where the roll has got to as it can go: it stops at what it runs into
+      const e = this.e;
+      const kk = easeInOut(k);
+      const x = this.from[0] + (this.dest[0] - this.from[0]) * kk;
+      const z = this.from[2] + (this.dest[2] - this.from[2]) * kk;
+      const [mx, mz] = this.steer.advance(x, z, Math.hypot(x - e.pos[0], z - e.pos[2]), dt);
+      e.pos[1] = w.ground(e.pos[0], e.pos[2]);
+      travel(this.engine, e, this.sign * Math.hypot(mx, mz), 0, 'slide');
+      if (k < 1 && !this.steer.blocked) return false;
+      this.engine.emit({ type: 'arrive', id: e.id });
+      return true;
+    }
     this.place(easeInOut(k));
     if (k < 1) return false;
     this.engine.emit({ type: 'arrive', id: this.e.id });

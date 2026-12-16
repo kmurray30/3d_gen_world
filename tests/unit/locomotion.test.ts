@@ -191,6 +191,8 @@ describe('foot slip in the engine on every legged set rig (§9)', () => {
     const f = fig(w);
     const feet = feetOf(f);
     const e = world(thing('a', w, [0, 0, 0], { scale: k }));
+    // the player stands off to the side, out of its way (a walker goes round them)
+    e.world.player.pos = [-30, 0, 0];
     const go = { v: 2, class: 'shared', verb: 'go', roles: { self: {} }, steps: [{ op: 'move', id: 'self', by: [0, 0, { v: 40, u: 'h', of: 'self' }], style: 'walk', speed }] } as Program;
     e.runProgram(go, { self: 'a' });
     const clips = new Set<string>();
