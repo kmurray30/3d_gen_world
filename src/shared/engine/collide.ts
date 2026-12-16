@@ -27,7 +27,8 @@ export const PLAYER_BODY_H = 1.5;
 export function resolvePlayerCollisions(world: WorldModel, pos: Vec3, radius = PLAYER_RADIUS, among: Iterable<Entity> = world.entities.values()): Bump[] {
   const bumps: Bump[] = [];
   for (const e of among) {
-    if (e.hidden || e.parent || e.structure) continue;
+    // what the player carries rides in front of them
+    if (e.hidden || e.parent || e.structure || e.id === world.player.held) continue;
     // things on the meadow only bump a player on the meadow; a player up on a roof walks over them
     if (Math.abs(e.pos[1] - pos[1]) > 0.5) continue;
     // a code-drawn thing has its real outline: a rectangle as long and wide as it is, turned the way it faces

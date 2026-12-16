@@ -654,6 +654,11 @@ export class SceneView {
     return this.pickPart(ndcX, ndcY)?.id ?? null;
   }
 
+  /** What the player carries: picking looks past it (it rides in front of the camera). */
+  private carried(id: string): boolean {
+    return id === this.labelModel?.player.held;
+  }
+
   /** What is under a screen point: the entity and, on a paper puppet, which of its pieces. */
   pickPart(ndcX: number, ndcY: number): { id: string; piece?: string } | null {
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
@@ -665,7 +670,7 @@ export class SceneView {
     for (const hit of hits) {
       if (hit.distance > 40) break;
       const id = hit.object.userData.entityId as string | undefined;
-      if (!id) continue;
+      if (!id || this.carried(id)) continue;
       const piece = hit.object.userData.piece as string | undefined;
       if (piece && hit.uv) {
         // only where the piece is painted: its card is a rectangle, the piece inside it is not

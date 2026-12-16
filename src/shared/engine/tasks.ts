@@ -353,6 +353,8 @@ export class FallTask extends BaseTask {
     delay = 0,
     /** A piece popping off this thing: it hops clear of it, toward the player, instead of landing back on it. */
     private readonly popFrom?: string,
+    /** Its starting velocity (m/s): a thing the player throws. */
+    private readonly launch?: Vec3,
   ) {
     super(delay);
     this.entity = id;
@@ -396,6 +398,7 @@ export class FallTask extends BaseTask {
       this.vx = out[0] * speed;
       this.vz = out[2] * speed;
     }
+    if (this.launch) [this.vx, this.vy, this.vz] = this.launch;
     return true;
   }
   update(dt: number): boolean {

@@ -296,7 +296,7 @@ export const CompactEntitySchema = z.object({
   does: z.array(z.string().max(32)).max(3).optional(),
 });
 export const CompactWorldSchema = z.object({
-  player: z.object({ pos: z.tuple([z.number(), z.number(), z.number()]), yaw: z.number() }),
+  player: z.object({ pos: z.tuple([z.number(), z.number(), z.number()]), yaw: z.number(), held: z.string().max(64).optional() }),
   target: z.string().max(64).optional(),
   entities: z.array(CompactEntitySchema).max(200),
 });

@@ -42,6 +42,12 @@ html, body {
   pointer-events: none;
 }
 #hud > * { pointer-events: auto; }
+/* drawn over the scene but never in the way of a touch: the walk pad (the touch code finds fingers on it), and the
+   gaps round the action buttons */
+#hud > .joy, #hud > .actions { pointer-events: none; }
+#hud > .actions > .act { pointer-events: auto; }
+/* on a phone the action buttons name what you look at */
+#hud.touch > .target-label { display: none !important; }
 
 /* ---- paper UI ---- */
 body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
@@ -92,7 +98,26 @@ body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
 .viewbar button:active { transform: translate(1px, 1px); box-shadow: 2px 3px 0 rgba(43,43,43,.25); }
 .viewbar .k { font-size: 10px; text-transform: uppercase; letter-spacing: .4px; color: #777; }
 .viewbar .v { font-size: 14px; font-weight: 800; }
-@media (max-width: 600px) { .viewbar { top: auto; bottom: 128px; gap: 5px; } .viewbar button { min-width: 64px; padding: 3px 7px; } .viewbar .v { font-size: 12px; } }
+/* phones: the view buttons stay up top, out of the way of the action buttons at the bottom right */
+@media (max-width: 600px) { .viewbar { gap: 4px; } .viewbar button { min-width: 60px; padding: 2px 7px; border-width: 2px; } .viewbar .k { font-size: 9px; } .viewbar .v { font-size: 12px; } }
+@media (max-height: 500px) { .viewbar { flex-direction: row; } .viewbar button { min-width: 0; padding: 2px 7px; } .viewbar .v { font-size: 12px; } }
+.actions {
+  position: absolute; right: max(12px, env(safe-area-inset-right)); bottom: calc(max(10px, env(safe-area-inset-bottom)) + 96px);
+  display: flex; flex-direction: column; align-items: flex-end; gap: 6px; z-index: 4; max-width: min(60vw, 320px);
+}
+.act {
+  display: flex; align-items: center; gap: 6px; min-height: 38px; padding: 3px 11px 3px 4px; border: 2.5px solid var(--ink); border-radius: 999px;
+  background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; font-weight: 800; line-height: 1.15; text-align: left;
+  box-shadow: 3px 4px 0 rgba(43,43,43,.25); cursor: pointer; touch-action: manipulation; max-width: 100%;
+}
+.act .ico { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; border: 2px solid var(--ink); background: var(--accent); font-size: 15px; }
+.act-interact .ico { background: #a9d4ff; }
+.act-use .ico { background: #a6e6b6; }
+.act-extra .ico { background: #ffb8aa; }
+.act .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.act .key { flex: none; font-size: 10px; font-weight: 700; color: #777; border: 1.5px solid #bbb; border-radius: 4px; padding: 0 4px; }
+.act:disabled { opacity: .5; box-shadow: none; cursor: default; }
+.act:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 2px 3px 0 rgba(43,43,43,.25); }
 .target-label {
   position: absolute; left: 50%; top: 56%; transform: translate(-50%, 0); padding: 4px 10px; font-weight: 700; font-size: 14px;
 }
@@ -113,15 +138,19 @@ body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
 .crosshair.on { background: var(--accent); }
 .crosshair.on::after { opacity: 1; transform: scale(1); }
 .joy {
-  position: absolute; width: 220px; height: 220px; border-radius: 50%; border: 3px dashed rgba(255,255,255,.55);
-  background: rgba(255,255,255,.08); pointer-events: none; transition: border-color .15s;
+  position: absolute; left: max(18px, env(safe-area-inset-left)); bottom: calc(max(10px, env(safe-area-inset-bottom)) + 96px);
+  width: 144px; height: 144px; border-radius: 50%; border: 2px dashed rgba(255,255,255,.38);
+  background: rgba(255,255,255,.05); pointer-events: none; transition: border-color .15s, background .15s, opacity .15s; opacity: .8;
 }
-.joy::before { content: ''; position: absolute; inset: 50px; border-radius: 50%; border: 3px solid rgba(255,255,255,.85); background: rgba(255,255,255,.14); }
+.joy::before { content: ''; position: absolute; inset: 24px; border-radius: 50%; border: 2px solid rgba(255,255,255,.3); }
+.joy.active { opacity: 1; border-color: rgba(255,255,255,.7); background: rgba(255,255,255,.1); }
+.joy.active::before { border-color: rgba(255,255,255,.85); background: rgba(255,255,255,.12); }
 .joy.running { border-color: var(--accent); }
 .joy-knob {
-  position: absolute; left: 82px; top: 82px; width: 56px; height: 56px; border-radius: 50%;
-  background: var(--paper); border: 3px solid var(--ink); box-shadow: 2px 3px 0 rgba(43,43,43,.3);
+  position: absolute; left: 50px; top: 50px; width: 44px; height: 44px; border-radius: 50%;
+  background: rgba(255,253,247,.55); border: 2px solid rgba(43,43,43,.45); transition: background .15s;
 }
+.joy.active .joy-knob { background: var(--paper); border: 3px solid var(--ink); box-shadow: 2px 3px 0 rgba(43,43,43,.3); }
 [hidden] { display: none !important; }
 .devpanel { position: absolute; left: 12px; top: 64px; width: min(360px, 90vw); background: rgba(255,253,247,.95); border: 3px solid var(--ink); border-radius: 12px; padding: 8px; font-size: 12px; z-index: 6; }
 .devhead { font-weight: 800; margin-bottom: 6px; }

@@ -108,6 +108,9 @@ export interface PlayerState {
   /** Radians. yaw 0 looks toward -z; pitch > 0 looks up. */
   yaw: number;
   pitch: number;
+  /** What the player carries in their hands: an entity id. It rides in front of them until it is dropped, thrown,
+   *  eaten or handed to a program (engine `hold` and `release`). */
+  held?: string;
 }
 
 export const TIMES_OF_DAY = ['dawn', 'day', 'sunset', 'night'] as const;

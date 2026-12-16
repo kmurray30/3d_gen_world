@@ -130,6 +130,7 @@ COND: {free:REFERENCE} (a place has room) | {fits:id, into:REFERENCE} | {has:id,
 
 RULES:
 - Use ids exactly as listed in the world for existing things; use refs for things you spawn in this script. "player" is the player: it can be a place's of, a face or a say's id (narration), never what a step moves, operates or attaches to.
+- HELD, when listed, is what the player carries in their hands: "drop it", "put it on the table", "give it to the dog" move, attach or call with that id like any thing.
 - "me", "I", "my" = player. "it", "this", "that" = TARGET when one is listed, else the most recently mentioned thing.
 - A person or animal doing a shared verb the world line's does: lists (sit, eat, pick up, open, close, put in, toast, ride, give, throw, push, put out a fire...) is a call: "the man eats the watermelon" -> call eat {self:"man_1", item:"watermelon_1"}; "she sits on the bench" -> call sit {self:"woman_1", target:"bench_1"}; "toast the bread" -> call insert {self:"toaster_1", item:"slice_1"} then call toast {self:"toaster_1"}. Add says, faces and flourishes around the call; do not write its walking and reaching yourself.
 - Any other named thing a person or animal does (a rain dance, a moonwalk, a cartwheel, a victory lap) is a call too, with the verb in snake_case and self (plus target or item when there is one): "the man does a rain dance" -> call rain_dance {self:"man_1"}. The engine works out how once and remembers it; write the flourishes around it, not its moves.
@@ -267,5 +268,6 @@ function describe(e: CompactEntity, ctx: CompactWorld): string {
 export function buildUserPrompt(command: string, ctx: CompactWorld): string {
   const lines = ctx.entities.length ? ctx.entities.map((e) => `- ${describe(e, ctx)}`).join('\n') : '- (nothing yet, just the meadow)';
   const target = ctx.target && ctx.entities.some((e) => e.id === ctx.target) ? `\nTARGET (what the player is looking at): ${ctx.target}` : '';
-  return `WORLD (nearest first, distance and direction from the player):\n${lines}${target}\n\nCOMMAND: "${command.replace(/"/g, "'")}"\n\nReply with {"steps":[...]} only.`;
+  const held = ctx.player.held && ctx.entities.some((e) => e.id === ctx.player.held) ? `\nHELD (what the player carries): ${ctx.player.held}` : '';
+  return `WORLD (nearest first, distance and direction from the player):\n${lines}${target}${held}\n\nCOMMAND: "${command.replace(/"/g, "'")}"\n\nReply with {"steps":[...]} only.`;
 }

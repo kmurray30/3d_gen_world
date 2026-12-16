@@ -1,6 +1,8 @@
 /**
- * Touch controls: a virtual joystick appears where the left-side finger lands; dragging on the right side looks around.
- * Both pointers are tracked by pointerId so they work simultaneously. A short tap on the right side is a "tap" (targeting).
+ * Touch controls: a walk pad in the bottom-left corner, always drawn faintly so its edge shows where it starts; a
+ * finger that lands inside it walks (push past the ring to run). Anywhere else, dragging looks around and a short
+ * tap is a "tap" (targeting), on the left half of the screen as much as the right. Both pointers are tracked by
+ * pointerId so they work simultaneously.
  */
 export class TouchInput {
   private joyId: number | null = null;
@@ -14,8 +16,10 @@ export class TouchInput {
   private readonly base: HTMLDivElement;
   private readonly knob: HTMLDivElement;
   /** Knob travel. Up to `walkRadius` the speed scales with the drag; beyond it you run, up to the outer radius. */
-  readonly radius = 104;
-  readonly walkRadius = 52;
+  readonly radius = 96;
+  readonly walkRadius = 46;
+  /** A finger landing this far from the pad's centre (px) walks: its drawn ring, and a little slack. */
+  readonly padRadius = 80;
   onTap?: (x: number, y: number) => void;
 
   constructor(
@@ -27,7 +31,6 @@ export class TouchInput {
     this.knob = document.createElement('div');
     this.knob.className = 'joy-knob';
     this.base.appendChild(this.knob);
-    this.base.style.display = 'none';
     hud.appendChild(this.base);
 
     canvas.addEventListener('pointerdown', (e) => this.down(e));
@@ -38,18 +41,23 @@ export class TouchInput {
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
+  /** The pad's centre on screen (it is laid out by the style sheet). */
+  private padCentre(): { x: number; y: number } {
+    const r = this.base.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  }
+
   private down(e: PointerEvent): void {
     if (e.pointerType === 'mouse') return;
     this.canvas.setPointerCapture?.(e.pointerId);
-    const leftSide = e.clientX < window.innerWidth * 0.45;
-    if (leftSide && this.joyId === null) {
+    const c = this.padCentre();
+    const onPad = Math.hypot(e.clientX - c.x, e.clientY - c.y) <= this.padRadius;
+    if (onPad && this.joyId === null) {
       this.joyId = e.pointerId;
-      this.joyOrigin = { x: e.clientX, y: e.clientY };
+      this.joyOrigin = c;
       this.axis = [0, 0];
-      this.base.style.display = 'block';
-      this.base.style.left = `${e.clientX - 110}px`;
-      this.base.style.top = `${e.clientY - 110}px`;
-      this.knob.style.transform = 'translate(0px, 0px)';
+      this.base.classList.add('active');
+      this.move(e);
     } else if (this.lookId === null) {
       this.lookId = e.pointerId;
       this.last = { x: e.clientX, y: e.clientY };
@@ -84,7 +92,8 @@ export class TouchInput {
     if (e.pointerId === this.joyId) {
       this.joyId = null;
       this.axis = [0, 0];
-      this.base.style.display = 'none';
+      this.base.classList.remove('active', 'running');
+      this.knob.style.transform = 'translate(0px, 0px)';
     } else if (e.pointerId === this.lookId) {
       const moved = Math.hypot(e.clientX - this.start.x, e.clientY - this.start.y);
       if (moved < 10 && performance.now() - this.start.t < 300) this.onTap?.(e.clientX, e.clientY);

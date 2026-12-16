@@ -18,7 +18,8 @@
  * `ok: false` and a `why`; a static need that fails makes no offer at all.
  *
  * Results sort by score (descending), then distance, then id. The player stands in as a person (a biped with
- * hands, holding nothing), so the world line can say what a person could do with each thing.
+ * hands, holding what they carry), so the world line can say what a person could do with each thing, and the
+ * player's action buttons what they can do with what they look at.
  */
 import type { Entity, Vec3 } from '../types';
 import type { Engine } from './index';
@@ -441,7 +442,7 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
     }
     case 'pick_up': {
       const at = { anchor: info.grip ?? 'top' };
-      if (thing.parent && c.actor && thing.parent === c.actor.id) return { why: 'state', ...at };
+      if ((thing.parent && c.actor && thing.parent === c.actor.id) || (!c.actor && thing.id === engine.world.player.held)) return { why: 'state', ...at };
       const holder = holderOf(engine, thing);
       if (holder && holder.id !== c.actor?.id) return { why: 'busy', ...at };
       if (c.held.length) return { why: 'busy', ...at };
@@ -595,7 +596,9 @@ export function queryOffers(engine: Engine, actor: string, o: OfferQuery = {}): 
     if (list) list.push(e);
     else kids.set(e.parent, [e]);
   }
-  const held = a ? (kids.get(a.id) ?? []).filter((x) => holderOf(engine, x) === a).sort((x, y) => (x.id < y.id ? -1 : 1)) : [];
+  // the player's hands hold what they carry (engine `hold`)
+  const carried = a ? undefined : w.player.held ? w.get(w.player.held) : undefined;
+  const held = a ? (kids.get(a.id) ?? []).filter((x) => holderOf(engine, x) === a).sort((x, y) => (x.id < y.id ? -1 : 1)) : carried ? [carried] : [];
   const c: Ctx = {
     engine,
     table,

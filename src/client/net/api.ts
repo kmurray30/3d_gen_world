@@ -124,7 +124,7 @@ export function compactWorld(engine: Engine, target?: string, limit = 40, rigOf:
       parts: e.structure ? structureParts(e) : figureOfEntity(e) ? figurePieces(e) : partsOf(e.sprite.file ? rigOf(e.sprite.file) : undefined),
       ...entityLine(engine, e),
     }));
-  return { player: { pos: [r1(p[0]), r1(p[1] - model.ground(p[0], p[2])), r1(p[2])], yaw: Math.round(model.player.yaw * 100) / 100 }, target, entities };
+  return { player: { pos: [r1(p[0]), r1(p[1] - model.ground(p[0], p[2])), r1(p[2])], yaw: Math.round(model.player.yaw * 100) / 100, ...(model.player.held ? { held: model.player.held } : {}) }, target, entities };
 }
 
 /** A code-drawn thing's pieces that come off (its moving parts and places are in its anchors). */

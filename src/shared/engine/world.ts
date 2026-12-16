@@ -69,7 +69,7 @@ export class WorldModel implements PoseHost {
     this.slug = world.slug;
     this.rev = world.rev;
     this.createdAt = world.createdAt;
-    this.player = { pos: [...world.player.pos], yaw: world.player.yaw, pitch: world.player.pitch };
+    this.player = { pos: [...world.player.pos], yaw: world.player.yaw, pitch: world.player.pitch, ...(world.player.held ? { held: world.player.held } : {}) };
     for (const e of byId(world.entities)) this.entities.set(e.id, this.bind(cloneEntity(e)));
     // a made world bigger than the cap (the town) still has room for what its things make (toast, a dropped slice)
     this.cap = world.entities.length > MAX_ENTITIES ? world.entities.length + 400 : MAX_ENTITIES;
@@ -332,7 +332,7 @@ export class WorldModel implements PoseHost {
     return {
       slug: this.slug,
       rev: this.rev,
-      player: { pos: [...this.player.pos], yaw: this.player.yaw, pitch: this.player.pitch },
+      player: { pos: [...this.player.pos], yaw: this.player.yaw, pitch: this.player.pitch, ...(this.player.held ? { held: this.player.held } : {}) },
       entities: this.list().map(cloneEntity),
       createdAt: this.createdAt,
       ...(this.preset ? { preset: this.preset } : {}),
@@ -352,6 +352,8 @@ export class WorldModel implements PoseHost {
     this.player.pos = [...world.player.pos];
     this.player.yaw = world.player.yaw;
     this.player.pitch = world.player.pitch;
+    if (world.player.held) this.player.held = world.player.held;
+    else delete this.player.held;
     this.rev = Math.max(this.rev, world.rev);
     this.preset = world.preset;
     this.seed = world.seed;

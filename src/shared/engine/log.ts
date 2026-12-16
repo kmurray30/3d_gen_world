@@ -4,7 +4,7 @@
  * entries onto the same world at the same ticks, with the fixed step, gives the same world digest on the same
  * engine build. What goes in is what comes from outside the engine: a typed command (its text, then its streamed
  * steps as they arrived, then the end of its stream), clicks and pokes, the player's bumps, position and
- * view, a driven vehicle's pose, and the time of day. Inputs on local things (traffic) are never logged.
+ * view, what they take into their hands and let go of, a driven vehicle's pose, and the time of day. Inputs on local things (traffic) are never logged.
  */
 import type { ResolvedStep } from '../schema';
 import type { Program, Step2 } from '../program/schema';
@@ -12,7 +12,7 @@ import type { StepResolutions } from '../program/streamed';
 import type { TimeOfDay, Vec3, World } from '../types';
 import type { Bump } from './collide';
 import type { Cause } from './codes';
-import { Engine } from './index';
+import { Engine, type ReleaseHow } from './index';
 
 export type LogInput =
   /** A command's script opens (a typed command carries its text; a hand-written script none). `lang` 1 is the
@@ -34,7 +34,11 @@ export type LogInput =
   /** The time of day was changed by hand. */
   | { type: 'sky'; time: TimeOfDay }
   /** A program the server sent for a later `call` to pin (§4.8): learnt into the engine's library. */
-  | { type: 'program'; body: Program };
+  | { type: 'program'; body: Program }
+  /** The player took a thing into their hands. */
+  | { type: 'hold'; id: string }
+  /** The player let go of what they carry: dropped, put on a thing, thrown or eaten. */
+  | { type: 'release'; how: ReleaseHow; onto?: string };
 
 export type LogEntry = LogInput & { tick: number };
 
@@ -104,6 +108,12 @@ export function applyInput(engine: Engine, input: LogInput): void {
       return;
     case 'program':
       engine.learnProgram(input.body);
+      return;
+    case 'hold':
+      engine.hold(input.id);
+      return;
+    case 'release':
+      engine.release(input.how, input.onto);
       return;
   }
 }

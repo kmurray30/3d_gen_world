@@ -68,6 +68,14 @@ export type EngineEvent = EngineEventBody & { cause: Cause };
 
 /** Seconds per logic step: the engine thinks 30 times a second, whatever the frame rate. */
 export const STEP_S = 1 / 30;
+/** How the player lets go of what they carry: put it down in front of them, put it on a thing (`place`, with the
+ *  thing's id), throw it, or eat it. A program that takes it (puts it in the toaster, a dog that eats it) takes it
+ *  out of their hands by itself. */
+export type ReleaseHow = 'drop' | 'throw' | 'eat' | 'place';
+/** Where a carried thing rides: held up before the eyes (this high above the feet), this far out, a little below
+ *  where the player looks (radians), so in first person it shows low in the middle of the view between the hands
+ *  (drawn over the world) rather than behind them; the angle stays between `lo` and `hi`. */
+const CARRY = { eye: 1.45, out: 0.6, below: 0.17, lo: -1.1, hi: 0.25 };
 /** The longest a v2 command runs (§3.9). */
 export const MAX_COMMAND_S = 60;
 export { MAX_ID };
@@ -873,6 +881,7 @@ export class Engine {
     this.notePlayer();
     this.time += dt;
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
+    this.carry();
     // this tick's reservations, granted together in sorted holder id order (§1.8)
     this.occupancy.flush();
     this.kernel.update(dt);
@@ -1200,6 +1209,87 @@ export class Engine {
     }
     this.emit({ type: 'spawn', id: e.id });
     return e;
+  }
+
+  /**
+   * The player takes a thing into their hands: off whatever it was on or in, to ride in front of them until they
+   * let go. Whatever they carried before is put down first. False when it is not there, is a structure or local, or
+   * is held by someone else (attached at a hand, chest or mouth).
+   */
+  hold(id: string): boolean {
+    const w = this.world;
+    const e = w.get(id);
+    if (!e || e.hidden || e.local || e.structure || w.player.held === id) return false;
+    const p = e.parent ? w.get(e.parent) : undefined;
+    if (p && e.anchor?.startsWith('@') && /^(hand|chest|mouth)/.test(e.anchor.slice(1))) return false;
+    if (w.player.held) this.release('drop');
+    this.record({ type: 'hold', id });
+    // whatever moved it stops: it is in the player's hands now
+    for (const s of [...this.scheduler.scripts.values()]) for (const t of s.running) if (t.entity === id && (t.channel === 'xz' || t.channel === 'y')) this.scheduler.cancel(s.id);
+    w.detach(id);
+    w.player.held = id;
+    this.carry();
+    this.emit({ type: 'attach', id, to: 'player' });
+    return true;
+  }
+
+  /**
+   * The player lets go of what they carry: `drop` puts it down (it falls onto what is under it, or the ground),
+   * `place` sets it down on top of `onto`, `throw` sends it flying the way they look, and `eat` eats it (food only,
+   * else it is dropped). Returns its id, or null when they carry nothing.
+   */
+  release(how: ReleaseHow, onto?: string): string | null {
+    const w = this.world;
+    const id = w.player.held;
+    if (!id) return null;
+    this.record({ type: 'release', how, ...(onto !== undefined ? { onto } : {}) });
+    delete w.player.held;
+    const e = w.get(id);
+    if (!e) return null;
+    if (how === 'eat' && (this.props(e)?.flags ?? []).includes('edible')) {
+      this.emit({ type: 'say', text: `Mmm, ${e.label || e.word}!`, dur: 1.6 });
+      this.removeEntity(id, 'fade');
+      return id;
+    }
+    const p = w.player;
+    const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+    let launch: Vec3 = [fx * 0.6, 0.5, fz * 0.6];
+    // put on a thing: on the middle of its top; a thing with no top to take it, it is dropped in front of
+    const host = how === 'place' && onto !== undefined ? w.get(onto) : undefined;
+    if (host && host.id !== id && w.attach(id, host.id, '@top')) {
+      // on the middle of its top, as an occupant of it (what a thing that falls onto it becomes)
+      e.pos = [0, 0, 0];
+      this.emit({ type: 'land', id, on: host.id, height: w.worldPos(e)[1] });
+      return id;
+    }
+    if (how === 'throw') {
+      const flat = 6 * Math.cos(p.pitch);
+      launch = [fx * flat, 2.5 + 6 * Math.sin(p.pitch), fz * flat];
+    }
+    const s = this.startOwn();
+    s.running.push(new FallTask(id, this, 0, undefined, launch));
+    this.scheduler.seal(s);
+    return id;
+  }
+
+  /** Keep what the player carries in front of them; let go of it when something else took it (a program attached
+   *  it somewhere, or it is gone). */
+  private carry(): void {
+    const w = this.world;
+    const id = w.player.held;
+    if (!id) return;
+    const e = w.get(id);
+    // something else took it: a program attached it somewhere or is moving it (into the toaster, onto a hop)
+    if (!e || e.parent || e.hidden || this.scheduler.isClaimed(id, 'xz') || this.scheduler.isClaimed(id, 'y')) {
+      delete w.player.held;
+      return;
+    }
+    const p = w.player;
+    const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+    const a = Math.max(CARRY.lo, Math.min(CARRY.hi, p.pitch - CARRY.below));
+    const ahead = Math.cos(a) * CARRY.out + footprintRadius(e);
+    const mid = CARRY.eye + Math.sin(a) * CARRY.out;
+    e.pos = [p.pos[0] + fx * ahead, p.pos[1] + Math.max(0.2, mid - renderHeight(e) / 2), p.pos[2] + fz * ahead];
   }
 
   /** Remove an entity now; anything attached to it falls. */

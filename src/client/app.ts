@@ -1,7 +1,7 @@
 import { setTownMap } from './render/textures';
 import type { TownMap } from '../shared/city/town';
 import '../shared/figure/catalog/index';
-import type { TimeOfDay, World } from '../shared/types';
+import type { Entity, TimeOfDay, World } from '../shared/types';
 import { TIMES_OF_DAY } from '../shared/types';
 import { Engine } from '../shared/engine/index';
 import { DevConsole } from './ui/dev-console';
@@ -9,7 +9,7 @@ import { compactWorld, fetchConfig, receiveModels, streamNdjson, type ClientConf
 import { WorldStore, openWorld } from './app/state';
 import { CONTRACT, type Step2 } from '../shared/program/schema';
 import { starterWorld } from '../shared/engine/presets';
-import { defaultSprite } from '../shared/engine/sizing';
+import { defaultSprite, renderHeight } from '../shared/engine/sizing';
 import { SceneView } from './render/scene';
 import * as THREE from 'three';
 import { setSculptDetail, sculptStats } from './render/figure/cel';
@@ -27,6 +27,9 @@ import { SOUND_MODES } from './audio/mixer';
 import { Traffic, setTrafficLook } from './traffic';
 import { DriveButton, DriveController, drawDistance, driveInput, townSprites } from './drive';
 import { queryOffers, warmOffers } from '../shared/engine/offers';
+import { planActions, runAction, type ActionSlot } from '../shared/engine/player-actions';
+import { anchorSetOf } from '../shared/program/rel';
+import { ActionBar } from './ui/actions';
 import { warmGaits } from '../shared/engine/gait';
 
 declare global {
@@ -50,6 +53,9 @@ declare global {
 }
 
 const VIEW_NAMES: Record<ViewMode, string> = { first: '1st person', third: '3rd person', free: 'free cam' };
+
+/** What a phone player is told about the controls. */
+const TOUCH_HINT = 'Bottom-left pad: walk (past the ring to run). Drag anywhere else to look. Tap a thing, or look at it, and use the buttons.';
 
 export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement): Promise<void> {
   // the animation viewer: one model at a time, every act to play and rate (src/client/anim)
@@ -374,9 +380,26 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     const [nx, ny] = ndc(x, y);
     const hit = scene.handsCover(nx, ny) ? null : scene.pickPart(nx, ny);
     if (hit) engine.poke(hit.id, hit.piece);
+    // with the mouse free, the action buttons act on what was last clicked
+    targetId = hit?.id;
+    hud.setTarget(hit ? (engine.world.get(hit.id)?.label ?? null) : null);
     return false;
   };
   const touch = coarse ? new TouchInput(canvas, hudRoot) : null;
+  if (coarse) hudRoot.classList.add('touch');
+  // the action buttons (pick up, put it in, eat, interact) on what you look at and what you carry
+  /** A thing tapped on a phone stays the target a while, until you walk off from it. */
+  let tapped: { id: string; at: number } | null = null;
+  let planAt = 0;
+  const pressAction = (slot: ActionSlot) => {
+    if (drive?.active) return;
+    const a = planActions(engine, targetId)[slot];
+    if (!a?.run || a.disabled) return;
+    click();
+    runAction(engine, a.run, () => store.pushUndo());
+    planAt = 0;
+  };
+  const actionBar = new ActionBar(hudRoot, pressAction, !coarse);
   // Everytown's traffic, and driving any car you walk up to (E, or the Drive button)
   let traffic: Traffic | null = null;
   let drive: DriveController | null = null;
@@ -392,7 +415,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       onChange: (driving) => {
         if (driving)
           hud.setHint(coarse ? 'Left thumb: drive and steer (pull back to brake and reverse). Right thumb: look.' : 'W/S drive and brake, A/D steer, Space handbrake, E get out, mouse looks round');
-        else if (coarse) hud.setHint('Left thumb: walk, push further to run. Right thumb: look. Tap a thing to poke it.');
+        else if (coarse) hud.setHint(TOUCH_HINT);
         else desktop.onLockChange?.(desktop.locked);
       },
       onCrash: (k) => (scene.effects.shake = Math.max(scene.effects.shake, 0.35 * k)),
@@ -405,8 +428,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     const hint = (locked: boolean) =>
       hud.setHint(
         locked
-          ? 'WASD walk, Shift run, Space jump, click to poke, / type, Tab frees the mouse. V view, R angle, B walls, L look, T time, M sound'
-          : 'Click the scene to look around. WASD walk, / type, V view, R angle, B walls, L look, T time, M sound',
+          ? 'WASD walk, Shift run, Space jump, click or F to interact, Q pick up or drop, G use, X eat or throw, / type, Tab frees the mouse. V view, R angle, B walls, L look, T time, M sound'
+          : 'Click the scene to look around. WASD walk, / type, Q F G X the action buttons, V view, R angle, B walls, L look, T time, M sound',
       );
     hint(false);
     desktop.onLockChange = hint;
@@ -420,9 +443,13 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       else if (code === 'KeyT') cycleTime();
       else if (code === 'KeyM') cycleSound();
       else if (code === 'KeyE') drive?.toggle();
+      else if (code === 'KeyF') pressAction('interact');
+      else if (code === 'KeyQ') pressAction('hold');
+      else if (code === 'KeyG') pressAction('use');
+      else if (code === 'KeyX') pressAction('extra');
     };
   } else {
-    hud.setHint('Left thumb: walk, push further to run. Right thumb: look. Tap a thing to poke it.');
+    hud.setHint(TOUCH_HINT);
   }
 
   if (touch) {
@@ -436,9 +463,55 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       if (hit) engine.poke(hit.id, hit.piece);
       const e = id ? engine.world.get(id) : undefined;
       targetId = e?.id;
+      tapped = e ? { id: e.id, at: performance.now() } : null;
       hud.setTarget(e ? e.label : null);
+      planAt = 0;
     };
   }
+
+  /**
+   * What a phone player looks at, with a little aim assist: of the things within 5 m ahead, the one drawn nearest
+   * the middle of the view (within a fifth of the screen), so the toaster on a table is the toaster, not the table;
+   * else whatever is in the middle of the view within 5 m (a house's door); else the nearest thing ahead within
+   * 2.5 m.
+   */
+  const aim = new THREE.Vector3();
+  const insideOther = (t: Entity): boolean => {
+    const host = t.parent && t.anchor?.startsWith('@') ? engine.world.get(t.parent) : undefined;
+    const a = host ? anchorSetOf(host)?.set.list.find((x) => x.name === t.anchor!.slice(1)) : undefined;
+    return !!a && (a.type === 'slot' || a.type === 'inside');
+  };
+  const lookTarget = (): string | undefined => {
+    const w = engine.world;
+    const p = w.player;
+    const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+    const W = window.innerWidth, H = window.innerHeight;
+    const reach = 0.2 * Math.min(W, H);
+    let best: { id: string; px: number } | null = null;
+    let ahead: { id: string; d: number } | null = null;
+    for (const t of w.entities.values()) {
+      // a thing inside another (the slice in the toaster's slot) is the other's: aim at the toaster
+      if (t.hidden || t.local || t.id === p.held || t.structure || insideOther(t)) continue;
+      const q = w.worldPos(t);
+      const dx = q[0] - p.pos[0], dz = q[2] - p.pos[2];
+      const d = Math.hypot(dx, dz);
+      if (d > 5 || d < 0.05 || (dx * fx + dz * fz) / d < 0.3) continue;
+      if (d < 2.5 && (dx * fx + dz * fz) / d > 0.6 && (!ahead || d < ahead.d)) ahead = { id: t.id, d };
+      // its middle on the screen
+      aim.set(q[0], q[1] + renderHeight(t) * 0.5, q[2]).project(scene.camera);
+      if (aim.z > 1) continue;
+      const px = Math.hypot(aim.x * W * 0.5, aim.y * H * 0.5) + d * 4;
+      if (px < reach && (!best || px < best.px)) best = { id: t.id, px };
+    }
+    if (best) return best.id;
+    const id = scene.pick(0, 0);
+    const e = id ? w.get(id) : undefined;
+    if (e && !e.local) {
+      const q = w.worldPos(e);
+      if (Math.hypot(q[0] - p.pos[0], q[2] - p.pos[2]) < 5) return e.id;
+    }
+    return ahead?.id;
+  };
 
   let last = performance.now();
   let paused = false;
@@ -483,11 +556,34 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     const cam = driving ? drive!.camera(dt, look, sens) : rig.update(dt, p, look, sens, { move, up: desktop.upAxis, fast: desktop.sprint });
     if (drive) driveButton?.set(drive.tick(dt), driving);
     if (!coarse) {
-      const id = desktop.locked ? scene.pick(0, 0) : null;
-      const e = id ? engine.world.get(id) : undefined;
-      targetId = e?.id;
-      hud.setTarget(e ? e.label : null);
-      hud.setCrosshair(desktop.locked, !!e);
+      if (desktop.locked) {
+        const id = scene.pick(0, 0);
+        const e = id ? engine.world.get(id) : undefined;
+        targetId = e?.id;
+        hud.setTarget(e ? e.label : null);
+        hud.setCrosshair(true, !!e);
+      } else hud.setCrosshair(false, false);
+    } else if (now - planAt > 120) {
+      // on a phone: a tapped thing while it is near and recent, else what is in the middle of the view, else the
+      // nearest thing ahead within reach
+      const pp = engine.world.player.pos;
+      const near = (id: string, r: number) => {
+        const t = engine.world.get(id);
+        if (!t) return false;
+        const q = engine.world.worldPos(t);
+        return Math.hypot(q[0] - pp[0], q[2] - pp[2]) < r;
+      };
+      if (tapped && (now - tapped.at > 8000 || !near(tapped.id, 4))) tapped = null;
+      const id = tapped?.id ?? lookTarget();
+      if (id !== targetId) {
+        targetId = id;
+        hud.setTarget(id ? (engine.world.get(id)?.label ?? null) : null);
+      }
+      hud.setCrosshair(rig.mode === 'first', !!id);
+    }
+    if (now - planAt > 120) {
+      planAt = now;
+      actionBar.set(driving ? {} : planActions(engine, targetId));
     }
     // cars stay round what is drawn: the camera (it flies free of you in the free view)
     traffic?.update(dt, cam.pos);
