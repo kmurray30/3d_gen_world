@@ -1,9 +1,11 @@
 import { defineConfig } from 'vite';
+import { engineBuild } from './scripts/engine-build.mjs';
 
 // Client lives in src/client; built output goes to dist/client and is served by the Node server.
 export default defineConfig({
   root: 'src/client',
   publicDir: false,
+  define: { __ENGINE_BUILD__: JSON.stringify(engineBuild()) },
   build: {
     outDir: '../../dist/client',
     emptyOutDir: true,
