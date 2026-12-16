@@ -622,6 +622,12 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
     case 'ride': {
       // on it already; else a free seat, or a free deck to stand on
       if (c.actor && c.actor.parent === thing.id) return { why: 'state' };
+      // a rider much wider than the ride does not fit on it (a dragon on a hoverboard); a man on a horse does
+      if (c.actor) {
+        const a = itemExtents(c.actor);
+        const t = itemExtents(thing);
+        if (Math.max(a[0], a[2]) > 1.5 * Math.max(t[0], t[2])) return { why: 'too_big' };
+      }
       const places = info.seats.length ? info.seats : info.stands;
       for (const a of places) {
         const s = freeSlot(c, thing.id, a);

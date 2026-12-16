@@ -277,8 +277,9 @@ function traceOf(engine: Engine, before: Map<string, Snap>, events: EngineEvent[
     if (!id) return 'someone';
     if (id === 'player') return 'the player';
     const root = id.split(/[.@]/)[0];
-    if (root === 'actor') return same ? `the ${actorWord} (actor)` : `the ${actorWord}`;
-    if (root === 'target') return same ? `the ${targetWord} (target)` : `the ${targetWord}`;
+    const the = (w: string) => (w === 'you' ? 'the player' : `the ${w}`);
+    if (root === 'actor') return same ? `${the(actorWord)} (actor)` : the(actorWord);
+    if (root === 'target') return same ? `${the(targetWord)} (target)` : the(targetWord);
     const e = engine.world.get(root);
     return `the ${e?.word ?? before.get(root)?.word ?? root}`;
   };
@@ -299,13 +300,19 @@ function traceOf(engine: Engine, before: Map<string, Snap>, events: EngineEvent[
         add(`${name(ev.id)} is attached to ${name(ev.to)}`);
         break;
       case 'stateChange':
-        states.set(`${name(ev.id)}: ${ev.key}`, String(ev.value));
+        // a part's own state (op_hot) reads as that part: "the blacksmith's hot"
+        states.set(ev.key.startsWith('op_') ? `${name(ev.id)}'s ${ev.key.slice(3).replace(/_/g, ' ')}` : `${name(ev.id)}: ${ev.key}`, String(ev.value));
         break;
       case 'anim':
         add(`${name(ev.id)} plays ${ev.name}`);
         break;
       case 'reach':
-        add(`${name(ev.id)} reaches ${ev.hand === 'both' ? 'both hands' : ev.hand === 'mouth' ? 'its mouth' : 'a hand'} to ${ev.to ? name(ev.to) : 'a point'}`);
+      {
+        const what = ev.hand === 'both' ? 'both hands' : ev.hand === 'mouth' ? 'its mouth' : 'a hand';
+        // a reach at its own anchor (with an offset) is a hand held out in front: palms on a wall, a hand to shake
+        const own = ev.to && (ev.to === ev.id || ev.to.split(/[.@%]/)[0] === ev.id.split(/[.@%]/)[0]);
+        add(own ? `${name(ev.id)} holds ${what} out in front` : `${name(ev.id)} reaches ${what} to ${ev.to ? name(ev.to) : 'a point'}`);
+      }
         break;
       case 'effect':
         add(`effect ${ev.name}${ev.id ? ` on ${name(ev.id)}` : ''}`);
