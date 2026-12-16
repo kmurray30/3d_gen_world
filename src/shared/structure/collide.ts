@@ -55,6 +55,67 @@ function prismRadius(part: PrismPart): { rx: number; rz: number } {
   return { rx: r, rz: (part.rz ?? part.r) * (r / part.r) };
 }
 
+/** How far from its own centre any of a part's footprint reaches (structure-local metres): a point farther than
+ *  this plus a body's radius cannot touch it, so the exact tests are skipped. */
+function partReach(part: Part): number {
+  switch (part.t) {
+    case 'box':
+    case 'roof':
+    case 'stairs':
+    case 'wall':
+      return Math.hypot(part.w, part.d) / 2;
+    case 'prism': {
+      if (part.lie) return Math.hypot(part.r, part.h / 2);
+      const { rx, rz } = prismRadius(part);
+      return Math.max(rx, rz);
+    }
+    default:
+      return Infinity;
+  }
+}
+
+/** Each part's centre and reach (x, z, reach per part) and the box round them all, structure-local: worked out once
+ *  per parts list (a structure's parts are fixed once built; an edit makes a new list). */
+interface Reach {
+  n: number;
+  parts: Float64Array;
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
+const reaches = new WeakMap<Part[], Reach>();
+
+function reachOf(parts: Part[]): Reach {
+  const had = reaches.get(parts);
+  if (had && had.n === parts.length) return had;
+  const out: Reach = { n: parts.length, parts: new Float64Array(parts.length * 3), x0: Infinity, x1: -Infinity, z0: Infinity, z1: -Infinity };
+  parts.forEach((part, i) => {
+    const r = part.ghost || part.t === 'decal' ? -1 : partReach(part);
+    out.parts.set([part.pos[0], part.pos[2], r], i * 3);
+    if (r < 0) return;
+    out.x0 = Math.min(out.x0, part.pos[0] - r);
+    out.x1 = Math.max(out.x1, part.pos[0] + r);
+    out.z0 = Math.min(out.z0, part.pos[2] - r);
+    out.z1 = Math.max(out.z1, part.pos[2] + r);
+  });
+  reaches.set(parts, out);
+  return out;
+}
+
+/** Whether structure-local (x, z) is within `r` of the box round all the parts. */
+function nearAny(k: Reach, x: number, z: number, r: number): boolean {
+  return x >= k.x0 - r && x <= k.x1 + r && z >= k.z0 - r && z <= k.z1 + r;
+}
+
+/** Whether structure-local (x, z) is within `r` of reaching part `i` at all (a ghost or a decal never is). */
+function nearPart(k: Reach, i: number, x: number, z: number, r: number): boolean {
+  const reach = k.parts[i * 3 + 2];
+  if (reach < 0) return false;
+  const dx = x - k.parts[i * 3], dz = z - k.parts[i * 3 + 1];
+  return dx * dx + dz * dz <= (reach + r) * (reach + r);
+}
+
 /** Holes you can walk through: doorways (from the floor or a step above it), not windows. */
 const DOORWAY_MAX_Y = 0.5;
 
@@ -255,7 +316,11 @@ export function structureTopAt(s: Structure, e: Pick<Entity, 'yaw' | 'scale'>, o
   const l = structureLocal(e, origin, [x, 0, z]);
   const sc = e.scale || 1;
   let best: number | null = null;
-  for (const part of s.parts) {
+  const k = reachOf(s.parts);
+  if (!nearAny(k, l[0], l[2], 0)) return null;
+  for (let i = 0; i < s.parts.length; i++) {
+    const part = s.parts[i];
+    if (!nearPart(k, i, l[0], l[2], 0)) continue;
     const span = partSpan(part, l[0], l[2]);
     if (!span) continue;
     const top = origin[1] + span.top * sc;
@@ -277,28 +342,33 @@ export const STEP_UP_M = 0.55;
 /**
  * Resolve a vertical cylinder (feet at pos, radius r, height h) against one structure: the part top under the
  * body's centre becomes support when it is within a step; parts the body's circle overlaps push it out sideways
- * unless they are below the step height or above the head. `pos` is mutated; `support` carries between calls.
+ * unless they are below the step height or above the head. `pos` is mutated; `support` carries between calls. A
+ * thing in flight steps up onto nothing (`stepUp` near 0): a kerb stops it.
  */
-export function resolveBodyVsStructure(s: Structure, e: Pick<Entity, 'yaw' | 'scale'>, origin: Vec3, pos: Vec3, r: number, h: number, support: number): BodyContact {
+export function resolveBodyVsStructure(s: Structure, e: Pick<Entity, 'yaw' | 'scale'>, origin: Vec3, pos: Vec3, r: number, h: number, support: number, stepUp = STEP_UP_M): BodyContact {
   const sc = e.scale || 1;
   let blocked = false;
   const feet = pos[1];
-  for (const part of s.parts) {
-    if (part.ghost || part.t === 'decal') continue;
-    const l = structureLocal(e, origin, pos);
+  let l = structureLocal(e, origin, pos);
+  const k = reachOf(s.parts);
+  if (!nearAny(k, l[0], l[2], r / sc)) return { support, blocked };
+  for (let i = 0; i < s.parts.length; i++) {
+    const part = s.parts[i];
+    if (!nearPart(k, i, l[0], l[2], r / sc)) continue;
     const centre = partSpan(part, l[0], l[2]);
     if (centre) {
       const top = origin[1] + centre.top * sc;
-      if (top <= feet + STEP_UP_M && top > support) support = top;
+      if (top <= feet + stepUp && top > support) support = top;
     }
     const c = partContact(part, l[0], l[2], r / sc);
     if (!c) continue;
     const top = origin[1] + c.span.top * sc;
     const bottom = origin[1] + c.span.bottom * sc;
-    if (top <= feet + STEP_UP_M || bottom >= feet + h) continue;
+    if (top <= feet + stepUp || bottom >= feet + h) continue;
     const w = structureWorldDir(e, c.push);
     pos[0] += w[0];
     pos[2] += w[1];
+    l = structureLocal(e, origin, pos);
     blocked = true;
   }
   return { support, blocked };

@@ -15,6 +15,8 @@ import { entitiesOf, evalCond, fitsAt, freeFor, itemExtents, pointOf, resolveRef
 import { parseAnchorRef, partsOfKind, type FigAnchor } from '../figure/anchors';
 import { figureOfEntity, isSolidFigure } from './transform';
 import { footprintRadius } from './sizing';
+import { moverBody } from './collide';
+import { DETOUR, DETOUR_S, Steer } from './steer';
 import { slotsOf } from './occupancy';
 import { lerpAngle } from './facing';
 import { easeInOut } from './math';
@@ -263,6 +265,10 @@ class ApproachTask implements Task {
   private turn = -1;
   private yaw0 = 0;
   private yaw1 = 0;
+  /** It walks round what is in the way, all but what it goes to. */
+  private steer?: Steer;
+  private t = 0;
+  private cap = 0;
   constructor(
     private readonly engine: Engine,
     private readonly actor: string,
@@ -302,7 +308,13 @@ class ApproachTask implements Task {
     const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
     this.yaw1 = fig?.view === 'side' ? heading + 90 : heading;
     if (Math.hypot(at[0] - x, at[2] - z) < 0.05) this.beginTurn(e.yaw ?? 0);
-    else w.detach(e.id);
+    else {
+      w.detach(e.id);
+      if (w.onGround(e, 0.1)) {
+        this.steer = new Steer(w, e, moverBody(e, { skip: [host.id], turns: true }));
+        this.cap = (DETOUR * Math.hypot(at[0] - x, at[2] - z)) / this.speed + DETOUR_S;
+      }
+    }
     return true;
   }
   private beginTurn(yaw: number): void {
@@ -323,6 +335,25 @@ class ApproachTask implements Task {
     const dx = this.dest[0] - e.pos[0], dz = this.dest[2] - e.pos[2];
     const d = Math.hypot(dx, dz);
     const step = this.speed * dt;
+    if (this.steer) {
+      // round what is in the way; it stops right by the place when the way there is shut, or where it got stuck
+      const steer = this.steer;
+      this.t += dt;
+      const [mx, mz] = steer.advance(this.dest[0], this.dest[2], step, dt);
+      e.pos[1] = w.ground(e.pos[0], e.pos[2]);
+      const left = Math.hypot(this.dest[0] - e.pos[0], this.dest[2] - e.pos[2]);
+      if (left < 1e-3) e.pos = [...this.dest];
+      if (left < 1e-3 || this.t > this.cap || steer.stuck || (steer.blocked && left < steer.body.r + steer.body.len + 0.75)) {
+        this.beginTurn(e.yaw ?? 0);
+        return false;
+      }
+      const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
+      if (fig && Math.hypot(mx, mz) > 1e-3) {
+        const heading = (Math.atan2(mx, mz) * 180) / Math.PI;
+        e.yaw = fig.view === 'side' ? heading + 90 : heading;
+      }
+      return false;
+    }
     if (d <= step) {
       e.pos = [...this.dest];
       this.beginTurn(e.yaw ?? 0);

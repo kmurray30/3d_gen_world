@@ -3,7 +3,8 @@ import { PLAYER_RADIUS, WORLD_RADIUS } from '../types';
 import type { Place } from '../schema';
 import { DEG, add3, dir2, rotateY, scale3 } from './math';
 import { footprintRadius } from './sizing';
-import { topHeight } from './transform';
+import { topHeight, topPoint } from './transform';
+import { boxOf, circleVsBox } from './collide';
 import type { WorldModel } from './world';
 import { structureTopAt } from '../structure/collide';
 
@@ -164,15 +165,21 @@ export function resolvePlace(place: Place, world: WorldModel, self: SelfInfo, rn
     case 'right':
       pos = add3([anchorPos[0], 0, anchorPos[2]], scale3(r, d));
       break;
-    case 'away':
-      // away from the target, past it as the player sees it; with `from`, out on that one's own side (fleeing a fire)
-      // (and always further out than it stands now, by the gap: a fire wider than the gap never catches it again)
-      if (target && viewer) {
-        const at = world.worldPos(viewer);
+    case 'away': {
+      // away from the target, past it as the player sees it; with `from`, out on that one's own side (fleeing a fire),
+      // and a thing already standing clear of it goes out on its own side too (a mouse running off from a haystack
+      // does not run through it) (and always further out than it stands now, by the gap: a fire wider than the gap
+      // never catches it again)
+      const me = self.id && self.id !== target?.id ? world.get(self.id) : undefined;
+      const flee = viewer ?? (me && !me.parent && target && Math.hypot(me.pos[0] - anchorPos[0], me.pos[2] - anchorPos[2]) > anchorR ? me : undefined);
+      const out = target && flee && !viewer ? dir2(anchorPos, world.worldPos(flee)) : toward;
+      if (target && flee) {
+        const at = world.worldPos(flee);
         d = Math.max(d, Math.hypot(at[0] - anchorPos[0], at[2] - anchorPos[2]) + gap);
       }
-      pos = target ? add3([anchorPos[0], 0, anchorPos[2]], scale3(toward, (viewer ? 1 : -1) * Math.max(d, 4))) : add3(P, scale3(rotateY(f, jitter(80)), Math.max(d, 8)));
+      pos = target ? add3([anchorPos[0], 0, anchorPos[2]], scale3(out, (flee ? 1 : -1) * Math.max(d, 4))) : add3(P, scale3(rotateY(f, jitter(80)), Math.max(d, 8)));
       break;
+    }
     case 'offscreen': {
       const side = rng() < 0.5 ? -1 : 1;
       pos = add3(P, scale3(rotateY(f, side * 72 * DEG), Math.max(8, d)));
@@ -209,20 +216,24 @@ export function stopAtEdge(from: Vec3, targetPos: Vec3, rTarget: number, rSelf: 
   return [targetPos[0] + dir[0] * dist, targetPos[1], targetPos[2] + dir[2] * dist];
 }
 
-/** Highest solid thing under (x, z): its top height and id, or the ground (y 0, no id). One client's own things
- *  hold up only its own (`local`). */
+/** Highest thing under (x, z) with a top to stand on, no higher than `maxY`: its top height and id, or the ground
+ *  (no id). A thing has a top when it is solid or its figure has one (a table, a bed, a car); a code-drawn thing is
+ *  under the point when its turned box is, anything else when its footprint circle is. One client's own things hold
+ *  up only its own (`local`). */
 export function supportAt(world: WorldModel, x: number, z: number, exclude: Set<string>, maxY = Infinity, local = false): { y: number; id?: string } {
   let best: { y: number; id?: string } = { y: world.ground(x, z) };
-  for (const e of world.entities.values()) {
-    if (exclude.has(e.id) || e.hidden || !e.solid || e.parent || (e.local && !local)) continue;
+  for (const e of world.grid.near(x, z, 0)) {
+    if (exclude.has(e.id) || e.hidden || e.parent || (e.local && !local)) continue;
     const p = e.pos;
     if (e.structure) {
+      if (!e.solid) continue;
       const top = structureTopAt(e.structure, e, p, x, z, maxY);
       if (top !== null && top > best.y) best = { y: top, id: e.id };
       continue;
     }
-    const r = footprintRadius(e);
-    if (Math.hypot(p[0] - x, p[2] - z) <= r) {
+    const box = boxOf(e);
+    if (box ? circleVsBox(x, z, 0, p[0], p[2], box) : Math.hypot(p[0] - x, p[2] - z) <= footprintRadius(e)) {
+      if (!e.solid && !topPoint(e)) continue;
       // its derived top (a chair's seat), not its height (the chair's back)
       const top = p[1] + topHeight(e);
       if (top > best.y && top <= maxY) best = { y: top, id: e.id };
@@ -253,7 +264,7 @@ export function resolveOverlap(world: WorldModel, e: Entity, rng: () => number):
  */
 export function walkSurfaceAt(world: WorldModel, x: number, z: number, maxY: number): number {
   let y = world.ground(x, z);
-  for (const e of world.entities.values()) {
+  for (const e of world.grid.near(x, z, 0)) {
     if (!e.structure || e.hidden) continue;
     const top = structureTopAt(e.structure, e, e.pos, x, z, maxY);
     if (top !== null && top > y) y = top;

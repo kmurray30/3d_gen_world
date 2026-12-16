@@ -7,6 +7,7 @@ import { openingRot } from '../props/units';
 import { bindPoseHost, restFacing, type ClipState, type IkHold, type PoseHost } from '../figure/pose';
 import type { Figure } from '../figure/types';
 import { terrainField, type TerrainField, type TerrainSpec } from '../terrain/field';
+import { SpatialIndex } from './grid';
 
 export const ATTACH_MAX_DEPTH = 4;
 
@@ -40,6 +41,8 @@ export interface Transient {
 export class WorldModel implements PoseHost {
   readonly entities = new Map<string, Entity>();
   readonly transient = new Map<string, Transient>();
+  /** Top-level things by where they stand, for collision and support queries (grid.ts). */
+  readonly grid = new SpatialIndex(this);
   player: PlayerState;
   slug: string;
   rev: number;
@@ -148,6 +151,7 @@ export class WorldModel implements PoseHost {
   add(e: Entity): boolean {
     if (this.entities.has(e.id) || (!e.local && this.sharedSize() >= this.cap)) return false;
     this.entities.set(e.id, this.bind(e));
+    this.grid.note(e);
     return true;
   }
 
@@ -323,6 +327,7 @@ export class WorldModel implements PoseHost {
     delete e.parent;
     delete e.anchor;
     delete e.rot;
+    this.grid.note(e);
   }
 
   private subtreeDepth(id: string): number {
@@ -349,6 +354,7 @@ export class WorldModel implements PoseHost {
   /** Replace all state from a snapshot (undo/reset). */
   load(world: World): void {
     this.loads++;
+    this.grid.invalidate();
     this.entities.clear();
     this.transient.clear();
     for (const e of byId(world.entities)) this.entities.set(e.id, this.bind(cloneEntity(e)));

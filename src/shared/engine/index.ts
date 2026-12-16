@@ -894,6 +894,8 @@ export class Engine {
 
   private logic(dt: number): void {
     this.notePlayer();
+    // where things stand is filed afresh each step (grid.ts)
+    this.world.grid.invalidate();
     this.time += dt;
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
     this.driveBody(dt);
