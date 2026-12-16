@@ -22,6 +22,7 @@ import { ProgramLibrary, bindProgram, type BoundProgram } from '../program/bind'
 import type { Program, Step2 } from '../program/schema';
 import type { ThingProps } from '../program/rel';
 import { WorldModel } from './world';
+import { turnWheels } from './wheels';
 import { Rules } from './rules';
 import { Idle } from './idle';
 import { yawFacing } from './facing';
@@ -942,6 +943,12 @@ export class Engine {
     const e = this.world.get(id);
     if (!e) return;
     if (!e.local) this.record({ type: 'vehicle', id, pos: [...pos], yaw });
+    // its wheels roll by how far it went along the way it faces (backing up turns them back)
+    const fig = figureOfEntity(e);
+    if (fig) {
+      const f = restFacing({ yaw, flip: false }, fig) * DEG;
+      turnWheels(this.world, id, fig, (pos[0] - e.pos[0]) * Math.sin(f) + (pos[2] - e.pos[2]) * Math.cos(f), e.scale);
+    }
     e.pos = [...pos];
     e.yaw = yaw;
     e.flip = false;

@@ -15,6 +15,8 @@ import { CallTask, EachTask, IfTask, UseTask } from './subscript';
 import { startReach, type ReachArgs } from './reach-stub';
 import type { Cause } from './codes';
 import { GESTURE_SECONDS, isGesture } from '../gestures';
+import { clipForGesture } from '../figure/anim';
+import { endTravel, gaitSpeed, travel } from './gait';
 import { DEG, clamp, dir2, easeIn, easeInOut, easeOut, easeOutBack, lerp, rotateY } from './math';
 import { bodyHeight, footprintRadius, renderHeight, massClassFor } from './sizing';
 import { DIST_M, resolveOverlap, resolvePlace, stopAtEdge, supportAt, walkSurfaceAt } from './place';
@@ -181,8 +183,10 @@ class MoveTask extends BaseTask {
     this.engine.world.detach(e.id);
     const kind = e.kind;
     const defaultSpeed = kind === 'animal' ? 2.2 : kind === 'human' || kind === 'humanoid' ? 1.4 : 2.5;
-    this.speed = this.action.speed ? SPEED_M[this.action.speed] : defaultSpeed;
     this.style = this.action.style ?? (kind === 'animal' || kind === 'human' || kind === 'humanoid' ? 'walk' : 'slide');
+    // speeds are a man's: a walker's are scaled to its legs (Froude, §7.5); flying keeps them
+    const fly = this.style === 'fly' || this.action.speed === 'fly';
+    this.speed = gaitSpeed(e, this.action.speed ? SPEED_M[this.action.speed] : defaultSpeed, fly ? 'fly' : this.style);
     if (this.style === 'fly' && !this.action.speed) this.speed = 3;
     const to = this.action.to;
     const target = to.of !== 'player' ? this.engine.world.get(to.of) : undefined;
@@ -268,6 +272,7 @@ class MoveTask extends BaseTask {
       e.pos[0] = this.dest[0];
       e.pos[2] = this.dest[2];
       e.pos[1] = this.dest[1];
+      if (dist > 1e-6) travel(this.engine, e, dist * this.ahead(e, dx / dist, dz / dist), dt, this.style);
       this.finish();
       return true;
     }
@@ -279,7 +284,11 @@ class MoveTask extends BaseTask {
     const tr = w.trans(e.id);
     this.phase += dt;
     const h = renderHeight(e);
-    if (this.style === 'walk') {
+    // wheels roll and a walker steps by the distance gone; one that animates its own travel needs no bob
+    if (travel(this.engine, e, step * this.ahead(e, dx / dist, dz / dist), dt, this.style)) {
+      tr.ofs[1] = 0;
+      tr.sq = 1;
+    } else if (this.style === 'walk') {
       tr.ofs[1] = Math.abs(Math.sin(this.phase * 9)) * Math.min(0.08, h * 0.05);
       tr.sq = 1 + Math.sin(this.phase * 18) * 0.02;
     } else if (this.style === 'hop') {
@@ -290,11 +299,20 @@ class MoveTask extends BaseTask {
     }
     return false;
   }
+  /** How much of a step along (x, z) goes the way it faces: all of it when it turns to face where it goes, the
+   *  share ahead (negative backing up) when it keeps its facing. */
+  private ahead(e: Entity, x: number, z: number): number {
+    const fig = this.keepYaw && isSolidFigure(e) ? figureOfEntity(e) : null;
+    if (!fig) return 1;
+    const f = restFacing(e, fig) * DEG;
+    return Math.sin(f) * x + Math.cos(f) * z;
+  }
   private finish(): void {
     const e = this.e;
     const tr = this.engine.world.trans(e.id);
     tr.ofs[1] = 0;
     tr.sq = 1;
+    endTravel(this.engine, e.id);
     const w = this.engine.world;
     if (this.attachOnArrive && this.chase && w.has(this.chase.id)) {
       w.attach(e.id, this.chase.id, '@top');
@@ -312,6 +330,7 @@ class MoveTask extends BaseTask {
     tr.ofs[1] = 0;
     tr.sq = 1;
     delete tr.walk;
+    endTravel(this.engine, this.e.id);
   }
 }
 
@@ -615,7 +634,11 @@ function animTask(action: AnimAction, engine: Engine): Task {
         if (w.has(action.id)) w.trans(action.id).gesture = { name, t: k * dur, dur };
       },
       () => {
-        if (!w.has(action.id)) return false;
+        const e = w.get(action.id);
+        if (!e) return false;
+        // a code-drawn figure plays the gesture's clip: one its rig lacks is a coded warning (§1.6)
+        const fig = figureOfEntity(e);
+        if (fig && !clipForGesture(fig, name)) engine.warn('NO_CLIP', `${e.word} has no clip for the gesture "${name}"`);
         engine.emit({ type: 'anim', id: action.id, name, times });
         return true;
       },
@@ -1131,12 +1154,6 @@ const OP_DOWN = ['down', 'lower'];
 /** Primary grips by the kind of what they open (§3.5 `pick … primary`). */
 const PRIMARY_KINDS = ['door', 'lid', 'hatch', 'drawer', 'gate', 'flap', 'curtain', 'zip'];
 
-/**
- * MERGE: engine/wheels.ts's turnWheels(engine, entity, metres) turns a thing's wheels by the distance it rolled
- * (§7.5). This is its one call site in v2 motion (move and roll); a no-op until it lands.
- */
-function wheelsRolled(_engine: Engine, _e: Entity, _metres: number): void {}
-
 /** A part's pose written back, dropped when it is at rest. */
 function writePartPose(e: Entity, part: string, p: PartPose): void {
   const rest = (v?: Vec3) => !v || (Math.abs(v[0]) < 1e-6 && Math.abs(v[1]) < 1e-6 && Math.abs(v[2]) < 1e-6);
@@ -1276,6 +1293,8 @@ class Move2Task extends BaseTask {
     this.style = this.step.style ?? (living ? 'walk' : 'slide');
     let speed = this.step.speed ? SPEED_M[this.step.speed] : e.kind === 'animal' ? 2.2 : living ? 1.4 : 2.5;
     if ((this.style === 'fly' || this.style === 'arc') && !this.step.speed) speed = 3;
+    // a walker's speed scales with its legs (Froude, §7.5); arcs and slides keep theirs
+    if (this.style === 'walk' || this.style === 'hop' || this.style === 'fly') speed = gaitSpeed(e, speed, this.style);
     w.detach(e.id);
     this.from = [...e.pos];
     const self: Target = { k: 'ent', id: e.id };
@@ -1325,13 +1344,15 @@ class Move2Task extends BaseTask {
       e.yaw = wrapYaw(fig.view === 'side' ? heading + 90 : heading);
       e.flip = false;
     }
-    wheelsRolled(this.engine, e, Math.hypot(p[0] - this.last[0], p[2] - this.last[2]));
+    // wheels turn and a walker's gait advances by the distance covered (§7.5); an arc is a throw, not a walk
+    const own = travel(this.engine, e, Math.hypot(p[0] - this.last[0], p[2] - this.last[2]), dt, this.style === 'arc' ? 'slide' : this.style);
     this.last = [...p];
     e.pos = p;
     const tr = w.trans(e.id);
     this.phase += dt;
     const h = bodyHeight(e);
-    if (this.style === 'walk') tr.ofs[1] = Math.abs(Math.sin(this.phase * 9)) * Math.min(0.08, h * 0.05);
+    if (own) tr.ofs[1] = 0;
+    else if (this.style === 'walk') tr.ofs[1] = Math.abs(Math.sin(this.phase * 9)) * Math.min(0.08, h * 0.05);
     else if (this.style === 'hop') tr.ofs[1] = Math.abs(Math.sin(this.phase * 6)) * Math.min(0.5, h * 0.6);
     else if (this.style === 'fly') tr.ofs[1] = Math.sin(this.phase * 3) * 0.08 * h;
     if (k < 1) return false;
@@ -1345,6 +1366,7 @@ class Move2Task extends BaseTask {
     tr.ofs[1] = 0;
     tr.sq = 1;
     delete tr.walk;
+    endTravel(this.engine, e.id);
     // an item arriving at a hand (or chest, or mouth) reserved for it is caught there (§1.8, §10 example 9)
     const to = this.target && this.target.k !== 'player' ? this.target.id : null;
     const held = to ? this.engine.occupancy.reservationsOf(e.id).find((r) => r.entity === to && ['hand', 'chest', 'mouth'].includes(anchorNamed(w.get(to)!, r.anchor)?.type ?? '')) : undefined;
@@ -1359,6 +1381,7 @@ class Move2Task extends BaseTask {
   }
   cancel(): void {
     if (!this.e) return;
+    endTravel(this.engine, this.e.id);
     const tr = this.engine.world.trans(this.e.id);
     tr.ofs[1] = 0;
     tr.sq = 1;
@@ -1430,7 +1453,8 @@ class RollTask extends BaseTask {
     const onGround = Math.abs(this.from[1] - w.ground(this.from[0], this.from[2])) < 0.05;
     e.pos = [x, onGround ? w.ground(x, z) : this.from[1], z];
     const rolled = this.dist * k;
-    wheelsRolled(this.engine, e, this.sign * (rolled - this.done));
+    // a roll turns wheels and nothing else: it is not a walk
+    travel(this.engine, e, this.sign * (rolled - this.done), 0, 'slide');
     this.done = rolled;
   }
   update(dt: number): boolean {

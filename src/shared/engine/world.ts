@@ -17,6 +17,12 @@ export interface Transient {
   /** Being walked by a move: 'face' turns a model to where it goes, 'keep' (a step aside inside an act, backing
    *  up) keeps the way it faces. Nothing else (a shove, a teleport) turns it. */
   walk?: 'face' | 'keep';
+  /** The locomotion clip a move is playing (engine/gait.ts): its name, when it started (engine time), its rate
+   *  (cycles a second, last step) and its phase in cycles, advanced by distance (`v·dt / stride`) and never
+   *  wrapped. Views and poses read it instead of keeping a clock of their own. */
+  clip?: { name: string; t0: number; rate: number; phase: number };
+  /** Each wheel anchor's spin in radians, by anchor name: distance ÷ (r × scale), accumulated (engine/wheels.ts). */
+  wheels?: Record<string, number>;
 }
 
 /**

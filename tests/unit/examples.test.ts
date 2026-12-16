@@ -121,12 +121,19 @@ describe.each(VARIANTS)('the worked examples (%s)', (v) => {
       const w = warnings(e);
       const evs = events(e);
       let mid: Vec3 | null = null;
+      let spun = 0;
       e.on((ev) => {
-        if (ev.type === 'say' && ev.text === 'Whirr!') mid = [...e.world.get('k')!.pos];
+        if (ev.type !== 'say' || ev.text !== 'Whirr!') return;
+        mid = [...e.world.get('k')!.pos];
+        spun = Math.max(0, ...Object.values(e.world.trans('k').wheels ?? {}).map(Math.abs));
       });
       e.runProgram(ROLL, { self: 'k' });
       settle(e);
       const d = Math.hypot(mid![0], mid![2]);
+      // the wheels turned by the distance rolled, the same angle at any scale (distance and radius scale together)
+      if (v === 'base') base.spun = spun;
+      expect(spun).toBeGreaterThan(1);
+      expect(spun).toBeCloseTo(base.spun, 1);
       if (v === 'base') base.roll = d;
       expect(d).toBeCloseTo(base.roll * R, 3);
       expect(Math.hypot(...e.world.get('k')!.pos)).toBeLessThan(1e-6);

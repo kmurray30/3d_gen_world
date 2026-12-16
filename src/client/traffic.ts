@@ -24,6 +24,7 @@ import { defaultSprite, footprintRadius, renderHeight } from '../shared/engine/s
 import { structureRadius } from '../shared/structure/collide';
 import { resolveOverlap, supportAt, walkSurfaceAt } from '../shared/engine/place';
 import { makeRng } from '../shared/engine/math';
+import { turnWheels } from '../shared/engine/wheels';
 
 /** Vehicle words and how often each turns up. */
 export const TRAFFIC_WORDS: Array<[string, number]> = [
@@ -121,8 +122,6 @@ export interface TrafficCar {
   /** How long it has been waiting for the other lane to clear. */
   yieldWait: number;
   riders: Rider[];
-  wheels: boolean;
-  spinning: boolean;
   /** Seconds owed while far away (far cars move in coarse steps). */
   owed: number;
 }
@@ -403,7 +402,6 @@ export class Traffic {
     const c = this.cars[i];
     this.unhold(c);
     this.cars.splice(i, 1);
-    if (c.spinning) this.engine.operate(c.id, 'wheels', 'off');
     return c;
   }
 
@@ -422,7 +420,6 @@ export class Traffic {
   private drop(c: TrafficCar, i: number): void {
     this.unhold(c);
     this.cars.splice(i, 1);
-    if (c.spinning) this.engine.operate(c.id, 'wheels', 'off');
     if (c.riders.length) this.seated.set(c.id, c.riders);
     this.park(c.id);
   }
@@ -747,10 +744,8 @@ export class Traffic {
       if (h.past > c.hl - c.wb / 2 + 1) this.letGo(c, h);
     }
     this.place(c, dt);
-    if (c.wheels && c.v > 0.3 !== c.spinning) {
-      c.spinning = c.v > 0.3;
-      eng.operate(c.id, 'wheels', c.spinning ? 'on' : 'off');
-    }
+    // its wheels roll by the distance it went (engine/wheels.ts)
+    if (c.v > 0) turnWheels(eng.world, c.id, c.fig, c.v * dt, eng.world.get(c.id)?.scale ?? 1);
   }
 
   /** The ring of cars this one is in, each stopped for the next (nothing else will ever move first), or null. */
@@ -1278,8 +1273,6 @@ export class Traffic {
       pushIn: 0,
       yieldWait: 0,
       riders: [],
-      wheels: fig.parts.some((p) => p.mover?.kind === 'spin' && /^wheel/i.test(p.name)),
-      spinning: false,
       owed: 0,
     };
   }
