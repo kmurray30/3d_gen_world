@@ -1,0 +1,396 @@
+/**
+ * Sub-script tasks (design §3.8): `if`, `each`, `use` and `call` run their steps as a child script that the task
+ * advances in its own update. A child runs inside its parent's command: its claims never take an entity from its
+ * own command, the names it looks up go through its parent (up to a call's scope), and when it ends its `lost` set
+ * merges into the parent's. A child claims no channel itself and is not in `scheduler.scripts`, so `busy` still
+ * counts commands only. Cancelling the task cancels the child's running tasks, then runs the task's `fin` (a
+ * `use` lets go of its place), in a `finally`.
+ */
+import type { Vec3 } from '../types';
+import type { Engine } from './index';
+import type { Bound, Channel, Script, ScriptOwner, Task } from './scheduler';
+import type { StepOf } from '../program/schema';
+import { MAX_CALL_DEPTH, bindProgram } from '../program/bind';
+import { entitiesOf, evalCond, fitsAt, freeFor, itemExtents, pointOf, resolveRef, extentsOf, type Target } from '../program/rel';
+import { parseAnchorRef, partsOfKind, type FigAnchor } from '../figure/anchors';
+import { figureOfEntity, isSolidFigure } from './transform';
+import { footprintRadius } from './sizing';
+import { slotsOf } from './occupancy';
+import { lerpAngle } from './facing';
+import { easeInOut } from './math';
+
+/** The most members an `each` runs for (§3.9). */
+export const MAX_EACH = 8;
+
+abstract class SubScriptTask implements Task, ScriptOwner {
+  entity?: string;
+  channel?: Channel;
+  delay = 0;
+  started = false;
+  preempted = false;
+  protected child: Script | null = null;
+  /** Ended early (its actor taken, its place gone): the next update finishes it. */
+  protected ended = false;
+  constructor(
+    protected readonly engine: Engine,
+    protected readonly script: Script,
+  ) {}
+  abstract start(): boolean;
+  update(dt: number): boolean {
+    if (this.ended) return true;
+    if (!this.child) return this.idle();
+    if (this.engine.scheduler.advanceChild(this.child, dt)) {
+      this.child = null;
+      return this.next();
+    }
+    return false;
+  }
+  /** Its child ended: start another (each), or finish. */
+  protected next(): boolean {
+    this.fin();
+    return true;
+  }
+  /** No child running (a use waiting for its grant). */
+  protected idle(): boolean {
+    this.fin();
+    return true;
+  }
+  /** A child script for these steps, run inside this task's script. */
+  protected run(steps: StepOf<'if'>['then'], vars?: Array<[string, Bound]>): Script {
+    const c = this.engine.scheduler.child(this.script, steps, this);
+    for (const [k, v] of vars ?? []) c.vars.set(k, v);
+    this.child = c;
+    return c;
+  }
+  cancel(): void {
+    try {
+      if (this.child) this.engine.scheduler.cancelChild(this.child);
+      this.child = null;
+    } finally {
+      this.fin();
+    }
+  }
+  /** Another command took one of the entities a script inside this one acts on. */
+  lost(_entity: string): void {}
+  /** What it lets go of however it ends (finish, failure, removal, preemption). */
+  protected fin(): void {}
+}
+
+/** `if`: the condition is evaluated when the step starts; the chosen branch runs as the child. */
+export class IfTask extends SubScriptTask {
+  constructor(
+    engine: Engine,
+    script: Script,
+    private readonly step: StepOf<'if'>,
+  ) {
+    super(engine, script);
+  }
+  start(): boolean {
+    const branch = evalCond(this.engine, this.script, this.step.cond) ? this.step.then : (this.step.else ?? []);
+    if (!branch.length) return false;
+    this.run(branch);
+    return true;
+  }
+}
+
+/** `each`: the set is fixed when the step starts (at most 8 members); `do` runs once per member, in order. */
+export class EachTask extends SubScriptTask {
+  private members: Bound[] = [];
+  private i = 0;
+  constructor(
+    engine: Engine,
+    script: Script,
+    private readonly step: StepOf<'each'>,
+  ) {
+    super(engine, script);
+  }
+  start(): boolean {
+    const res = resolveRef(this.engine, this.script, this.step.in, 'set');
+    if (!res.ok) {
+      this.engine.warn(res.code, `each: ${res.msg}`);
+      return false;
+    }
+    const r = parseAnchorRef(this.step.in);
+    for (const t of res.targets) {
+      if (t.k === 'ent') this.members.push({ k: 'ent', ids: [t.id] });
+      else if (t.k === 'anchor') this.members.push({ k: 'anchor', ent: t.id, name: t.a.name });
+      else if (t.k === 'part') {
+        // a kind's parts, one group (a hat's parts are one) per member
+        const e = this.engine.world.get(t.id);
+        const fig = e ? figureOfEntity(e) : null;
+        const groups = fig && r?.kind && !r.sub ? partsOfKind(fig, r.kind, r.side) : [t.parts];
+        for (const g of groups) this.members.push({ k: 'part', ent: t.id, parts: g });
+      }
+    }
+    if (this.members.length > MAX_EACH) {
+      this.engine.warn('BUDGET_STEPS', `each over ${this.step.in} has ${this.members.length} members; it runs for the first ${MAX_EACH}`);
+      this.members.length = MAX_EACH;
+    }
+    if (!this.members.length) return false;
+    this.run(this.step.do, [[this.step.as, this.members[0]]]);
+    return true;
+  }
+  protected override next(): boolean {
+    if (++this.i >= this.members.length) return true;
+    this.run(this.step.do, [[this.step.as, this.members[this.i]]]);
+    return false;
+  }
+}
+
+/**
+ * `use` (§1.8, §3.5): reserve the place (for `for`, an arriving item, else the actor), approach it, align, run `do`,
+ * release. Reservations asked for in one tick are granted at its end in sorted holder id order; on NO_SLOT it
+ * runs `else`. A place on the actor itself, or a `for`, skips approach and align. If another command takes the
+ * actor (or the item), or either thing goes, the child is cancelled and the place let go in the same tick.
+ */
+export class UseTask extends SubScriptTask {
+  private holder = '';
+  private candidates: Array<{ id: string; a: FigAnchor }> = [];
+  private place: { id: string; a: FigAnchor } | null = null;
+  private waiting = false;
+  constructor(
+    engine: Engine,
+    script: Script,
+    private readonly step: StepOf<'use'>,
+    private readonly actor: string,
+  ) {
+    super(engine, script);
+  }
+  start(): boolean {
+    const e = this.engine;
+    if (!e.world.has(this.actor)) return false;
+    let item: string | null = null;
+    if (this.step.for !== undefined) {
+      const got = entitiesOf(e, this.script, this.step.for, true);
+      if ('error' in got || !got.ids.length || got.ids[0] === 'player') {
+        e.warn('error' in got ? got.error.code : 'EMPTY', `use: its "for" (${this.step.for}) is not there`);
+        return false;
+      }
+      item = got.ids[0];
+    }
+    this.holder = item ?? this.actor;
+    const res = resolveRef(e, this.script, this.step.at, 'place');
+    if (!res.ok) {
+      e.warn(res.code, `use: ${res.msg}`);
+      return this.orElse();
+    }
+    for (const t of res.targets) if (t.k === 'anchor') this.candidates.push({ id: t.id, a: t.a });
+    if (!this.candidates.length) {
+      e.warn('ANCHOR_MISSING', `use: nothing matches ${this.step.at}`);
+      return this.orElse();
+    }
+    this.waiting = true;
+    e.occupancy.request(this.holder, () => this.grant(item));
+    return true;
+  }
+  /** No place: run `else` (or finish). */
+  private orElse(): boolean {
+    if (!this.step.else?.length) return false;
+    this.run(this.step.else);
+    return true;
+  }
+  /** The tick's end: take the first free place that fits (only openings test the fit), or run `else`. */
+  private grant(item: string | null): void {
+    if (!this.waiting || this.ended) return;
+    this.waiting = false;
+    const e = this.engine;
+    const w = e.world;
+    if (!w.has(this.actor) || (item && !w.has(item))) {
+      this.ended = true;
+      return;
+    }
+    const thing = w.get(this.holder)!;
+    for (const c of this.candidates) {
+      const host = w.get(c.id);
+      if (!host || !freeFor(e, this.holder, c.id, c.a) || !fitsAt(e, thing, host, c.a)) continue;
+      if (e.occupancy.reserve(this.holder, c.id, c.a.name, slotsOf(c.a)) === null) continue;
+      this.place = c;
+      break;
+    }
+    if (!this.place) {
+      e.warn('NO_SLOT', `use: no free ${this.step.at} for ${this.holder}`);
+      if (this.step.else?.length) this.run(this.step.else);
+      else this.ended = true;
+      return;
+    }
+    const child = this.run(this.step.do, this.step.as ? [[this.step.as, { k: 'anchor', ent: this.place.id, name: this.place.a.name }]] : []);
+    // a place on the actor itself (a catch's own hand) or one held for an arriving item: no approach, no align
+    if (!item && this.place.id !== this.actor) child.running.push(new ApproachTask(e, this.actor, { k: 'anchor', id: this.place.id, a: this.place.a }));
+  }
+  override update(dt: number): boolean {
+    if (this.ended) {
+      this.fin();
+      return true;
+    }
+    if (this.waiting) return false;
+    const w = this.engine.world;
+    if (this.child && (!w.has(this.actor) || (this.place && !w.has(this.place.id)) || !w.has(this.holder))) {
+      // either thing went: stop, and let go of the place
+      this.cancel();
+      return true;
+    }
+    return super.update(dt);
+  }
+  override lost(entity: string): void {
+    if (entity !== this.actor && entity !== this.holder) return;
+    // another command took the actor: let go now, however deep this use runs (§1.8)
+    this.cancel();
+    this.waiting = false;
+    this.ended = true;
+  }
+  protected override fin(): void {
+    this.waiting = false;
+    if (this.place) this.engine.occupancy.release(this.holder, this.place.id, this.place.a.name);
+    this.place = null;
+  }
+}
+
+/**
+ * A `use`'s approach and align (§3.5): walk to 0.75 × the actor's reach out along the anchor's normal (from the
+ * nearest edge of its host's footprint when it has no normal or one within 45° of vertical), then turn to face it.
+ * It claims the actor's ground and facing channels, so another command's walk takes the actor (and the use lets
+ * go).
+ */
+class ApproachTask implements Task {
+  entity: string;
+  channel: Channel = 'xz';
+  claims: Array<{ entity: string; channel: Channel }>;
+  delay = 0;
+  started = false;
+  preempted = false;
+  private dest: Vec3 = [0, 0, 0];
+  private speed = 1.4;
+  private turn = -1;
+  private yaw0 = 0;
+  private yaw1 = 0;
+  constructor(
+    private readonly engine: Engine,
+    private readonly actor: string,
+    private readonly target: Target,
+  ) {
+    this.entity = actor;
+    this.claims = [{ entity: actor, channel: 'facing' }];
+  }
+  start(): boolean {
+    const w = this.engine.world;
+    const e = w.get(this.actor);
+    const p = pointOf(this.engine, this.target);
+    if (!e || !p || this.target.k === 'player') return false;
+    const host = w.get(this.target.id);
+    if (!host) return false;
+    const at = w.worldPos(e);
+    const reach = extentsOf(this.engine, { k: 'ent', id: e.id })?.reach ?? 0.5;
+    const n = p.n;
+    let x: number, z: number;
+    if (n && Math.abs(n[1]) < Math.SQRT1_2 && Math.hypot(n[0], n[2]) > 1e-6) {
+      const l = Math.hypot(n[0], n[2]);
+      x = p.at[0] + (n[0] / l) * 0.75 * reach;
+      z = p.at[2] + (n[2] / l) * 0.75 * reach;
+    } else {
+      const c = w.worldPos(host);
+      let dx = at[0] - c[0], dz = at[2] - c[2];
+      const l = Math.hypot(dx, dz);
+      if (l < 1e-6) [dx, dz] = [0, 1];
+      else [dx, dz] = [dx / l, dz / l];
+      const r = footprintRadius(host) + footprintRadius(e) * 0.5;
+      x = c[0] + dx * r;
+      z = c[2] + dz * r;
+    }
+    this.dest = [x, w.ground(x, z), z];
+    this.speed = e.kind === 'animal' ? 2.2 : 1.4;
+    const heading = (Math.atan2(p.at[0] - x, p.at[2] - z) * 180) / Math.PI;
+    const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
+    this.yaw1 = fig?.view === 'side' ? heading + 90 : heading;
+    if (Math.hypot(at[0] - x, at[2] - z) < 0.05) this.beginTurn(e.yaw ?? 0);
+    else w.detach(e.id);
+    return true;
+  }
+  private beginTurn(yaw: number): void {
+    this.turn = 0;
+    this.yaw0 = yaw;
+  }
+  update(dt: number): boolean {
+    const w = this.engine.world;
+    const e = w.get(this.actor);
+    if (!e) return true;
+    if (this.turn >= 0) {
+      this.turn += dt;
+      const k = Math.min(1, this.turn / 0.25);
+      e.yaw = lerpAngle(this.yaw0, this.yaw1, easeInOut(k));
+      e.flip = false;
+      return k >= 1;
+    }
+    const dx = this.dest[0] - e.pos[0], dz = this.dest[2] - e.pos[2];
+    const d = Math.hypot(dx, dz);
+    const step = this.speed * dt;
+    if (d <= step) {
+      e.pos = [...this.dest];
+      this.beginTurn(e.yaw ?? 0);
+      return false;
+    }
+    e.pos[0] += (dx / d) * step;
+    e.pos[2] += (dz / d) * step;
+    e.pos[1] = w.ground(e.pos[0], e.pos[2]);
+    const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
+    const heading = (Math.atan2(dx, dz) * 180) / Math.PI;
+    if (fig) e.yaw = fig.view === 'side' ? heading + 90 : heading;
+    return false;
+  }
+}
+
+/**
+ * `call` (§3.8): binds the callee when its step starts (so it sees things spawned earlier in the script) and runs it
+ * as the child, in a scope of its own. Depth is at most 4 (BUDGET_DEPTH); a verb already running further up is a
+ * cycle (BIND_FAILED); `prog` pins one program by hash.
+ */
+export class CallTask extends SubScriptTask {
+  constructor(
+    engine: Engine,
+    script: Script,
+    private readonly step: StepOf<'call'>,
+  ) {
+    super(engine, script);
+  }
+  start(): boolean {
+    const e = this.engine;
+    const verb = this.step.verb;
+    if (this.script.callDepth + 1 > MAX_CALL_DEPTH) {
+      e.warn('BUDGET_DEPTH', `call ${verb}: calls nest deeper than ${MAX_CALL_DEPTH}`);
+      return false;
+    }
+    for (let s: Script | null = this.script; s; s = s.parent) {
+      if (s.verb === verb) {
+        e.warn('BIND_FAILED', `call ${verb}: ${verb} is already running (a cycle)`);
+        return false;
+      }
+    }
+    const roles: Record<string, string[]> = {};
+    const hints: Record<string, string> = {};
+    for (const [role, value] of Object.entries(this.step.roles)) {
+      const [name, hint] = value.split('.');
+      const b = this.script.lookup(name);
+      const ids = b?.k === 'ent' ? b.ids.filter((id) => e.world.has(id)) : b ? [] : name === 'player' ? ['player'] : e.world.has(name) ? [name] : [];
+      if (!ids.length) {
+        e.warn('BIND_FAILED', `call ${verb}: role ${role} names "${name}", which is not there`);
+        return false;
+      }
+      roles[role] = ids;
+      if (hint) hints[role] = hint;
+    }
+    const prog = this.step.prog ? e.programs.byHash(this.step.prog) : e.programs.choose(e, verb, roles);
+    if (!prog || prog.verb !== verb) {
+      e.warn('BIND_FAILED', this.step.prog ? `call ${verb}: no program ${this.step.prog}` : `call ${verb}: no ${verb} program binds these roles`);
+      return false;
+    }
+    const bound = bindProgram(e, prog, roles, { strict: false, hints, label: `call ${verb}` });
+    if (!bound) return false;
+    const child = this.run(bound.steps, [...bound.vars]);
+    child.scope = true;
+    child.cls = prog.class;
+    child.verb = prog.verb;
+    return true;
+  }
+}
+
+/** The extents of a thing for a use's fit test (re-exported for tests). */
+export const _test = { itemExtents };
