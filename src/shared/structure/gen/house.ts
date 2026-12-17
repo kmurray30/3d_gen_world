@@ -135,7 +135,49 @@ export function houseBody(b: Parts, p: HouseParams, ox = 0, oz = 0): { H: number
     const roof = b.roof(ox, roofY, oz, 'hip', p.w + OVERHANG * 2, (Math.min(hw, hd) + OVERHANG) * p.pitch, p.d + OVERHANG * 2, p.roofMat, p.roofColor, named);
     if (p.chimney) chimney(b, roof, ox + hw * 0.4, oz - hd * 0.2, roofY);
   }
+  interior(b, p, ox, oz, H);
   return { H, roofY };
+}
+
+/** Plaster for ceilings and the undersides of floors: what a room looks up at, not roof tiles. */
+const CEILING = '#f3eee4';
+
+/**
+ * The inside: a plaster ceiling under the roof (the room's top, not the underside of the tiles), and on every
+ * upper storey a floor, with a stair up to it along the back wall through a hole in that floor, so each storey's
+ * windows look into a room and every room can be reached. Solid things are solid (docs/universal-rules.md row 12).
+ */
+function interior(b: Parts, p: HouseParams, ox: number, oz: number, H: number): void {
+  const t = WALL_T;
+  const iw = p.w - 2 * t;
+  const id = p.d - 2 * t;
+  const slab = 0.12;
+  // the ceiling of the top storey (a flat roof's slab is its own ceiling, but plaster all the same)
+  b.box(ox, H - (p.roof === 'flat' ? 0.04 : 0.17), oz, iw, 0.04, id, 'plaster', CEILING, { noInk: true, ghost: true });
+  if (p.stories < 2) return;
+  // a straight stair along the back wall, rising toward +x, as long as fits
+  const stairW = 0.9;
+  const run = Math.max(1.6, Math.min(3.8, iw - 1.2));
+  const x0 = ox - iw / 2 + 0.3;
+  const zs = oz - id / 2 + stairW / 2 + 0.02;
+  for (let s = 1; s < p.stories; s++) {
+    const y = s * p.floorH;
+    const base = y - p.floorH;
+    b.stairs(x0 + run / 2, base, zs, stairW, p.floorH, run, Math.round(p.floorH / 0.18), 'plank', '#b8875a', { rot: 90 });
+    // the floor above, round the hole the stair comes up through (the hole is over its top half)
+    const holeX0 = x0 + run * 0.35;
+    const holeX1 = x0 + run;
+    const zBack = oz - id / 2;
+    const zHole = zBack + stairW + 0.04;
+    const zFront = oz + id / 2;
+    b.box(ox, y - slab, (zHole + zFront) / 2, iw, slab, zFront - zHole, 'plank', '#c9a36a', { noInk: true });
+    const left = holeX0 - (ox - iw / 2);
+    if (left > 0.05) b.box(ox - iw / 2 + left / 2, y - slab, (zBack + zHole) / 2, left, slab, zHole - zBack, 'plank', '#c9a36a', { noInk: true });
+    const right = ox + iw / 2 - holeX1;
+    if (right > 0.05) b.box(holeX1 + right / 2, y - slab, (zBack + zHole) / 2, right, slab, zHole - zBack, 'plank', '#c9a36a', { noInk: true });
+    // the floor's underside is the ceiling of the storey below
+    b.box(ox, y - slab - 0.02, (zHole + zFront) / 2, iw, 0.02, zFront - zHole, 'plaster', CEILING, { noInk: true, ghost: true });
+  }
 }
 
 function window(b: Parts, x: number, y: number, z: number, rot: number, h: number, trim: string, shutter?: string): void {

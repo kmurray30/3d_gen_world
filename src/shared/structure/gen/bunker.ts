@@ -70,6 +70,8 @@ export function bunker(params: Partial<BunkerParams>, _ctx: GenContext, decals: 
         b.box(L.x + s * (hw + 0.02), L.y + 1.7, z, 0.08, 0.3, 0.9, 'flat', '#3b3f44', { ghost: true, noInk: true });
       }
     }
+    // a floor inside (the ground level's would otherwise be bare earth; the upper ones stand on a patio)
+    if (i === 0) b.box(L.x, L.y, L.z, L.w - 2 * t, 0.06, L.d - 2 * t, 'concrete', dark, { noInk: true });
     // roof slab = the patio of this level
     b.box(L.x, top, L.z, L.w + 0.5, SLAB, L.d + 0.5, 'concrete', dark);
     const patioY = top + SLAB;
