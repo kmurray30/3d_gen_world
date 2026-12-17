@@ -118,6 +118,11 @@ export function bindPoseHost(e: object, host: PoseHost): void {
   hosts.set(e, host);
 }
 
+/** The world an entity was tied to (bindPoseHost), if any. */
+export function poseHostOf(e: object): PoseHost | undefined {
+  return hosts.get(e);
+}
+
 /** A clip's time in seconds for its phase. */
 export function clipTime(fig: Figure, clip: ClipState): number {
   return clip.phase * clipDuration(fig, clip.name);

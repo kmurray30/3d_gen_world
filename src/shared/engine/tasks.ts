@@ -1154,6 +1154,43 @@ function operateTask(action: OperateAction, engine: Engine): Task {
   );
 }
 
+/** Says in a `par` beside a motion of the speaker's own (a wave and "Hi there!"): no beat. */
+const MOVING_SAYS = new WeakSet<Step2>();
+/** Ops that move their `id` (or, for a call or a use, the roles they name). */
+const MOVES = new Set<Step2['op']>(['anim', 'reach', 'pose', 'move', 'operate', 'use', 'call', 'attach', 'detach', 'drop', 'remove', 'spawn']);
+
+/** Whether a step among `list` (but `not`) moves `id`. */
+function movesIn(list: readonly Step2[], id: string, not?: Step2): boolean {
+  return list.some((s) => {
+    if (s === not) return false;
+    if (s.op === 'par') return movesIn(s.do, id);
+    if (!MOVES.has(s.op)) return s.op === 'set' && s.id === id && (s.tilt !== undefined || s.scale !== undefined);
+    if (s.op === 'call') return Object.values(s.roles).includes(id);
+    return 'id' in s && s.id === id;
+  });
+}
+
+/**
+ * Show, don't tell (design §8.4): a line said by a thing that is doing nothing else just then comes with a beat of
+ * its body, so nobody only talks: a person nods (shakes their head at a "no", "won't" or "can't"), a creature hops
+ * and a thing bounces. Nothing when it is already moving (a gesture, a walk, a reach held, a hop) or hidden.
+ */
+function beatTask(engine: Engine, script: Script, id: string, text: string, delay: number): Task | null {
+  const e = engine.world.get(id);
+  if (!e || e.hidden || e.structure || e.id === engine.world.player.held) return null;
+  const tr = engine.world.transient.get(id);
+  if (tr && (tr.gesture || tr.clip || tr.ik || tr.ofs[1] !== 0 || tr.sq !== 1)) return null;
+  // never taken from another command (it would lose the speaker), nor from a step of this one still going
+  for (const ch of ['gesture', 'xz', 'y', 'tilt', 'facing'] as const) if (engine.scheduler.isClaimed(id, ch)) return null;
+  if (script.running.some((t) => t.entity === id)) return null;
+  const fig = figureOfEntity(e);
+  const no = /\b(no|not|won't|can't|don't|too)\b/i.test(text);
+  let name: AnimAction['name'];
+  if (fig?.rig === 'biped' && clipForGesture(fig, no ? 'shake_head' : 'nod')) name = no ? 'shake_head' : 'nod';
+  else name = e.kind === 'animal' || e.kind === 'human' || e.kind === 'humanoid' ? 'hop' : 'bounce';
+  return animTask({ op: 'anim', id, name, ...(delay ? { delay } : {}) }, engine);
+}
+
 function sayTask(action: SayAction, engine: Engine): Task {
   const dur = action.dur ?? 2.5;
   return new Tween(
@@ -2454,6 +2491,8 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
   const actKeep = root.id.startsWith('act_');
   switch (step.op) {
     case 'par':
+      // a line said beside a motion of the speaker's own needs no beat of its body (below)
+      for (const s of step.do) if (s.op === 'say' && s.id && movesIn(step.do, s.id, s)) MOVING_SAYS.add(s);
       return step.do.flatMap((s) => makeTasks2(s, script, engine));
     case 'spawn':
       return [new Spawn2Task(step, script, engine)];
@@ -2541,7 +2580,16 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
       // the player's own line (a talk turn, shared/talk.ts): the server makes a model's say by the player narration,
       // so only the client's own step names them here
       if (step.id === 'player') return [sayTask({ ...base, id: 'player' }, engine)];
-      return each(step.id, 'say', (id) => sayTask({ ...base, id }, engine));
+      // the step a script is beginning: a top-level par is split by the scheduler, so its says are checked here
+      const cur = script.steps[script.cursor - 1];
+      const beside = cur?.op === 'par' && (cur.do as Step2[]).includes(step) ? (cur.do as Step2[]) : null;
+      // no beat for a line too short to take it (it would hold the step up) or one said beside a motion of its own
+      const beat = (step.dur ?? 2.5) >= 0.8 && !MOVING_SAYS.has(step) && !(beside && movesIn(beside, step.id, step));
+      return each(step.id, 'say', (id) => {
+        const say = sayTask({ ...base, id }, engine);
+        const b = beat ? beatTask(engine, script, id, step.text, step.delay ?? 0) : null;
+        return b ? [say, b] : say;
+      });
     }
     case 'effect': {
       const base = { op: 'effect' as const, name: step.name, ...(step.dur !== undefined ? { dur: step.dur } : {}), ...(step.loop !== undefined ? { loop: step.loop } : {}), ...(step.delay ? { delay: step.delay } : {}) };

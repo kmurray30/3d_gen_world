@@ -500,6 +500,9 @@ export function bindProgram(engine: Engine, raw: unknown, roles: Record<string, 
  * The programs the engine knows by verb (the verb library: shared programs, built in or cached). When several share
  * a verb, the first whose needs bind wins, rig-restricted before general (§3.6).
  */
+/** Programs as parsed, and their hashes, by the object added. */
+const PARSED = new WeakMap<Program, { p: Program; h: string }>();
+
 export class ProgramLibrary {
   private readonly verbs = new Map<string, Program[]>();
   private readonly hashes = new Map<string, Program>();
@@ -512,8 +515,11 @@ export class ProgramLibrary {
 
   /** Add a program (parsed loudly); returns its hash. Adding one the library has already is a no-op. */
   add(raw: Program): string {
-    const p = ProgramSchema.parse(raw);
-    const h = programHash(p);
+    // every engine starts with the same library objects: each is parsed and hashed once (they are never changed)
+    let got = PARSED.get(raw);
+    if (!got) PARSED.set(raw, (got = { p: ProgramSchema.parse(raw), h: '' }));
+    const p = got.p;
+    const h = (got.h ||= programHash(p));
     if (this.hashes.has(h)) return h;
     const list = this.verbs.get(p.verb) ?? [];
     list.push(p);

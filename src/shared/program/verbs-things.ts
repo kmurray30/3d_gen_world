@@ -705,7 +705,15 @@ export const EXTINGUISH: Program = {
           ],
         },
       ],
-      else: [{ op: 'say', id: 'self', text: 'Fire! Someone bring water!', dur: 1.5 }],
+      // too big to stamp out: they shout for water, hands round the mouth (a creature with no hands jumps about)
+      else: [
+        {
+          op: 'if',
+          cond: { has: 'self', anchor: 'hand:r' },
+          then: [{ op: 'par', do: [{ op: 'anim', id: 'self', name: 'shout' }, { op: 'say', id: 'self', text: 'Fire! Someone bring water!', dur: 1.5 }] }],
+          else: [{ op: 'par', do: [{ op: 'anim', id: 'self', name: 'hop', times: 2 }, { op: 'say', id: 'self', text: 'Fire! Someone bring water!', dur: 1.5 }] }],
+        },
+      ],
     },
   ],
 };

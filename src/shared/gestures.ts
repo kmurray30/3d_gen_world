@@ -44,6 +44,9 @@ export const GESTURE_SECONDS = {
   breathe: 2.6,
   flutter: 1.6,
   salute: 1.8,
+  // reading what is held up, and shouting with hands round the mouth (people only)
+  read: 2.6,
+  shout: 1.6,
 } as const;
 
 export type Gesture = keyof typeof GESTURE_SECONDS;

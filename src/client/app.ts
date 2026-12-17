@@ -405,7 +405,12 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       if (ev.clip) scene.react(ev.id, ev.clip);
     }
     // gestures and whole-body moves from scripts and acts: code-drawn figures act them out with a clip
-    else if (ev.type === 'anim') scene.gesture(ev.id, ev.name);
+    else if (ev.type === 'anim') {
+      scene.gesture(ev.id, ev.name);
+      // in first person the player's own body is not drawn: a nod, a stomp or a spin of theirs dips the view
+      // instead (their hands, when they do something, are drawn in it: scene.ts updateHands)
+      if (ev.id === PLAYER_BODY && rig.mode === 'first') scene.bodyBeat = 1;
+    }
     else if (ev.type === 'sky') refreshViewLabels();
   });
   if (new URLSearchParams(location.search).get('dev') === '1') {

@@ -465,7 +465,22 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
     }
     // words to read
     if (engine.props(thing)?.mat === 'paper' && has(engine, thing, 'holdable')) {
-      cands.push({ ...steps(`Read ${tName}`, [{ op: 'say', id: 'player', text: READS[thing.word] ?? 'Hmm... nothing much to read.', dur: 3.5 }]), score: 0.58 });
+      // they pick it up and hold it up before their eyes, the head following the lines, and keep it
+      const text = READS[thing.word] ?? 'Hmm... nothing much to read.';
+      cands.push({
+        ...steps(`Read ${tName}`, [
+          call('pick_up', { self: 'player', item: t }),
+          {
+            op: 'par',
+            do: [
+              { op: 'reach', id: 'player', limb: 'handR', to: 'player@mouth', off: [0, 0, { v: 0.2, u: 'h', of: 'player' }], hold: 3 },
+              { op: 'anim', id: 'player', name: 'read' },
+              { op: 'say', id: 'player', text, dur: 3.5 },
+            ],
+          },
+        ]),
+        score: 0.58,
+      });
     }
   }
 
