@@ -59,6 +59,7 @@ function goTo(verb: 'walk' | 'run'): Program {
     class: 'shared',
     verb,
     roles: { self: { anchors: ['foot'] }, target: {} },
+    pre: [{ standing: 'self' }],
     steps: [{ op: 'move', id: 'self', to: { rel: 'near', of: 'target', dist: 'touch' }, speed: verb, style: 'walk' }],
   };
 }
@@ -171,6 +172,7 @@ export const DANCE: Program = {
   class: 'shared',
   verb: 'dance',
   roles: { self: { rig: ['biped'] } },
+  pre: [{ standing: 'self' }],
   steps: [
     { op: 'anim', id: 'self', name: 'dance', times: 2 },
     { op: 'anim', id: 'self', name: 'spin' },

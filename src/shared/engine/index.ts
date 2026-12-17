@@ -30,8 +30,10 @@ import { turnWheels } from './wheels';
 import { Rules } from './rules';
 import { Kernel } from '../sim/kernel';
 import { Idle } from './idle';
+import { Agenda } from './agenda';
 import { yawFacing } from './facing';
 import { YawTask } from './tasks';
+import { CallTask } from './subscript';
 import { resolvePlayerCollisions, resolvePlayerVsStructures, type Bump } from './collide';
 import { structureRadius } from '../structure/collide';
 import { seatOnTerrain, structureEntity, yawToward } from '../structure/entity';
@@ -67,7 +69,10 @@ export type EngineEventBody =
    *  point. For traces and sounds; the renderer reads the pose itself. */
   | { type: 'reach'; id: string; hand: string; to?: string }
   /** Something could not be done as written: a coded warning (codes.ts). */
-  | { type: 'warn'; code: WarnCode; msg: string };
+  | { type: 'warn'; code: WarnCode; msg: string }
+  /** A verb's precondition could not be made to hold (engine/plan.ts): who, what, with what, and what they said.
+   *  The client may ask the model for a repair (client/app/repair.ts). */
+  | { type: 'planFail'; cmd: string; actor: string; verb: string; roles: Record<string, string>; reason: string };
 
 /** Every event carries its cause: the command, entity and verb that led to it (§2.4). */
 export type EngineEvent = EngineEventBody & { cause: Cause };
@@ -105,6 +110,8 @@ export class Engine {
   /** Heat, water and cold (design §2.3): 10 Hz, every third logic step. */
   readonly kernel: Kernel;
   readonly idle: Idle;
+  /** Actors' lasting goals, and the world's clock (agenda.ts). */
+  readonly agenda: Agenda;
   time = 0;
   /** Run logic in fixed 1/30 s steps, however long frames are (`advance`): the server, the validation harness and
    *  tests do; while off, `update(dt)` runs one step of the frame's own length (the client, until the end of 1c). */
@@ -165,16 +172,22 @@ export class Engine {
       if (!script.id.startsWith('idle_') && !script.id.startsWith('rule_')) {
         let target: string | undefined;
         if (script.lang === 1) target = (action as { id?: string }).id;
-        else if (script.root.streamed) {
-          // a typed command's step names its things by id, or by a name it bound
-          const ref = (action as { id?: string }).id;
+        else if (script.root.streamed && script.callDepth === 0) {
+          // a typed command's step names its things by id, or by a name it bound; a call, by its self
+          const st = action as Step2;
+          const ref = st.op === 'call' ? st.roles.self : (action as { id?: string }).id;
           const b = ref ? script.lookup(ref) : undefined;
           target = b?.k === 'ent' ? b.ids[0] : ref;
         } else {
           const self = script.lookup('self');
           target = self?.k === 'ent' ? self.ids[0] : undefined;
         }
-        if (target) this.idle.lastScripted.set(target, this.time);
+        if (target) {
+          this.idle.lastScripted.set(target, this.time);
+          let set = this.involved.get(target);
+          if (!set) this.involved.set(target, (set = new Set()));
+          set.add(script.root.id);
+        }
       }
       // the player's body does things from where it stands: a walk up to something is not walked (body.ts)
       if (script.lang === 2 && (action as Step2).op === 'move' && this.bodyStays(action as Extract<Step2, { op: 'move' }>, script)) return [];
@@ -183,6 +196,7 @@ export class Engine {
     this.rules = new Rules(this);
     this.kernel = new Kernel(this);
     this.idle = new Idle(this);
+    this.agenda = new Agenda(this);
   }
 
   /** Turn an entity's paper to a yaw (degrees) over a moment, optionally hopping while it turns. */
@@ -526,7 +540,12 @@ export class Engine {
     s.verb = bound.prog.verb;
     s.t0 = this.time;
     for (const [k, v] of bound.vars) s.vars.set(k, v);
-    for (const st of [...bound.setup, ...bound.steps]) this.scheduler.append(s, st);
+    if (bound.prog.pre?.length) {
+      // a program with preconditions runs as a call of it, so they are planned first (plan.ts); its setup first
+      for (const st of bound.setup) this.scheduler.append(s, st);
+      s.running.push(new CallTask(this, s, { op: 'call', verb: bound.prog.verb, roles: {} }, { ...bound, setup: [] }));
+      s.verb = undefined;
+    } else for (const st of [...bound.setup, ...bound.steps]) this.scheduler.append(s, st);
     this.scheduler.seal(s);
     return s;
   }
@@ -950,6 +969,7 @@ export class Engine {
     this.world.grid.invalidate();
     this.time += dt;
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
+    this.agenda.tick(dt);
     this.rideState = rideStep(this, this.rideState, this.steering, dt);
     this.driveBody();
     this.carry();
@@ -1112,7 +1132,31 @@ export class Engine {
   setSky(time: TimeOfDay): void {
     this.record({ type: 'sky', time });
     this.world.sky = time;
+    this.agenda.skyChanged(time);
     this.emit({ type: 'sky', time });
+  }
+
+  /** A run of a goal (agenda.ts): steps like a typed command's, by the actor, not an input (the agenda starts it
+   *  at the same tick in a replay). It knows the names the giving command bound. */
+  openGoal(sid: string, who: string, cmd: string, names?: Record<string, string[]>): Script {
+    const s = this.scheduler.start(sid);
+    s.cause = this.causeFor(s.id, { cmd, actor: who, verb: 'goal' });
+    s.lang = 2;
+    s.streamed = true;
+    s.cls = 'thing';
+    s.verb = 'goal';
+    s.t0 = this.time;
+    if (names) {
+      const made = new Set<string>();
+      for (const [k, ids] of Object.entries(names)) {
+        const live = ids.filter((id) => this.world.has(id));
+        if (!live.length) continue;
+        s.vars.set(k, { k: 'ent', ids: live });
+        made.add(k);
+      }
+      this.streamMade.set(s, made);
+    }
+    return s;
   }
 
   /** Streaming entry points: open (a typed command gives its text), append steps as they arrive, seal when the
@@ -1171,6 +1215,8 @@ export class Engine {
       needs[id] = {};
     }
     for (const r of madeRefs(st)) made.add(r);
+    // a call naming a world id that is not there (the cheese that was eaten) still runs: its actor asks after it
+    if (st.op === 'call') for (const v of Object.values(st.roles)) if (/_[0-9]+$/.test(v) && !this.world.has(v) && !made.has(v)) made.add(v);
     const bound = this.withCause(script.cause, () =>
       bindProgram(this, { v: 2, class: 'thing', verb: 'command', roles: needs, steps: [st] }, roles, { streamed: true, names: made, label: `${script.id} step ${script.steps.length + 1}` }),
     );
@@ -1249,6 +1295,7 @@ export class Engine {
     this.reserved.clear();
     this.actScripts.clear();
     this.actRefs.clear();
+    this.involved.clear();
     for (const t of this.world.transient.values()) {
       t.ofs = [0, 0, 0];
       t.sq = 1;
@@ -1443,6 +1490,26 @@ export class Engine {
     if (goes) this.travels.add(script.root.id);
     return !goes;
   }
+
+  /** Whether `id` is free of every command and goal but `except` (a command's id): nothing it started involves it
+   *  that still runs. Commands are tracked by the steps that named the thing as what acts (agenda.ts). */
+  actorIdle(id: string, except?: string): boolean {
+    const set = this.involved.get(id);
+    if (!set) return true;
+    for (const sid of [...set]) {
+      const s = this.scheduler.scripts.get(sid);
+      if (!s || s.finished) set.delete(sid);
+    }
+    if (!set.size) this.involved.delete(id);
+    for (const sid of set) if (sid !== except) return false;
+    return true;
+  }
+  /** Who is busy with a command or a goal now, in id order. */
+  busyActors(): string[] {
+    return [...this.involved.keys()].filter((id) => this.world.has(id) && !this.actorIdle(id)).sort();
+  }
+  /** The commands and goals (root script ids) each thing is acting in. */
+  readonly involved = new Map<string, Set<string>>();
 
   /** Who plays the player for a program's needs: their body, else a person like the one they would get (the action
    *  buttons ask whether "sit on the chair" would run before there is a body). */

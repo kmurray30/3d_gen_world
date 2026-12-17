@@ -35,6 +35,7 @@ const app = createApp({
   auth: { passcode: env.passcode, ownerPasscode: env.ownerPasscode, secret: env.cookieSecret, secure: env.isProd },
   dailyCap: env.dailyCommandCap,
   log: !env.isProd || process.env.LOG_REQUESTS === '1',
+  repair: env.repairLlm,
   classifier,
   avatarWord: env.avatarWord,
   prebuildTown: true,

@@ -4,7 +4,7 @@
  * offsets to 1 mm, scale and opacity to 1e-4, then the word, state, effects, attachment and the rest of what
  * a player could see differ. Digests are only compared on one engine build (any clip or rule change rightly
  * changes them), so the build's id leads the digest. A turn to fit an opening (`rot`) counts to 0.01°; meters
- * and occupancy join when they exist.
+ * and occupancy join when they exist. Actors' goals join while there are any, with the clock (agenda.ts).
  */
 import type { Entity, World } from '../types';
 import type { WorldModel } from './world';
@@ -85,6 +85,16 @@ export function digest(world: WorldModel | World, build = ENGINE_BUILD): string 
   f.str(build);
   f.num(list.length, 1);
   for (const e of list) entity(f, e);
+  // actors' goals and, while there are any, the clock they keep time by (agenda.ts)
+  const agenda = (world as World).agenda ?? [];
+  if (agenda.length) {
+    f.str('agenda');
+    f.num((world as World).clock, 1);
+    for (const g of agenda) {
+      f.str(`${g.id}:${g.who}:${g.state}:${g.runs}:${g.resume ? 'r' : '-'}`);
+      f.num(g.due, 1);
+    }
+  }
   return `${build}:${(f.h >>> 0).toString(16).padStart(8, '0')}`;
 }
 

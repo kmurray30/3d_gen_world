@@ -104,6 +104,19 @@ export type Cond =
   | { cmp: [Len, Cmp, Len] }
   | { near: [string, string]; within: Rel }
   | { chance: number }
+  /** A hand free for `for` (or for anything): the working hand empty, both for a thing carried in both arms
+   *  (engine/hands.ts). */
+  | { handfree: string; for?: string }
+  /** On its own feet: not sitting, lying, riding or knocked out. */
+  | { standing: string }
+  /** Riding something (on a horse, a scooter, in a car's seat). */
+  | { mounted: string }
+  /** An openable thing is open (its primary door or lid); one with nothing to open is. */
+  | { open: string }
+  /** Not shut in anything: not inside a closed refrigerator, microwave or box. */
+  | { loose: string }
+  /** No command or goal but the one asking has it busy. */
+  | { idle: string }
   | { not: Cond }
   | { all: Cond[] }
   | { any: Cond[] };
@@ -123,6 +136,12 @@ export const CondSchema: z.ZodType<Cond> = z.lazy(() =>
     z.object({ cmp: z.tuple([LenSchema, z.enum(['<', '<=', '>', '>=']), LenSchema]) }).strict(),
     z.object({ near: z.tuple([Role, Role]), within: RelSchema }).strict(),
     z.object({ chance: z.number().min(0).max(1) }).strict(),
+    z.object({ handfree: Role, for: Role.optional() }).strict(),
+    z.object({ standing: Role }).strict(),
+    z.object({ mounted: Role }).strict(),
+    z.object({ open: Role }).strict(),
+    z.object({ loose: Role }).strict(),
+    z.object({ idle: Role }).strict(),
     z.object({ not: CondSchema }).strict(),
     z.object({ all: z.array(CondSchema).min(1).max(8) }).strict(),
     z.object({ any: z.array(CondSchema).min(1).max(8) }).strict(),
@@ -185,6 +204,33 @@ export const PICK_BY = ['nearest', 'farthest', 'free', 'primary'] as const;
 type V = { delay?: number };
 type Sv = string | number | boolean;
 
+/** A clock time a goal names: "HH:MM" (24 hours) or a part of the day. */
+export const DAY_TIMES = { midnight: 0, dawn: 6 * 60, morning: 8 * 60, noon: 12 * 60, afternoon: 15 * 60, sunset: 18 * 60, evening: 19 * 60, dusk: 19 * 60, night: 22 * 60 } as const;
+export const CLOCK_TIME = /^(?:[01]?[0-9]|2[0-3]):[0-5][0-9]$/;
+
+/**
+ * A goal for an actor's agenda (design "As built (chains, preconditions and agendas)"; streamed commands only): its
+ * `do` steps run, as a command of their own, when its triggers hold: `when` a condition comes true, `at` a time of
+ * the world's clock, `every` day (at `at`) or every so many seconds, `after` another actor (or the same one) is done
+ * with what it is doing, `follows` another goal (by name) has run; `until` a condition comes true it repeats, and
+ * then stops. `times` caps the runs. Player commands come first, then goals, then idle life. `stop` drops the
+ * actor's goals (the named one only, with `name`).
+ */
+export type Goal2 = {
+  op: 'goal';
+  id: string;
+  do?: Step2[];
+  name?: string;
+  when?: Cond;
+  at?: string;
+  every?: 'day' | number;
+  until?: Cond;
+  after?: string;
+  follows?: string;
+  times?: number;
+  stop?: true;
+};
+
 export type Step2 =
   | ({ op: 'spawn'; ref: string; word: string; alt?: string[]; at: Place2; face?: string; scale?: number } & V)
   | ({ op: 'move'; id: string; to?: Place2; by?: Len3; speed?: (typeof SPEED)[number]; dur?: number; style?: 'walk' | 'hop' | 'slide' | 'fly' | 'arc'; face?: string } & V)
@@ -210,7 +256,8 @@ export type Step2 =
   | ({ op: 'roll'; id: string; by?: Len; to?: Place2; speed?: (typeof SPEED)[number] } & V)
   | ({ op: 'emit'; id: string; event: SimEventName; at?: string; temp?: number; power?: number; dur?: number } & V)
   | { op: 'use'; id: string; at: string; as?: string; for?: string; do: Step2[]; else?: Step2[] }
-  | { op: 'call'; verb: string; roles: Record<string, string>; prog?: string };
+  | { op: 'call'; verb: string; roles: Record<string, string>; prog?: string }
+  | Goal2;
 export type Op2 = Step2['op'];
 export type StepOf<O extends Op2> = Extract<Step2, { op: O }>;
 
@@ -296,6 +343,23 @@ export const Step2Schema: z.ZodType<Step2> = z.lazy(() =>
     z.object({ op: z.literal('emit'), id: Id, event: z.enum(EVENTS), at: Ref.optional(), temp: T.min(-80).max(1200).optional(), power: T.min(0).max(10).optional(), dur: Sec.optional(), delay }).strict(),
     z.object({ op: z.literal('use'), id: Id, at: Ref, as: Name.optional(), for: Id.optional(), do: z.array(Step2Schema).min(1).max(40), else: z.array(Step2Schema).max(20).optional() }).strict(),
     z.object({ op: z.literal('call'), verb: Name, roles: z.record(Name, RoleValue), prog: z.string().regex(/^[0-9a-f]{16}$/).optional() }).strict(),
+    z
+      .object({
+        op: z.literal('goal'),
+        id: Id,
+        do: z.array(Step2Schema).min(1).max(16).optional(),
+        name: Name.optional(),
+        when: CondSchema.optional(),
+        at: z.union([z.string().regex(CLOCK_TIME), z.enum(Object.keys(DAY_TIMES) as [keyof typeof DAY_TIMES, ...Array<keyof typeof DAY_TIMES>])]).optional(),
+        every: z.union([z.literal('day'), T.min(2).max(3600)]).optional(),
+        until: CondSchema.optional(),
+        after: Id.optional(),
+        follows: Name.optional(),
+        times: T.int().min(1).max(50).optional(),
+        stop: z.literal(true).optional(),
+      })
+      .strict()
+      .refine((g) => !!g.do !== !!g.stop, 'a goal has steps to do, or stop: true'),
   ]),
 ) as unknown as z.ZodType<Step2>;
 
@@ -307,6 +371,10 @@ export interface Program {
   verb: string;
   roles: Record<string, Need>;
   setup?: Step2[];
+  /** Preconditions (design "As built (chains, preconditions and agendas)"): what must hold before its steps run.
+   *  When a `call` starts, the engine's planner makes each hold that does not (engine/plan.ts): it picks a thing
+   *  up, frees a hand, opens what it is shut in, stands up, gets off; or the actor says why it cannot. */
+  pre?: Cond[];
   steps: Step2[];
   note?: string;
 }
@@ -317,6 +385,7 @@ export const ProgramSchema: z.ZodType<Program> = z
     verb: z.string().regex(/^[a-z][a-z0-9_]{1,31}$/),
     roles: RolesSchema,
     setup: z.array(Step2Schema).max(12).optional(),
+    pre: z.array(CondSchema).min(1).max(6).optional(),
     steps: z.array(Step2Schema).min(1).max(40),
     note: z.string().max(200).optional(),
   })
@@ -328,4 +397,4 @@ export function programHash(p: Program): string {
 }
 
 /** The ops only streamed commands may use (§3.10). */
-export const STREAMED_ONLY: ReadonlySet<Op2> = new Set<Op2>(['build', 'sky']);
+export const STREAMED_ONLY: ReadonlySet<Op2> = new Set<Op2>(['build', 'sky', 'goal']);

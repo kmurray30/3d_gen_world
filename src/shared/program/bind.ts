@@ -140,7 +140,14 @@ export function condRefs(c: Cond, out: RefUse[] = []): RefUse[] {
   else if ('near' in c) {
     out.push({ ref: c.near[0], cls: 'entity' }, { ref: c.near[1], cls: 'entity' });
     relRefs(c.within, out);
-  }
+  } else if ('handfree' in c) {
+    out.push({ ref: c.handfree, cls: 'entity' });
+    if (c.for !== undefined) out.push({ ref: c.for, cls: 'entity' });
+  } else if ('standing' in c) out.push({ ref: c.standing, cls: 'entity' });
+  else if ('mounted' in c) out.push({ ref: c.mounted, cls: 'entity' });
+  else if ('open' in c) out.push({ ref: c.open, cls: 'entity' });
+  else if ('loose' in c) out.push({ ref: c.loose, cls: 'entity' });
+  else if ('idle' in c) out.push({ ref: c.idle, cls: 'entity' });
   return out;
 }
 
@@ -247,6 +254,12 @@ export function stepRefs(s: Step2): RefUse[] {
     case 'build':
       placeRefs(s.at, out);
       break;
+    case 'goal':
+      id(s.id);
+      if (s.when) condRefs(s.when, out);
+      if (s.until) condRefs(s.until, out);
+      ent(s.after);
+      break;
   }
   return out;
 }
@@ -267,6 +280,8 @@ function childLists(s: Step2): Array<{ key: 'do' | 'then' | 'else'; steps: Step2
         { key: 'then', steps: s.then, guards: guardsOf(s.cond, true) },
         ...(s.else ? [{ key: 'else' as const, steps: s.else, guards: guardsOf(s.cond, false) }] : []),
       ];
+    case 'goal':
+      return s.do ? [{ key: 'do', steps: s.do, guards: [] }] : [];
     default:
       return [];
   }
@@ -452,6 +467,12 @@ export function bindProgram(engine: Engine, raw: unknown, roles: Record<string, 
       return out;
     };
     const setup = walk(prog.setup ?? [], [], 'setup.');
+    for (const [i, c] of (prog.pre ?? []).entries()) {
+      for (const use of condRefs(c)) {
+        const role = parseAnchorRef(use.ref)?.role;
+        if (role && !members.has(role) && role !== 'player') throw new BindError('BIND_FAILED', `${label} pre.${i}: "${use.ref}" is not one of its roles`);
+      }
+    }
     let steps = walk(prog.steps, [], '');
     // 6. the step budget: at most 200 bound steps run (§3.9)
     const total = countSteps(steps) + countSteps(setup);

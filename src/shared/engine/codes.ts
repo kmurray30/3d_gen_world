@@ -31,7 +31,10 @@ export type WarnCode =
   /** A client or record from another contract version. */
   | 'CONTRACT'
   /** The world holds as many things as it may; a spawn or build did nothing. */
-  | 'WORLD_FULL';
+  | 'WORLD_FULL'
+  /** A verb's precondition could not be made to hold (too heavy, not there, hands full): the actor says why and the
+   *  verb is not done (an outcome, not an error; engine/plan.ts). */
+  | 'PLAN_FAILED';
 
 export const WARN_CODES: readonly WarnCode[] = [
   'ANCHOR_MISSING',
@@ -51,11 +54,12 @@ export const WARN_CODES: readonly WarnCode[] = [
   'TIMEOUT',
   'CONTRACT',
   'WORLD_FULL',
+  'PLAN_FAILED',
 ];
 
 /** Outcomes, not errors: they never fail validation or the checker (§1.6). */
 export function isOutcome(code: WarnCode): boolean {
-  return code === 'EMPTY' || code === 'NO_SLOT';
+  return code === 'EMPTY' || code === 'NO_SLOT' || code === 'PLAN_FAILED';
 }
 
 /** The codes `ANCHORS_STRICT` turns into exceptions (§1.6). */

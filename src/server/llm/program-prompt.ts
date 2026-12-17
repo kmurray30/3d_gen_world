@@ -24,7 +24,7 @@ export function buildProgramSystemPrompt(verbs: readonly string[]): string {
 
 OUTPUT: one JSON object {"program": PROGRAM} and nothing else.
 
-PROGRAM: {"v":2, "class":"shared", "verb":"<the verb, snake_case>", "roles":{"self":NEEDS, "<other role>":NEEDS...}, "steps":[STEP...], ["setup":[STEP...]], ["note":"<one line>"]}
+PROGRAM: {"v":2, "class":"shared", "verb":"<the verb, snake_case>", "roles":{"self":NEEDS, "<other role>":NEEDS...}, "steps":[STEP...], ["setup":[STEP...]], ["pre":[COND...]], ["note":"<one line>"]}
 Every object is strict: a field not listed, a misspelt field or a number out of range fails. Roles: "self" (who does it) and the other roles the request lists, with exactly those names.
 NEEDS: {[anchors:["seat","hand:r",...]], [flags:[...]], [not:[flags]], [rig:["biped"|"quad"|"bird"|"dragon"|"fish"|"bug"|"snake"|"prop"]], [kinds:[part kinds]], [many:true]}: what a thing must have to play the role. A role is GUARANTEED only: base and top; the anchor types its needs list; a grip when its flags have holdable; with rig ["biped"] the body points handL, handR, footL, footR, hip, chest, head, mouth, face, brow, templeL, templeR, chin; with rig ["quad"] its feet, hip, head and mouth. A step may name only what its role is guaranteed (or test for it first with if has).
 Flags: ${FLAGS.join(', ')}.
@@ -53,9 +53,10 @@ emit {op:"emit", id, event, [at], [temp], [power], [dur]}   wait {op:"wait", dur
 par {op:"par", do:[steps]} (together)   if {op:"if", cond:COND, then:[steps], [else:[steps]]}   each {op:"each", in:ref, as:name, do:[steps]}
 pick {op:"pick", as:name, from:ref, by:"nearest"|"farthest"|"free"|"primary", [to:ref]}   use {op:"use", id, at:ref, [as:name], [for], do:[steps], [else:[steps]]}
 call {op:"call", verb, roles:{role: role}}: run another verb (it walks, reaches and grips for you). Verbs: ${verbs.join(', ')}.
-Never build, sky, set params or remove all (typed commands only).
+PRE: what must hold before the steps start, as conditions on the roles; the engine makes them hold first and says why when it cannot: {held:"item", by:"self"} (picks it up, freeing a hand), {handfree:"self", [for:"item"]}, {standing:"self"} (gets up or off), {not:{mounted:"self"}}, {open:"target"}, {loose:"item"} (gets it out of what it is shut in), {near:["self","target"], within:length} (walks over). Write a held thing's verb with pre [{held:"item", by:"self"}] and do not write its picking up.
+Never build, sky, goal, set params or remove all (typed commands only).
 PLACE: {rel:${REL.map((r) => `"${r}"`).join('|')}, [of:role], [dist], [height]} or {anchor:ref, [alt:[refs]], [side], [dist]}.
-COND: {free:ref} | {fits:role, into:ref} | {has:role, [anchor:type], [kind], [flag]} | {held:role, by:role} | {liftable:role, by:role} | {state:role, key, [eq]} | {near:[role, role], within:length} | {chance:0..1} | {cmp:[length, op, length]} | {not:COND} | {all:[COND]} | {any:[COND]}.
+COND: {free:ref} | {fits:role, into:ref} | {has:role, [anchor:type], [kind], [flag]} | {held:role, by:role} | {liftable:role, by:role} | {handfree:role, [for:role]} | {standing:role} | {mounted:role} | {open:role} | {loose:role} | {idle:role} | {state:role, key, [eq]} | {near:[role, role], within:length} | {chance:0..1} | {cmp:[length, op, length]} | {not:COND} | {all:[COND]} | {any:[COND]}.
 
 RULES:
 - Reuse verbs with call rather than writing their walking, reaching and gripping again (a rain dance calls dance).

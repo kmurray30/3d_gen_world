@@ -133,7 +133,14 @@ function walkNode(orig: Step2, v: StepVisitor, ctx: Ctx): Step2 {
     else if ('near' in c) {
       c.near = [role(c.near[0], 'near'), role(c.near[1], 'near')];
       rel(c.within);
-    }
+    } else if ('handfree' in c) {
+      c.handfree = role(c.handfree, 'handfree');
+      if (c.for !== undefined) c.for = role(c.for, 'for');
+    } else if ('standing' in c) c.standing = role(c.standing, 'standing');
+    else if ('mounted' in c) c.mounted = role(c.mounted, 'mounted');
+    else if ('open' in c) c.open = role(c.open, 'open');
+    else if ('loose' in c) c.loose = role(c.loose, 'loose');
+    else if ('idle' in c) c.idle = role(c.idle, 'idle');
   };
   const id = (field = 'id') => {
     if (typeof s[field] === 'string') s[field] = v.ref(s[field] as string, at(field === 'id' ? 'occupant' : 'entity', field));
@@ -235,6 +242,12 @@ function walkNode(orig: Step2, v: StepVisitor, ctx: Ctx): Step2 {
     case 'call':
       for (const k of Object.keys(s.roles)) s.roles[k] = v.ref(s.roles[k], at('value', k));
       break;
+    case 'goal':
+      id();
+      if (s.when) cond(s.when);
+      if (s.until) cond(s.until);
+      s.after = one(s.after, 'entity', 'after');
+      break;
     case 'par':
     case 'sky':
       break;
@@ -256,6 +269,9 @@ function walkNode(orig: Step2, v: StepVisitor, ctx: Ctx): Step2 {
     case 'use':
       out.do = walkList(out.do, v, { names: out.as ? new Set([...ctx.names, out.as]) : ctx.names, guards: ctx.guards });
       if (out.else) out.else = walkList(out.else, v, ctx);
+      break;
+    case 'goal':
+      if (out.do) out.do = walkList(out.do, v, { names: ctx.names, guards: [] });
       break;
   }
   return out;
@@ -320,7 +336,15 @@ export interface StepResolutions {
 export function eachStep(step: Step2, fn: (s: Step2) => void): void {
   fn(step);
   const kids: Step2[] =
-    step.op === 'par' || step.op === 'each' ? step.do : step.op === 'if' ? [...step.then, ...(step.else ?? [])] : step.op === 'use' ? [...step.do, ...(step.else ?? [])] : [];
+    step.op === 'par' || step.op === 'each'
+      ? step.do
+      : step.op === 'if'
+        ? [...step.then, ...(step.else ?? [])]
+        : step.op === 'use'
+          ? [...step.do, ...(step.else ?? [])]
+          : step.op === 'goal'
+            ? (step.do ?? [])
+            : [];
   for (const k of kids) eachStep(k, fn);
 }
 

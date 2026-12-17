@@ -28,6 +28,8 @@ const WorldBody = z.object({
     seed: z.number().optional(),
     terrain: z.record(z.string(), z.unknown()).optional(),
     sky: z.enum(['dawn', 'day', 'sunset', 'night']).optional(),
+    clock: z.number().nonnegative().optional(),
+    agenda: z.array(z.record(z.string(), z.unknown())).max(48).optional(),
   }),
 });
 

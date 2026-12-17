@@ -42,9 +42,14 @@ export interface CommandDeps {
   /** The command router (§4.1, decision 14): "subject verb object" without the LLM. */
   router?: Router;
   onCommand?: (info: CommandInfo) => void;
+  /** Whether a `[repair]` command (a chain that failed part way, client/app/repair.ts) goes to the model. */
+  repair?: boolean;
 }
 
 const PING_MS = 15000;
+
+/** A repair command's text starts so (client/app/repair.ts). */
+export const isRepair = (command: string) => command.startsWith('[repair] ');
 
 /** NDJSON streaming routes: /command runs the model, /script runs a hand-written step list through the same pipeline. */
 export function commandRoutes(deps: CommandDeps): Hono {
@@ -113,10 +118,19 @@ export function commandRoutes(deps: CommandDeps): Hono {
         await write({ t: 'step', step: v.step, ...(v.res ? { res: v.res } : {}) });
         return ++steps >= MAX_STEPS;
       };
+      // a repair of a failed chain only when the server allows them
+      const repair = isRepair(command);
+      if (repair && !deps.repair) {
+        clearInterval(ping);
+        clearTimeout(timer);
+        await write({ t: 'meta', commandId: `${started.toString(36)}`, model, contract: CONTRACT });
+        await write({ t: 'done', steps: 0, reason: 'repair off' });
+        return;
+      }
       try {
         // the router first: "subject verb object" with a library or cached verb needs no LLM (decision 14)
         const seed = `${slug}:${started}:${command}`;
-        const routed = deps.router?.route(command, context, seed) ?? null;
+        const routed = repair ? null : (deps.router?.route(command, context, seed) ?? null);
         if (routed) {
           model = 'router';
           await write({ t: 'meta', commandId: `${started.toString(36)}`, model, contract: CONTRACT });
