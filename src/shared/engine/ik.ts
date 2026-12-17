@@ -50,6 +50,9 @@ import {
 } from '../figure/limbs';
 import { makeTasks } from './tasks';
 import { endTravel, gaitSpeed, travel } from './gait';
+import { moverBody } from './collide';
+import { Steer } from './steer';
+import { standSpot } from './approach';
 
 export { twoBone, type BodyPose, type Limb } from '../figure/limbs';
 
@@ -91,7 +94,7 @@ export interface ReachPlan {
   /** Which target reached: 0 the target, 1 and on its `alt` entries (-1 none reached, -2 none found). */
   goal: number;
   /** Where the actor walks first (its feet) and the yaw it ends with. */
-  spot?: { pos: Vec3; yaw: number };
+  spot?: { pos: Vec3; yaw: number; at: Vec3; on?: string };
   /** The crouch and stoop: knees' inside angle (180 straight), the torso from upright, how far the hips dropped. */
   knee?: number;
   torso?: number;
@@ -834,7 +837,7 @@ function lowerFor(wk: Working, gi: number): ReachPlan | null {
   return {
     kind,
     goal: gi,
-    spot: { pos: [x, world.ground(x, z), z], yaw },
+    spot: { pos: [x, world.ground(x, z), z], yaw, at: [...T], ...(goal.entity ? { on: goal.entity } : {}) },
     ...(low.knee !== undefined && found.s > 1 ? { knee: low.knee, torso: low.torso, drop: (low.drop ?? 0) * k } : {}),
     ...(quad ? { neck: low.neck, bow: low.bow } : {}),
     pose: low.pose,
@@ -981,7 +984,41 @@ function finalPose(engine: Engine, args: ReachArgs, plan: ReachPlan): BodyPose |
   return solveArms(body, plan.pose, armGoals(args.hand, T, goal, stand)).pose;
 }
 
+/**
+ * The pose for a reach from short of its spot (the way there was shut close by): as near as the arms get, from the
+ * body lowered as planned or from a lean or a little crouch toward the target, whichever puts the hand nearest. The act goes on either
+ * way; the hand just falls a little short.
+ */
+function shortPose(engine: Engine, args: ReachArgs, plan: ReachPlan): BodyPose | null {
+  const actor = engine.world.get(args.actor);
+  const fig = actor ? figureOfEntity(actor) : null;
+  if (!actor || !fig || !plan.pose) return null;
+  const body = bodyOf(fig);
+  const stand = standOf(engine, actor, fig);
+  const ref = plan.goal === 0 ? args.target : args.alt?.[plan.goal - 1];
+  if (ref === undefined || args.hand === 'mouth') return plan.pose;
+  const goal = resolveGoal(engine, actor, ref, args.off, stand);
+  if (!goal) return plan.pose;
+  const T = goalPoint(body, goal, plan.pose, stand);
+  if (!T) return plan.pose;
+  let best = solveArms(body, plan.pose, armGoals(args.hand, T, goal, stand));
+  if (best.ok || !body.torso || body.quad) return best.pose;
+  // along the body's own path from standing: the lean, then the start of the crouch
+  const base = bodyPose(actor, fig);
+  for (const k of [0.5, 1, 1.25, 1.5]) {
+    const pose = personPath(body, base, k).pose;
+    const Tk = goalPoint(body, goal, pose, stand);
+    if (!Tk) continue;
+    const r = solveArms(body, pose, armGoals(args.hand, Tk, goal, stand));
+    if (r.worst < best.worst - 1e-6) best = r;
+  }
+  return best.pose;
+}
+
 /* ----- the task ----- */
+
+/** A body walking up to reach something is this share of its footprint wide. */
+const REACH_BODY = 0.7;
 
 /** Searches started per logic step, per engine. */
 export const SEARCHES_PER_STEP = 2;
@@ -1015,6 +1052,13 @@ export class ReachTask implements Task {
   private t = 0;
   private dur = 0.4;
   private walking = false;
+  /** Walking along the ground: round what is in the way, for at most `cap` seconds, close enough within `loose` of
+   *  the target. */
+  private steer?: Steer;
+  private cap = 0;
+  private loose = 1;
+  /** Where the plan wanted it to stand, before a free spot was found. */
+  private planned: Vec3 = [0, 0, 0];
   private clipTask: Task | null = null;
   private hold: IkHold | null = null;
   private backFrom = 1;
@@ -1070,6 +1114,7 @@ export class ReachTask implements Task {
         // over its target, within its bite (a baby's, a quarter-size one's above all, would miss a watermelon's top
         // by the step it did not take)
         const near = this.args.hand === 'mouth' ? Math.min(0.01 * renderHeight(e), mouthTol(bodyOf(figureOfEntity(e)!)) * e.scale) : 0.01 * renderHeight(e);
+        if (plan.spot && Math.hypot(plan.spot.pos[0] - e.pos[0], plan.spot.pos[2] - e.pos[2]) > near) this.groundWalk(e, plan.spot);
         if (plan.spot && Math.hypot(plan.spot.pos[0] - e.pos[0], plan.spot.pos[2] - e.pos[2]) > near) {
           this.phase = 'walk';
           this.walking = true;
@@ -1092,6 +1137,33 @@ export class ReachTask implements Task {
         // a gait's speed for its legs, the feet planted by the walk clip (§7.5)
         const speed = gaitSpeed(e, e.kind === 'animal' ? 2.2 : 1.4, 'walk');
         const step = speed * dt;
+        if (this.steer) {
+          // round what is in the way, never through it: close enough (the way shut near the spot, or stuck within a
+          // reach of the target), or out of time, it reaches from where it stands
+          const steer = this.steer;
+          this.t += dt;
+          const [mx, mz] = steer.advance(spot.pos[0], spot.pos[2], step, dt);
+          e.pos[1] = w.ground(e.pos[0], e.pos[2]);
+          const moved = Math.hypot(mx, mz);
+          if (moved > 1e-4) {
+            const fig = figureOfEntity(e);
+            const heading = Math.atan2(mx, mz) / DEG;
+            e.yaw = fig?.view === 'side' ? heading + 90 : heading;
+            e.flip = false;
+            e.faceDir = [mx / moved, mz / moved];
+          }
+          travel(this.engine, e, moved, dt, 'walk');
+          const left = Math.hypot(spot.pos[0] - e.pos[0], spot.pos[2] - e.pos[2]);
+          const off = Math.hypot(spot.at[0] - e.pos[0], spot.at[2] - e.pos[2]);
+          if (left <= 1e-3 || this.t > this.cap || steer.stuck || (steer.blocked && (left < steer.body.r + 0.75 || off < this.loose))) {
+            if (left <= 1e-3) [e.pos[0], e.pos[2]] = [spot.pos[0], spot.pos[2]];
+            this.steer = undefined;
+            this.endWalk();
+            this.arrive(e, Math.hypot(this.planned[0] - e.pos[0], this.planned[2] - e.pos[2]) <= 0.02);
+            this.beginBlend();
+          }
+          return false;
+        }
         if (dist <= step) {
           e.pos[0] = spot.pos[0];
           e.pos[2] = spot.pos[2];
@@ -1155,14 +1227,47 @@ export class ReachTask implements Task {
     if (tr?.ik && this.hold === tr.ik) delete tr.ik.from;
   }
 
-  /** At the spot: face the target exactly, then work the pose out where it stands. */
-  private arrive(e: Entity): void {
+  /**
+   * A walk to the spot along the ground goes round what is in the way (design: "As built (approach)"): a spot in
+   * something solid (the middle of the table the cup is on) becomes the nearest free one round the target, and it
+   * steers there, stopping close enough. A body on something (a seat, a horse) or off the ground walks straight, as
+   * before.
+   */
+  private groundWalk(e: Entity, spot: NonNullable<ReachPlan['spot']>): void {
+    const w = this.engine.world;
+    if (e.parent || !w.onGround(e, 0.1)) return;
+    // the last steps up to something to reach: its legs and middle, not its elbows (a man's toes go under the edge
+    // of the table he bends over)
+    const body = moverBody(e, { skip: spot.on ? [spot.on] : [], turns: true });
+    body.r = Math.max(0.04, body.r * REACH_BODY);
+    this.planned = [...spot.pos];
+    const free = standSpot(w, e, body, spot.pos, spot.at);
+    if (free) spot.pos = free;
+    const dist = Math.hypot(spot.pos[0] - e.pos[0], spot.pos[2] - e.pos[2]);
+    const reach = Math.max(0.3, Math.hypot(spot.pos[0] - spot.at[0], spot.pos[2] - spot.at[2]));
+    this.loose = Math.max(0.7 * (e.scale || 1), reach + 0.35, body.r + 0.5);
+    this.steer = new Steer(w, e, body);
+    this.t = 0;
+    // a reach's walk is the last few steps (the long way round is the approach's): it does not wander for long
+    this.cap = (1.5 * dist) / gaitSpeed(e, e.kind === 'animal' ? 2.2 : 1.4, 'walk') + 2;
+  }
+
+  /** At the spot: face the target exactly, then work the pose out where it stands. Short of it (stopped close by),
+   *  it faces the target from where it is and reaches toward it as far as it goes. */
+  private arrive(e: Entity, exact = true): void {
     const plan = this.plan!;
     if (plan.spot) {
-      e.yaw = plan.spot.yaw;
+      const p = this.engine.world.worldPos(e);
+      const at = plan.spot.at;
+      const fig = figureOfEntity(e);
+      if (exact || Math.hypot(at[0] - p[0], at[2] - p[2]) < 1e-3) e.yaw = plan.spot.yaw;
+      else {
+        const heading = Math.atan2(at[0] - p[0], at[2] - p[2]) / DEG;
+        e.yaw = fig?.view === 'side' ? heading + 90 : heading;
+      }
       e.flip = false;
     }
-    plan.pose = finalPose(this.engine, this.args, plan) ?? plan.pose;
+    plan.pose = (exact ? finalPose(this.engine, this.args, plan) : shortPose(this.engine, this.args, plan)) ?? plan.pose;
   }
 
   private beginBlend(): void {
