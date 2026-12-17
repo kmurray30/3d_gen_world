@@ -72,6 +72,11 @@ const CALL_VERB_ROLES: Record<string, string> = {
   record: 'record {self: the camcorder, [target: who is filmed]}',
   cook: 'cook {self: the microwave} (heats what is inside)',
   pet: 'pet {self: the dog, cat or horse that is petted}',
+  gag: 'gag {self: the person who feels sick (a hand to the mouth, a heave)}',
+  cower: 'cower {self: the scared person}',
+  hands_up: 'hands_up {self: the person who puts their hands up, scared}',
+  avoid: 'avoid {self: who gets away, target: who or what they run well away from (and glare back at)}',
+  recoil: 'recoil {self: the living thing, target: who or what it jumps back from}',
   strike: 'strike {self: who swings, target: who or what is hit, [tool: the sword, axe, stick or other thing swung, picked up if need be]} (hit, chop, stab, slash, whack, punch: the blow only; say what it does after it)',
 };
 const CALL_VERBS = Object.values(CALL_VERB_ROLES).join('; ');

@@ -114,6 +114,7 @@ body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
 .act-interact .ico { background: #a9d4ff; }
 .act-use .ico { background: #a6e6b6; }
 .act-extra .ico { background: #ffb8aa; }
+.act-evil { background: #f3e3ff; } .act-evil .ico { background: #b06ad9; color: #fff; }
 .act .lbl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .act .key { flex: none; font-size: 10px; font-weight: 700; color: #777; border: 1.5px solid #bbb; border-radius: 4px; padding: 0 4px; }
 .act:disabled { opacity: .5; box-shadow: none; cursor: default; }
