@@ -89,5 +89,5 @@
   "knife": {"mass": 0.2, "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
   "dagger": {"mass": 0.3, "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
   "broom": {"mass": 1, "note": "hand-held tool or weapon: a real mass, held by its handle (its drawing is wider than a hand)"},
-  "watering can": {"mat": "metal", "add": ["container", "conductive"], "drop": ["flammable", "floats"], "mass": 1.2, "note": "a green metal can (its green read as plant): it holds water (sim/liquids.ts), 1.2 kg empty"}
+  "watering can": {"mat": "plastic", "add": ["container"], "drop": ["flammable", "floats"], "mass": 0.8, "note": "a green plastic can (its green read as plant): it holds water (sim/liquids.ts), 0.8 kg empty"}
 }

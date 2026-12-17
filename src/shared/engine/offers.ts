@@ -31,6 +31,7 @@
  * player's action buttons what they can do with what they look at.
  */
 import { ablaze } from '../sim/flame';
+import { FILL } from '../sim/liquids';
 import type { Props } from '../props/schema';
 import type { Entity, Vec3 } from '../types';
 import type { Engine } from './index';
@@ -716,6 +717,8 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
       return c.actor && holderOfCur(c, thing)?.id === c.actor.id ? {} : { none: true };
     case 'drink': {
       if (role === 'self') return { bonus: 0.2 };
+      // a vessel known to be empty (poured out, or a watering can not yet filled) has nothing to drink
+      if (thing.state[FILL] === 0) return { none: true };
       const holder = holderOfCur(c, thing);
       if (holder && holder.id !== c.actor?.id) return { why: 'busy' };
       const top = c.ainfo.caps.rig === 'quad' ? c.mouthTop : c.handTop;

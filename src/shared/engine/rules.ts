@@ -1,4 +1,5 @@
 import { contained } from '../sim/reactions';
+import { drawsFlame } from '../sim/flame';
 import { FILL, showFill } from '../sim/liquids';
 import { itemExtents } from '../program/rel';
 import type { Props } from '../props/schema';
@@ -137,8 +138,10 @@ export class Rules {
       const e = w.get(ev.id);
       if (!e) return;
       if (ev.value === true) {
-        // a candle or lantern in its holder burns clean: a flame, no smoke, until it spills
-        const names = contained(e, this.engine.props(e) as Props | null) ? ['fire'] : ['fire', 'smoke'];
+        // a candle or lantern in its holder burns clean: its own drawn flame (or a small fire effect where it draws
+        // none), no smoke, until it spills
+        const inHolder = contained(e, this.engine.props(e) as Props | null);
+        const names = inHolder ? (drawsFlame(e) ? [] : ['fire']) : ['fire', 'smoke'];
         for (const name of names) if (!e.effects.includes(name)) e.effects.push(name);
       } else if (ev.value === false) {
         e.effects = e.effects.filter((n) => n !== 'fire' && n !== 'smoke');
@@ -154,7 +157,7 @@ export class Rules {
     }
     if (ev.type === 'stateChange' && ev.key === 'spilled' && ev.value === true) {
       const e = w.get(ev.id);
-      if (e && e.state.on_fire === true && !e.effects.includes('smoke')) e.effects.push('smoke');
+      if (e && e.state.on_fire === true) for (const name of ['fire', 'smoke']) if (!e.effects.includes(name)) e.effects.push(name);
       return;
     }
     if (ev.type === 'land') {

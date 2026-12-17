@@ -40,3 +40,10 @@ export function ablaze(e: Entity, p: Props | null): boolean {
   if (contained(e, p)) return false;
   return e.state.on_fire === true || e.effects.includes('fire');
 }
+
+/** Whether a thing draws a flame of its own (a light anchor of kind flame: a candle's wick flame, a lantern's), which
+ *  shows while it is lit: such a flame needs no fire effect over it. */
+export function drawsFlame(e: Entity): boolean {
+  const fig = e.structure ? null : figureOfEntity(e);
+  return !!fig && anchorsOf(fig).list.some((x) => x.type === 'light' && x.kind === 'flame');
+}

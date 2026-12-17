@@ -526,7 +526,7 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
 
 /** How far from the player (to its near edge, along the ground) a thing can be and still have a held flame put to
  *  it: an arm's length and a lean. */
-export const ARM_M = 0.5;
+export const ARM_M = 0.58;
 
 /** The player's ground distance to a thing's near edge. */
 function edgeDist(engine: Engine, e: Entity): number {
