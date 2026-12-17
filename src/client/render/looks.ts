@@ -31,6 +31,7 @@ export interface LookUniforms {
   uMelt: { value: number };
   uEmber: { value: number };
   uShrink: { value: number };
+  uCrack: { value: number };
   uTime: { value: number };
   /** The thing's base (its feet, in world space) and its height in metres: melt sags toward the base, and the
    *  char and frost patterns are laid out in the thing's own size. */
@@ -47,6 +48,7 @@ export function makeLookUniforms(): LookUniforms {
     uMelt: { value: 0 },
     uEmber: { value: 0 },
     uShrink: { value: 0 },
+    uCrack: { value: 0 },
     uTime: LOOK_TIME,
     uLookBase: { value: new THREE.Vector3() },
     uLookH: { value: 1 },
@@ -66,6 +68,7 @@ uniform float uFrost;
 uniform float uMelt;
 uniform float uEmber;
 uniform float uShrink;
+uniform float uCrack;
 uniform float uTime;
 uniform vec3 uLookBase;
 uniform float uLookH;
@@ -115,7 +118,7 @@ const SUN = new THREE.Vector3(-6, 10, 7).normalize();
 
 // after the material's own colour is worked out (linear), before the time-of-day tint and fog: a burnt thing is
 // dark at noon and at night alike, but the tint still darkens it at night
-const COLOUR = `if ( uBrown + uChar + uWet + uFrost > 0.0 ) {
+const COLOUR = `if ( uBrown + uChar + uWet + uFrost + uCrack > 0.0 ) {
 	vec3 c = gl_FragColor.rgb;
 	float luma = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
 	vec3 q = ( vLookPos - uLookBase ) / max( uLookH, 0.05 );
@@ -156,6 +159,15 @@ const COLOUR = `if ( uBrown + uChar + uWet + uFrost > 0.0 ) {
 		float f = clamp( uFrost * ( 0.8 + 0.35 * n ), 0.0, 1.0 );
 		c = mix( c, ${lin('#dcefff')} * ( 0.8 + 0.3 * luma ), f * 0.7 );
 		c += vec3( 0.55, 0.75, 1.0 ) * f * smoothstep( 0.82, 0.9, lookNoise( q * 40.0 ) ) * 0.5;
+	}
+	if ( uCrack > 0.0 ) {
+		// broken: a cracked look, dark where it is lit-up glass (a dead screen goes black) and pale crack lines
+		// zig-zagging across it, thinner and fainter between the main ones
+		c *= 1.0 - 0.35 * uCrack * smoothstep( 0.5, 0.9, luma );
+		float k1 = abs( lookNoise( q * 7.0 + vec3( 3.1, 0.0, 1.7 ) ) - 0.5 );
+		float k2 = abs( lookNoise( q * 19.0 + vec3( 0.0, 5.3, 2.2 ) ) - 0.5 );
+		float line = max( 1.0 - smoothstep( 0.0, 0.025, k1 ), 0.6 * ( 1.0 - smoothstep( 0.0, 0.015, k2 ) ) );
+		c = mix( c, vec3( 0.92, 0.95, 1.0 ), uCrack * line * 0.85 );
 	}
 	gl_FragColor.rgb = c;
 }
@@ -202,6 +214,7 @@ export class StateLook {
     u.uMelt.value = s.melt;
     u.uEmber.value = s.ember;
     u.uShrink.value = s.shrink;
+    u.uCrack.value = s.crack;
     u.uLookBase.value.set(base[0], base[1], base[2]);
     u.uLookH.value = Math.max(0.01, height);
     this.bare = isBare(s);
@@ -214,5 +227,5 @@ export class StateLook {
 }
 
 function hasStateLook(st: Entity['state']): boolean {
-  return st.toasted === true || st.wet === true || st.frozen === true || st.melted === true;
+  return st.toasted === true || st.wet === true || st.frozen === true || st.melted === true || st.broken === true || st.charred === true || st.burst === true;
 }

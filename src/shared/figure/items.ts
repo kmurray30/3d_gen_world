@@ -8,6 +8,7 @@ import { Parts, bird, dragon, figure, person, quadruped, shadeHex } from './kit'
 import { catalog } from './catalog/registry';
 import { A, withAct, withProgram, type ActDef } from './act';
 import { SET_ACTS } from './set-acts';
+import { hollowContainers } from './solid';
 
 const SKIN = { light: '#f6d2b4', fair: '#f0c39f', tan: '#d9a173', brown: '#a8714a', deep: '#7a4b2e' };
 
@@ -375,6 +376,8 @@ export function getFigure(key: string): Figure | null {
   if (![f.heightM, f.halfW, f.halfD].every((v) => Number.isFinite(v) && v > 0)) return null;
   // the catalog builds figures under their own word; make sure the key matches what was asked for
   if (f.key !== key) f = { ...f, key };
+  // a container drawn as one block gets its interior (solid.ts: solid things are solid, hollow things hollow)
+  f = hollowContainers(f);
   if (builders[key] && !f.act && BUILTIN_ACTS[key]) f = withAct(f, BUILTIN_ACTS[key]);
   // the MVP set's words run their v2 click programs (design §8.2)
   if (SET_ACTS[key] && f.act) f = withProgram(f, SET_ACTS[key]);
@@ -410,5 +413,7 @@ export { shadeHex };
  *  earlier figure of that key go with it. A harness testing a figure uses `withFigures` instead. */
 export function registerFigure(fig: Figure): void {
   for (const k of [...cache.keys()]) if (k.startsWith(`${fig.key}#`)) cache.delete(k);
-  cache.set(fig.key, fig);
+  // a generated model's container gets its interior as the catalog's do (solid.ts); the model's own checks
+  // (model.ts checkModel) judge the parts as written
+  cache.set(fig.key, hollowContainers(fig));
 }

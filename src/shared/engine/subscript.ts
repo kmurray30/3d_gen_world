@@ -13,6 +13,7 @@ import type { Cond, StepOf } from '../program/schema';
 import { MAX_CALL_DEPTH, bindProgram, type BoundProgram } from '../program/bind';
 import { isDead, isDown, refuseDead } from './death';
 import { prankSteps } from '../program/mischief';
+import { eatAfter, eatAfterSteps, fizzleSteps, outOfOrder } from '../sim/appliances';
 import { achieve, callKey, condKey, failedBefore, noteFailure, preHolds, whyNoProgram, type Achieved } from './plan';
 import { entitiesOf, evalCond, fitsAt, freeFor, itemExtents, pointOf, resolveRef, extentsOf, type Target } from '../program/rel';
 import { parseAnchorRef, partsOfKind, type FigAnchor } from '../figure/anchors';
@@ -622,6 +623,8 @@ export class CallTask extends SubScriptTask {
   private phase: 'pre' | 'body' | 'end' = 'pre';
   private actor = '';
   private ids: Record<string, string> = {};
+  /** Steps after the verb's own (a cough after eating something burnt). */
+  private after: StepOf<'if'>['then'] = [];
   constructor(
     engine: Engine,
     script: Script,
@@ -680,6 +683,22 @@ export class CallTask extends SubScriptTask {
     if (missing !== null) return this.missing(missing, self);
     for (const [k, v] of Object.entries(roles)) this.ids[k] = v[0];
     this.actor = self ?? '';
+    // a thing in no state to do it (a broken phone, a charred page, a frozen drink: sim/appliances.ts) tries and
+    // fails, visibly, and whoever tried says so
+    for (const ids of Object.values(roles)) {
+      const x = e.world.get(ids[0]);
+      const o = x ? outOfOrder(x, e.props(x), verb) : null;
+      if (!x || !o) continue;
+      const by = self && self !== x.id ? e.world.get(self) : undefined;
+      const person = !!by && (by.kind === 'human' || by.kind === 'humanoid');
+      noteFailure(e, this.script, { actor: self ?? x.id, verb, roles: { ...this.ids }, reason: o.line, cond: `${o.state} ${x.id}` }, `${o.state}:${x.id}`);
+      this.phase = 'end';
+      this.run(fizzleSteps(x.id, o, by?.id, person));
+      return true;
+    }
+    // what eating it does besides (burnt food makes them cough)
+    const ate = verb === 'eat' && self && roles.item?.[0] ? eatAfter(e.world.get(roles.item[0])) : null;
+    if (ate && self) this.after = eatAfterSteps(self, ate);
     const prog = this.step.prog ? e.programs.byHash(this.step.prog) : e.programs.choose(e, verb, roles);
     if (!prog || prog.verb !== verb) {
       // a thing they cannot lift or hold: they say so (an outcome, PLAN_FAILED), and the chain goes on
@@ -753,7 +772,8 @@ export class CallTask extends SubScriptTask {
     }
     this.phase = 'body';
     // a prank (smack_butt...) plays the evil button's own steps for who does it and to whom (program/mischief.ts)
-    const child = this.run(prankSteps(e, bound.prog.verb, this.ids) ?? bound.steps, [...bound.vars]);
+    const body = prankSteps(e, bound.prog.verb, this.ids) ?? bound.steps;
+    const child = this.run(this.after.length ? [...body, ...this.after] : body, [...bound.vars]);
     child.scope = true;
     child.cls = bound.prog.class;
     child.verb = bound.prog.verb;

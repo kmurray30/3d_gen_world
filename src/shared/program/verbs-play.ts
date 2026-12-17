@@ -136,8 +136,9 @@ export const RECORD: Program = { v: 2, class: 'shared', verb: 'record', roles: {
 /* ----- a microwave cooks ----- */
 
 /**
- * Shut the door, set the turntable going and the light on, and heat what is inside for four seconds (the kernel's
- * heat: cheese melts, bread toasts); then the light goes off and it dings.
+ * Shut the door, set the turntable going and the light on for four seconds: while the turntable turns the
+ * microwave's waves work on what is inside by what it is (sim/appliances.ts: cheese melts, a phone sparks and dies,
+ * a fork arcs, an egg bursts); then the light goes off and it dings.
  */
 export const COOK: Program = {
   v: 2,
@@ -154,7 +155,6 @@ export const COOK: Program = {
       do: [
         { op: 'operate', id: 'self', part: 'plate', to: 1 },
         { op: 'operate', id: 'self', part: 'lamp', to: 'on' },
-        { op: 'emit', id: 'self', event: 'heat', at: 'self@inside', temp: 110, power: 3, dur: 4 },
         { op: 'say', id: 'self', text: 'Mmmmmmmm...', dur: 4 },
       ],
     },

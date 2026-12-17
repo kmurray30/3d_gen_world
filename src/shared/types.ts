@@ -91,8 +91,9 @@ export interface Entity {
 }
 
 /** The kernel's meters (§2.3): `used` is how much of its fuel a flame that burns on (a candle's wax, a lantern's
- *  oil) has spent, `smoke` how much smoke a living thing has breathed. */
-export const METERS = ['temp', 'wet', 'brown', 'melt', 'char', 'frost', 'dmg', 'used', 'smoke'] as const;
+ *  oil) has spent, `smoke` how much smoke a living thing has breathed, `dose` how long an appliance's process (a
+ *  microwave's waves) has worked on it this time (sim/appliances.ts). */
+export const METERS = ['temp', 'wet', 'brown', 'melt', 'char', 'frost', 'dmg', 'used', 'smoke', 'dose'] as const;
 export type Meter = (typeof METERS)[number];
 export type SimMeters = Partial<Record<Meter, number>>;
 

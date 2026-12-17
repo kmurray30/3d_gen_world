@@ -35,6 +35,7 @@ import { anchorSetOf, itemExtents } from '../program/rel';
 import { partKinds, familyOf } from '../figure/kinds';
 import { PLAYER_BODY, REACH_M } from './body';
 import { mischiefFor } from '../program/mischief';
+import { fizzleSteps, outOfOrder } from '../sim/appliances';
 
 export type ActionSlot = 'interact' | 'hold' | 'use' | 'extra' | 'evil';
 
@@ -195,8 +196,10 @@ function contents(engine: Engine, e: Entity): Entity[] {
     .sort((x, y) => (x.id < y.id ? -1 : 1));
 }
 
-/** Done in there: toasted, melted, burnt or hot, so taking it out comes first. */
-const done = (e: Entity) => e.state.toasted === true || e.state.burnt === true || e.state.melted === true || (e.sim?.temp ?? 0) > 50 || (e.sim?.brown ?? 0) > 0.2 || (e.sim?.melt ?? 0) > 0.2;
+/** Done in there: toasted, melted, burnt, hot or cold, fried by a microwave (sim/appliances.ts), so taking it out
+ *  comes first. */
+const DONE_STATES = ['toasted', 'burnt', 'melted', 'hot', 'cold', 'frozen', 'broken', 'charred', 'burst', 'popped', 'puffed'];
+const done = (e: Entity) => DONE_STATES.some((k) => e.state[k] === true) || (e.sim?.temp ?? 0) > 50 || (e.sim?.brown ?? 0) > 0.2 || (e.sim?.melt ?? 0) > 0.2;
 
 /** A thing one swings at someone: held in a hand, sharp or with a blade, and at least 30 cm long. */
 function isWeapon(engine: Engine, e: Entity): boolean {
@@ -464,7 +467,9 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
       cands.push({ ...steps(`${cap(words)} ${tName}`, [call(o.verb, o.roles)], `i ${words} the ${tName}`), score: (o.verb === 'ride' ? 0.8 : o.verb === 'extinguish' ? 0.99 : 0.55) + o.utility * 0.1 });
     }
     // words to read
-    if (engine.props(thing)?.mat === 'paper' && has(engine, thing, 'holdable')) {
+    const unread = outOfOrder(thing, engine.props(thing), 'read');
+    if (unread && engine.props(thing)?.mat === 'paper' && has(engine, thing, 'holdable')) cands.push({ ...steps(`Try to read ${tName}`, fizzleSteps(t, unread, 'player')), score: 0.58 });
+    else if (engine.props(thing)?.mat === 'paper' && has(engine, thing, 'holdable')) {
       // they pick it up and hold it up before their eyes, the head following the lines, and keep it
       const text = READS[thing.word] ?? 'Hmm... nothing much to read.';
       cands.push({
@@ -491,6 +496,20 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
     else if (!thing || thing.structure) cands.push({ label: `Throw ${nameOf(held)}`, run: { kind: 'release', how: 'throw' }, score: 0.3 });
   }
 
+  // a thing in no state to do it (a broken phone, a frozen drink: sim/appliances.ts) is only tried: the button says
+  // so, and pressing it shows it fail
+  for (const c of cands) {
+    const st = c.run?.kind === 'steps' ? c.run.steps.find((x) => x.op === 'call') : undefined;
+    if (!st || st.op !== 'call') continue;
+    for (const id of Object.values(st.roles)) {
+      const x = typeof id === 'string' ? w.get(id) : undefined;
+      const o = x ? outOfOrder(x, engine.props(x), st.verb) : null;
+      if (!x || !o) continue;
+      c.label = `Try to ${c.label.charAt(0).toLowerCase()}${c.label.slice(1)}`;
+      c.run = { kind: 'steps', text: c.label.toLowerCase(), steps: fizzleSteps(x.id, o, 'player') };
+      break;
+    }
+  }
   // best first (stable: ties keep the order they were listed in); one label once
   const seen = new Set<string>();
   const list = cands
