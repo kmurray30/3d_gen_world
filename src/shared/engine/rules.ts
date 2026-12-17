@@ -1,4 +1,5 @@
 import { contained } from '../sim/reactions';
+import { FILL, showFill } from '../sim/liquids';
 import { itemExtents } from '../program/rel';
 import type { Props } from '../props/schema';
 import type { Entity } from '../types';
@@ -143,6 +144,12 @@ export class Rules {
         e.effects = e.effects.filter((n) => n !== 'fire' && n !== 'smoke');
         // put out with water, it steams (the kernel's douse plays it); burnt through or spent, it does not
       }
+      return;
+    }
+    if (ev.type === 'stateChange' && ev.key === FILL) {
+      // a container's level: the water drawn in it shows while it holds some (sim/liquids.ts)
+      const e = w.get(ev.id);
+      if (e) showFill(e);
       return;
     }
     if (ev.type === 'stateChange' && ev.key === 'spilled' && ev.value === true) {

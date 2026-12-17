@@ -25,11 +25,12 @@ import type { Cause } from '../engine/codes';
 import type { Emit, Props } from '../props/schema';
 import { entityProps } from '../props/figureProps';
 import { anchorsOf, type FigAnchor } from '../figure/anchors';
+import { boxSize, restGeometry } from '../figure/kinds';
 import { structureAnchors } from '../structure/anchors';
-import { figureOfEntity } from '../engine/transform';
+import { figureOfEntity, thingAnchorWorld } from '../engine/transform';
 import { footprintRadius, renderHeight, renderWidth } from '../engine/sizing';
 import { moverOf, moverOn } from '../engine/offers';
-import { ALIVE_HEAT_K, AMBIENT_C, COOL_RATE, FLAME_C, has, heatOf, restTemp } from './materials';
+import { ALIVE_HEAT_K, AMBIENT_C, COOL_RATE, FLAME_C, FLAME_D0_MAX, FLAME_D0_MIN, FLAME_MIN_C, FLAME_RATE, FLAME_SEARCH, FLAME_WEAK, flameFalloff, has, heatOf, restTemp } from './materials';
 import { ROWS, contained, reactsToHeat, type Outcomes, type RowCtx } from './reactions';
 
 /** Seconds per kernel tick. */
@@ -52,6 +53,8 @@ const SWAP_S = 1;
 /** Water reaches this far from a spray or rain (horizontally: rain falls from a cloud above). */
 const SPRAY_M = 2.5;
 const RAIN_M = 5;
+/** Water poured onto a thing (a watering can, a bucket tipped over it) wets it and what is this close beside it. */
+const POUR_M = 0.4;
 const Q = 4096;
 const NONE: Entity[] = [];
 /** A hash cell's key as one number (cells span ±2^20 m in x). */
@@ -79,6 +82,8 @@ interface Source {
   self?: boolean;
   /** Ground water (a puddle) wets what stands in it, never a building beside it. */
   low?: boolean;
+  /** A flame (materials.ts FLAME_MIN_C): heat from this point, falling off over its size d0 (flameFalloff). */
+  point?: { x: number; y: number; z: number; d0: number };
   cause: Cause;
 }
 
@@ -151,9 +156,22 @@ export class Kernel {
     for (const e of engine.world.list()) this.props(e);
   }
 
+  /** a new world was loaded: forget what the last one was doing (run before an event is recorded, too, so water
+   * poured between a load and the kernel's first tick of it is not thrown away) */
+  private syncLoad(): void {
+    if (this.engine.world.loads === this.seenLoads) return;
+    this.seenLoads = this.engine.world.loads;
+    this.swapping.clear();
+    this.fireCause.clear();
+    this.episodes.clear();
+    this.cooldown.clear();
+    this.water.length = 0;
+  }
+
   private onEvent(ev: EngineEvent): void {
-    if (ev.type === 'effect' && (ev.name === 'water_spray' || ev.name === 'rain')) {
-      this.water.push({ ...(ev.id ? { id: ev.id } : {}), ...(ev.pos ? { pos: [...ev.pos] as Vec3 } : {}), reach: ev.name === 'rain' ? RAIN_M : SPRAY_M, until: this.engine.time + (ev.dur ?? 2), cause: ev.cause });
+    this.syncLoad();
+    if (ev.type === 'effect' && (ev.name === 'water_spray' || ev.name === 'rain' || ev.name === 'pour')) {
+      this.water.push({ ...(ev.id ? { id: ev.id } : {}), ...(ev.pos ? { pos: [...ev.pos] as Vec3 } : {}), reach: ev.name === 'rain' ? RAIN_M : ev.name === 'pour' ? POUR_M : SPRAY_M, until: this.engine.time + (ev.dur ?? 2), cause: ev.cause });
     }
     if (ev.type === 'morph' && this.swapping.get(ev.id)?.word === ev.word) this.swapping.delete(ev.id);
     // a fire put out (by water, a command or its fuel running out) forgets what lit it: the next one has its own cause
@@ -244,6 +262,88 @@ export class Kernel {
     return most * e.scale;
   }
 
+  /** Where a flame thing's flames are (its emit anchors, in the world, as it is drawn: turned in a hand) and how big
+   *  each is (half its flame part's largest extent). Up to 8; with no anchor, the top of the thing. */
+  private flamePoints(e: Entity, anchors: FigAnchor[]): Array<{ x: number; y: number; z: number; d0: number }> {
+    const w = this.engine.world;
+    const p = w.worldPos(e);
+    const fig = e.structure ? null : figureOfEntity(e);
+    const out: Array<{ x: number; y: number; z: number; d0: number }> = [];
+    if (fig && anchors.length) {
+      const g = restGeometry(fig);
+      for (const a of anchors.slice(0, 8)) {
+        const at = thingAnchorWorld(e, fig, a, (id) => w.get(id)).at;
+        const b = a.on ? g.world.get(a.on) : undefined;
+        const s = b ? boxSize(b) : [0, 0, 0];
+        const d0 = Math.min(FLAME_D0_MAX, Math.max(FLAME_D0_MIN, 0.5 * Math.max(s[0], s[1], s[2]) * e.scale));
+        out.push({ x: p[0] + at[0], y: p[1] + at[1], z: p[2] + at[2], d0 });
+      }
+      return out;
+    }
+    const g = this.geo(e);
+    return [{ x: g.x, y: g.y1, z: g.z, d0: Math.min(FLAME_D0_MAX, Math.max(FLAME_D0_MIN, 0.25 * this.size(e))) }];
+  }
+
+  /** Whether a thing's flame (a light mover on a flame part: a candle's, a torch's, a lighter's) shows; null when it
+   *  has no such flame. */
+  private flameLight(e: Entity): boolean | null {
+    const fig = e.structure ? null : figureOfEntity(e);
+    if (!fig) return null;
+    const a = anchorsOf(fig).list.find((x) => x.type === 'light' && x.kind === 'flame');
+    return a ? moverOn(e, moverOf(e, fig, a)) : null;
+  }
+
+  /** A thing that makes a flame (its props emit flame heat): whether it is lit now; null for anything else. */
+  private flameState(e: Entity, p: Props | null): 'lit' | 'out' | null {
+    const em = p?.emits?.find((x) => x.event === 'heat' && (x.temp ?? FLAME_C) >= FLAME_MIN_C && x.at !== '@slot');
+    if (!em) return null;
+    return this.holds(e, em.when) ? 'lit' : 'out';
+  }
+
+  /** The living things a thing is held or carried by (its parent chain): a flame does not heat its holder. */
+  private holders(id: string): string[] {
+    const w = this.engine.world;
+    const out: string[] = [];
+    let e = w.get(id);
+    for (let depth = 0; depth < 6 && e?.parent; depth++) {
+      const p = w.get(e.parent);
+      if (!p) break;
+      if (has(this.props(p), 'alive')) out.push(p.id);
+      e = p;
+    }
+    return out;
+  }
+
+  /** A flame's heat on one thing: by the distance from the flame to its nearest surface (its footprint circle and
+   *  height; from inside a building, to its walls), through flameFalloff. Too weak to count, nothing. */
+  private flameTo(s: Source, e: Entity, x: number, z: number, y0: number, y1: number, r: number, take: (id: string) => Take): void {
+    const pt = s.point!;
+    const dx = x - pt.x, dz = z - pt.z;
+    const c = Math.sqrt(dx * dx + dz * dz);
+    // a flame inside a building's footprint heats its nearest wall; inside anything else's, it is in it
+    const flat = c >= r ? c - r : e.structure ? r - c : 0;
+    const dy = Math.max(0, y0 - pt.y, pt.y - y1);
+    const d = Math.sqrt(flat * flat + dy * dy);
+    const f = flameFalloff(d, pt.d0);
+    if (f < FLAME_WEAK) return;
+    const p = this.props(e);
+    const k = FLAME_RATE[p?.size ?? 'medium'] * s.power * f;
+    const T = AMBIENT_C + (s.temp - AMBIENT_C) * f;
+    const t = take(e.id);
+    t.rate += k;
+    t.rateT += k * T;
+    t.cause ??= s.cause;
+    // in the flame itself: it touches it (a slice held in it browns, a chair leg smoulders)
+    if (f >= 0.5 && (t.contact === null || T > t.contact)) {
+      t.contact = T;
+      t.cause = s.cause;
+    }
+    if (T - AMBIENT_C > t.hotHeat) {
+      t.hotHeat = T - AMBIENT_C;
+      t.hot = s.id;
+    }
+  }
+
   private tick(): void {
     const engine = this.engine;
     const world = engine.world;
@@ -251,14 +351,7 @@ export class Kernel {
     this.ticks++;
     const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
     const now = engine.time;
-    if (world.loads !== this.seenLoads) {
-      this.seenLoads = world.loads;
-      this.swapping.clear();
-      this.fireCause.clear();
-      this.episodes.clear();
-      this.cooldown.clear();
-      this.water.length = 0;
-    }
+    this.syncLoad();
     for (let i = this.water.length - 1; i >= 0; i--) if (this.water[i].until < now) this.water.splice(i, 1);
     for (const [id, sw] of this.swapping) {
       if (now - sw.since <= SWAP_S) continue;
@@ -292,6 +385,14 @@ export class Kernel {
     for (const e of all) {
       const p = this.props(e);
       const m = e.sim;
+      // a candle or a lantern is lit when its flame shows, and out when it does not: one notion of lit
+      if (contained(e, p)) {
+        const fl = this.flameLight(e);
+        if (fl !== null) {
+          if (fl && e.state.on_fire !== true && e.state.spent !== true && (m?.wet ?? 0) < 0.5) this.setState(e, 'on_fire', true);
+          else if (!fl && e.state.on_fire === true) this.setState(e, 'on_fire', false);
+        }
+      }
       if (m && (m.temp !== undefined || m.wet !== undefined)) active.add(e.id);
       if (e.state.on_fire === true) {
         active.add(e.id);
@@ -303,6 +404,13 @@ export class Kernel {
           if (!this.holds(e, em.when)) continue;
           const anchors = this.anchorsAt(e, em.at);
           const wet = em.event === 'wet';
+          const temp = em.temp ?? (em.event === 'cold' ? 0 : FLAME_C);
+          if (em.event === 'heat' && temp >= FLAME_MIN_C && !anchors.some((x) => x.type === 'slot')) {
+            // a flame heats from the flame itself, wherever the thing is (in a hand, on a table, carried)
+            for (const pt of this.flamePoints(e, anchors))
+              sources.push({ id: e.id, kind: 'heat', temp, power: em.power ?? 1, contact: NONE, reach: pt.d0 * FLAME_SEARCH, at: { x: pt.x, z: pt.z, y0: pt.y, y1: pt.y, r: 0 }, flat: false, directed: false, point: pt, cause: this.fireCause.get(e.id) ?? { actor: e.id, verb: em.event } });
+            continue;
+          }
           sources.push({
             id: e.id,
             kind: wet ? 'wet' : 'heat',
@@ -449,6 +557,11 @@ export class Kernel {
         const i = index.get(s.id);
         if (i !== undefined) stamp[i] = mark;
       }
+      // what holds a flame (a hand, a person, a horse carrying it) is not heated by it
+      if (s.point) for (const h of this.holders(s.id)) {
+        const i = index.get(h);
+        if (i !== undefined) stamp[i] = mark;
+      }
       const R = s.reach + s.at.r;
       const x1 = Math.floor((s.at.x + R) / CELL), z1 = Math.floor((s.at.z + R) / CELL);
       for (let ix = Math.floor((s.at.x - R) / CELL); ix <= x1; ix++)
@@ -460,6 +573,11 @@ export class Kernel {
             stamp[i] = mark;
             pairs++;
             if (s.low && all[i].structure) continue;
+            if (s.point) {
+              this.flameTo(s, all[i], gx![i], gz![i], gy0![i], gy1![i], gr![i], take);
+              active.add(all[i].id);
+              continue;
+            }
             const dx = gx![i] - s.at.x, dz = gz![i] - s.at.z;
             const flat = Math.max(0, Math.sqrt(dx * dx + dz * dz) - s.at.r - gr![i]);
             const dy = s.flat ? 0 : Math.max(0, gy0![i] - s.at.y1, s.at.y0 - gy1![i]);
@@ -541,6 +659,7 @@ export class Kernel {
         host: e.parent ? (world.get(e.parent) ?? null) : null,
         hotFrom: t?.hot ?? null,
         inside: houses.length && has(p, 'alive') ? this.insideOf(e, houses) : null,
+        flame: this.flameState(e, p),
         busy: () => {
           const by = engine.scheduler.claimant(id, 'xz');
           return by !== undefined && !by.startsWith('idle_');
@@ -629,6 +748,12 @@ export class Kernel {
       lightsOff: (e) => {
         const fig = e.structure ? null : figureOfEntity(e);
         for (const part of fig?.parts ?? []) if (part.mover?.kind === 'light') this.setState(e, `op_${part.name}`, false);
+      },
+      flameOn: (e) => {
+        const fig = e.structure ? null : figureOfEntity(e);
+        const a = fig ? anchorsOf(fig).list.find((x) => x.type === 'light' && x.kind === 'flame') : undefined;
+        if (fig && a) this.setState(e, `op_${moverOf(e, fig, a).part}`, true);
+        if (contained(e, this.props(e))) this.setState(e, 'on_fire', true);
       },
     };
   }

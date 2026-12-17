@@ -66,6 +66,8 @@ const SPECS: Record<string, Spec> = {
   // a short crackle of hot bits (a shock, an electric thing breaking): quick, falling, flickering
   sparks: { shape: 'spark', colors: ['#fff6b0', '#ffd23f', '#ffffff'], end: ['#ff8a1f'], rate: 40, life: [0.3, 0.6], size: [0.06, 0.14], speed: [1.5, 3.2], dir: 'out', spread: 1.2, gravity: 7, drag: 0.8, grow: -0.4, drift: 0, origin: 'mid', areaR: 0, twinkle: true, scaleWithEntity: true, floor: true, min: 6 },
   // a melting thing's drops: from its lower half, falling to the ground
+  // water poured onto a thing (a watering can, a bucket): a stream of drops falling onto its top
+  pour: { shape: 'drop', colors: ['#5fb7ff', '#9ad8ff', '#cfe9ff'], rate: 48, life: [0.35, 0.55], size: [0.07, 0.13], speed: [1.2, 2], dir: 'down', spread: 0.12, gravity: 6, grow: 0, drift: 0, origin: 'top', areaR: 0, floor: true, min: 10 },
   drip: { shape: 'drop', colors: ['#cfe9ff', '#e8f6ff', '#b8dcf5'], rate: 8, life: [0.6, 1], size: [0.06, 0.12], speed: [0.1, 0.4], dir: 'down', spread: 0.3, gravity: 6, grow: 0, drift: 0, origin: 'low', areaR: 0, scaleWithEntity: true, floor: true, min: 2 },
 };
 

@@ -671,9 +671,10 @@ export const EXTINGUISH_WITH: Program = {
   class: 'shared',
   verb: 'extinguish',
   roles: { self: HOLDER, target: {}, tool: { flags: ['container', 'holdable'], not: ['flammable'], anchors: ['mouth'] } },
-  pre: [holding('tool')],
+  // with water in it: an empty one is filled at the nearest water first (engine/plan.ts), and is empty after
+  pre: [holding('tool'), { filled: 'tool' }],
   steps: [
-    { op: 'use', id: 'self', at: 'target@base', do: POUR },
+    { op: 'use', id: 'self', at: 'target@base', do: [...POUR.slice(0, -2), { op: 'set', id: 'tool', state: { fill: 0 } }, ...POUR.slice(-2)] },
   ],
 };
 

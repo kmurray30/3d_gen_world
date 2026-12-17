@@ -30,6 +30,8 @@
  * hands, holding what they carry), so the world line can say what a person could do with each thing, and the
  * player's action buttons what they can do with what they look at.
  */
+import { ablaze } from '../sim/flame';
+import type { Props } from '../props/schema';
 import type { Entity, Vec3 } from '../types';
 import type { Engine } from './index';
 import type { Figure } from '../figure/types';
@@ -163,8 +165,9 @@ export const CLICK_OFFER: Readonly<OfferVerb> = { cls: 'interact', utility: 0.5,
 
 /** Library verbs with a role a thing could fill that are deliberately not offered (see OFFER_VERBS): the reactions,
  *  and what a command asks for but nobody does unasked (whirling a thing over one's head, a blow with `strike`, the
- *  pranks: the evil button offers those itself, program/mischief.ts). */
-export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'whirl', 'strike', 'attract', 'phone', 'photograph', 'play_music', 'record', 'avoid', 'recoil', 'slap_back', 'smack_butt', 'fart_at', 'moon', 'wedgie', 'wet_willy', 'flip_off', 'swear_at', 'burp_at', 'noogie', 'spit_at', 'fake_sneeze', 'spitball', 'raspberry']);
+ *  pranks: the evil button offers those itself, program/mischief.ts). Fire and water by hand (ignite, fill, pour,
+ *  empty) have their own buttons, which know the flame is lit and the vessel full (engine/player-actions.ts). */
+export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'ignite', 'fill', 'pour', 'empty', 'whirl', 'strike', 'attract', 'phone', 'photograph', 'play_music', 'record', 'avoid', 'recoil', 'slap_back', 'smack_butt', 'fart_at', 'moon', 'wedgie', 'wet_willy', 'flip_off', 'swear_at', 'burp_at', 'noogie', 'spit_at', 'fake_sneeze', 'spitball', 'raspberry']);
 
 /** Where a radius query looks when it is given none. */
 export const DEFAULT_RADIUS = 8;
@@ -720,7 +723,7 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
       return holder ? { bonus: 0.2 } : {};
     }
     case 'extinguish':
-      return thing.state.on_fire === true ? {} : { none: true };
+      return ablaze(thing, c.engine.props(thing) as Props | null) ? {} : { none: true };
     case 'pull': {
       // pulled all the way already: every lever and handle it has is on
       const ms = [...info.hinges, ...info.sliders];
@@ -879,7 +882,7 @@ function primaryGrip(c: Ctx, thing: Entity, info: ThingInfo): GripInfo | undefin
 function offersOn(c: Ctx, thing: Entity, dist: number, allow: boolean[] | null, out: Offer[]): void {
   const info = infoOf(c.engine, c.table, thing);
   const recent = c.engine.time - (c.engine.idle.lastScripted.get(thing.id) ?? -1e9) < RECENT_S;
-  const burning = thing.state.on_fire === true;
+  const burning = ablaze(thing, c.engine.props(thing) as Props | null);
   const actorId = c.actor?.id ?? 'player';
   for (const { v, as, ts } of pairOf(c.table, c.ainfo, info)) {
     if (allow && !allow[v.idx]) continue;

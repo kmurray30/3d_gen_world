@@ -12,6 +12,7 @@
  *   not mounted A    -> A gets off
  *   near [A, T]      -> A walks over (round the other side on the second try)
  *   not held X by A  -> A puts X down
+ *   filled X         -> A fills X at the nearest water (sim/liquids.ts): a well, a fountain, a pond, a sink
  *
  * The achievers are `call`s and plain steps with the things' ids in them, worked out from the world as it is when
  * the call starts, and each one plans its own verb's preconditions when it starts in turn (so a whirl's pick-up
@@ -31,6 +32,10 @@ import type { Cond, Step2 } from '../program/schema';
 import { canLift, entitiesOf, evalCond } from '../program/rel';
 import { handsOf, mountedOn, shutIn, standing, twoHanded } from './hands';
 import { PLAYER_BODY, REACH_M } from './body';
+import { nearestWater } from '../sim/liquids';
+
+/** How far an NPC goes for water to fill an empty vessel (metres). */
+const WATER_SEARCH_M = 60;
 
 /** A failure the command remembers: what could not be done, by whom, and why (what they said). */
 export interface PlanFailure {
@@ -205,6 +210,16 @@ export function achieve(engine: Engine, script: Script, actor: string, c: Cond, 
     if (attempt >= 2) return { fail: "I can't get there!" };
     // round the other side on the second try
     return { steps: [{ op: 'move', id: who, to: { rel: attempt ? 'behind' : 'near', of: to, dist: 'close' }, style: 'walk' }] };
+  }
+  if ('filled' in c) {
+    // an empty vessel is filled first, at the nearest water: an NPC walks there; the player's body only where it
+    // stands (within reach), else they say it is empty
+    const item = thing(c.filled);
+    const e = item ? w.get(item) : undefined;
+    if (!e) return { fail: `Where's the ${c.filled}?` };
+    if (attempt) return { fail: `The ${nameOf(e)} is empty!` };
+    const src = nearestWater(engine, w.get(actor) ?? e, actor === PLAYER_BODY ? REACH_M : WATER_SEARCH_M);
+    return src ? call('fill', { self: actor, item: e.id, source: src.id }) : { fail: `The ${nameOf(e)} is empty!` };
   }
   if ('all' in c) {
     const first = c.all.find((x) => !preHolds(engine, script, x));

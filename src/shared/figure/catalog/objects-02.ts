@@ -868,7 +868,7 @@ export const ENTRIES: CatalogEntry[] = [
     const b = m('bucket')
       .cyl([0.25, 0.27, 0.25], [0, 0.135, 0], { color: 'blue', taper: 1.2 })
       .torus([0.305, 0.305, 0.02], [0, 0.27, 0], { color: 'blue', rot: [90, 0, 0], tube: 0.1 })
-      .cyl([0.27, 0.006, 0.27], [0, 0.23, 0], { color: 'water', noInk: true });
+      .cyl([0.27, 0.006, 0.27], [0, 0.23, 0], { color: 'water', name: 'water', noInk: true });
     b.pair((s) => b.cyl([0.03, 0.02, 0.03], [s * 0.145, 0.245, 0], { color: 'navy', rot: [0, 0, 90] }));
     b.arc([0.3, 0.26, 0.012], [0, 0.245, 0], { color: 'silver', tube: 0.04, rot: [-75, 0, 0], name: 'handle', pivot: [0, 0.245, 0], mover: { kind: 'swing', axis: 'x', amount: 75 } });
     return b.act({ click: [A.operate('handle', 'up'), A.par(A.effect('water_spray', { dur: 1.2 }), A.say('Slosh!', 1.2)), A.wait(0.8), A.operate('handle', 'down')] }).done();
