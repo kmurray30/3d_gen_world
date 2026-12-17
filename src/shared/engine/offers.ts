@@ -159,7 +159,7 @@ export const CLICK_OFFER: Readonly<OfferVerb> = { cls: 'interact', utility: 0.5,
 
 /** Library verbs with a role a thing could fill that are deliberately not offered (see OFFER_VERBS): the reactions,
  *  and what a command asks for but nobody does unasked (whirling a thing over one's head, a blow with `strike`). */
-export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'whirl', 'strike', 'attract', 'phone', 'photograph', 'play_music', 'record', 'avoid', 'recoil']);
+export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'whirl', 'strike', 'attract', 'phone', 'photograph', 'play_music', 'record', 'avoid', 'recoil', 'slap_back']);
 
 /** Where a radius query looks when it is given none. */
 export const DEFAULT_RADIUS = 8;
