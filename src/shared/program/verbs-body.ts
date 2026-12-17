@@ -14,7 +14,7 @@
  * quadruped bow, each its own way; a person and a quadruped dance with their clips, anything else on feet with its
  * whole body (rig-restricted programs are tried first, §3.6).
  */
-import type { Program, Step2 } from './schema';
+import type { Need, Program, Step2 } from './schema';
 
 /* ----- getting up, getting about ----- */
 
@@ -65,6 +65,23 @@ function goTo(verb: 'walk' | 'run'): Program {
 }
 export const WALK: Program = goTo('walk');
 export const RUN: Program = goTo('run');
+
+/** What gets about on its wings and not its feet: a winged bug (a butterfly, a moth, a bee). Birds and bats walk
+ *  when told to walk; a person with wings (an angel, a fairy) walks too. */
+export const FLIER: Need = { rig: ['bug'], kinds: ['wing'] };
+/** A flier goes up to a thing on the wing, at a walk's or a run's pace (rig-restricted, so tried first, §3.6). */
+function flyTo(verb: 'walk' | 'run'): Program {
+  return {
+    v: 2,
+    class: 'shared',
+    verb,
+    roles: { self: FLIER, target: {} },
+    pre: [{ standing: 'self' }],
+    steps: [{ op: 'move', id: 'self', to: { rel: 'near', of: 'target', dist: 'touch' }, speed: verb, style: 'fly' }],
+  };
+}
+export const FLY_WALK: Program = flyTo('walk');
+export const FLY_RUN: Program = flyTo('run');
 
 /** §10 example 6: rise 0.4 of its height over 1.2 s, flapping (wings) or arms up beside it, hover, and come down. */
 export const FLOAT_UP: Program = {
@@ -286,4 +303,4 @@ export const HUG: Program = {
 };
 
 /** The body verbs, in the order they are registered (a verb's rig-restricted programs win whatever the order). */
-export const BODY_VERBS: readonly Program[] = [STAND_UP, WALK, RUN, FLOAT_UP, WAVE, CLAP, SALUTE, FACEPALM, TIP_HAT, HANDSHAKE, HUG, BOW, DANCE, DANCE_QUAD, DANCE_ANY];
+export const BODY_VERBS: readonly Program[] = [STAND_UP, WALK, RUN, FLY_WALK, FLY_RUN, FLOAT_UP, WAVE, CLAP, SALUTE, FACEPALM, TIP_HAT, HANDSHAKE, HUG, BOW, DANCE, DANCE_QUAD, DANCE_ANY];

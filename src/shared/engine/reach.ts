@@ -228,7 +228,9 @@ class StubReach implements Task {
     this.counted = true;
     this.name = clipFor(this.engine, this.args, actor);
     this.dur = Math.max((this.args.dur ?? 0.5) * Math.max(1, this.args.times) + this.args.hold, 0.2);
-    this.engine.emit({ type: 'anim', id: actor.id, name: this.name, times: 1 });
+    const t = this.args.targets[0];
+    const follows = this.args.follow && t && t.k !== 'player' ? t.id : undefined;
+    this.engine.emit({ type: 'anim', id: actor.id, name: this.name, times: 1, ...(follows ? { follows } : {}) });
     return true;
   }
   update(dt: number): boolean {

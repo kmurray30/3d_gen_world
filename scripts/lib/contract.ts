@@ -914,7 +914,7 @@ function rideAndDismount(s: Scene, pairs: Array<[string, string]>): void {
 }
 
 /** The movers' states that read on or open (`op_*`, a structure's `open_*`). */
-const movers = (s: Scene, id: string): Record<string, unknown> => Object.fromEntries(Object.entries(s.ent(id).state).filter(([key]) => key.startsWith('op_') || key.startsWith('open_')));
+const movers = (s: Scene, id: string): Record<string, unknown> => Object.fromEntries(Object.entries(s.ent(id).state).filter(([key]) => key.startsWith('op_') || key.startsWith('open_') || key.endsWith('_open')));
 
 /** Every slider of a thing, watched: whether one went in at least 0.8 of its travel and is back within 0.2. */
 function sliders(s: Scene, id: string): { see: () => void; readonly pressed: boolean; readonly said: string } {
@@ -962,7 +962,11 @@ function workAll(s: Scene, runs: Array<[string, string, string]>, each?: () => v
       if (name === 'press' && type === 'slider') {
         if (lever) s.check(lever.pressed, `press ${id} (${s.ent(id).word}): no slider went in and out (${lever.said})`);
         else s.check(s.events.slice(from).some((ev) => ev.type === 'stateChange' && ev.id === id), `press ${id} (${s.ent(id).word}): nothing changed`);
-      } else if (fully && posed) s.check(full(s, id, type), `${name} ${id} (${s.ent(id).word}): no ${type} went 0.8 of its way`);
+      } else if (fully && posed) {
+        // pulled open by a grip (verbs-things.ts PULL_OPEN): the hinge or slider it works, or it was open already
+        const ok = type === 'grip' ? full(s, id, 'hinge') || full(s, id, 'slider') || s.said(who).includes("It's open already.") : full(s, id, type);
+        s.check(ok, `${name} ${id} (${s.ent(id).word}): no ${type === 'grip' ? 'hinge or slider' : type} went 0.8 of its way`);
+      }
       else if (fully) s.check(Object.values(now).some((x) => x === true), `${name} ${id} (${s.ent(id).word}): no mover reads open (${JSON.stringify(now)})`);
       else s.check(JSON.stringify(now) !== before, `${name} ${id} (${s.ent(id).word}): no mover changed (${before})`);
     };
@@ -987,7 +991,7 @@ const VESSEL: Record<string, string | null> = { dolly: 'cup', fairy: null };
 const sprays = (s: Scene, id: string) => s.events.filter((ev) => ev.type === 'effect' && ev.name === 'water_spray' && ev.id === id);
 
 /** The movers out of a man's reach (well above his head): their programs work them and warn UNREACHABLE. */
-const OUT_OF_REACH: Record<string, string[]> = { well: ['operate', 'press', 'toggle', 'switch', 'pull', 'turn'], lamppost: ['operate', 'press', 'toggle', 'switch', 'pull', 'turn'], 'photo booth': ['toggle', 'switch'] };
+const OUT_OF_REACH: Record<string, string[]> = { well: ['operate', 'press', 'toggle', 'switch', 'pull', 'turn'], lamppost: ['operate', 'press', 'toggle', 'switch', 'pull', 'turn'], 'photo booth': ['toggle', 'switch'], 'dump truck': ['pull'] };
 
 /** Every (verb, set word) a working verb claims, split by whether it is in a man's reach. */
 let workClaims: { worked: Array<[string, string]>; high: Array<[string, string]> } | null = null;
@@ -1113,8 +1117,8 @@ const THING_VERB_CASES: ContractCase[] = [
     play: (s) => workAll(s, working().worked.map(([name], i): [string, string, string] => [name, `w${i}`, `t${i}`])),
   }),
   stockOnly({
-    name: "operate, toggle and switch out of reach (stock): a well's crank, a lamppost's lamp and a photo booth's flash work, the man's hand reaching up short of them",
-    covers: ['OPERATE', 'TOGGLE', 'SWITCH'],
+    name: "operate, toggle, switch and pull out of reach (stock): a well's crank, a lamppost's lamp, a photo booth's flash and a dump truck's cab door work, the man's hand reaching up short of them",
+    covers: ['OPERATE', 'TOGGLE', 'SWITCH', 'PULL'],
     words: [],
     allow: ['UNREACHABLE'],
     scene: () => working().high.flatMap(([, w], i) => {
@@ -1442,7 +1446,7 @@ const THING_VERB_CASES: ContractCase[] = [
     },
   },
   stockOnly({
-    name: 'push, every claimant (stock): every person pushes a kick scooter; a man pushes every thing in the set (what has wheels, rolls or he can lift goes; the rest will not budge)',
+    name: 'push, every claimant (stock): every person pushes a kick scooter; a man pushes every thing in the set (what has wheels, rolls or he can lift goes; a door, a gate or a hatch swings open; the rest will not budge)',
     covers: ['PUSH'],
     words: [],
     scene: () => [
@@ -1463,7 +1467,8 @@ const THING_VERB_CASES: ContractCase[] = [
       s.settle(undefined, 60);
       for (const who of ids) {
         const moved = flat(feet(s, target(who)), start.get(who)!);
-        const ok = moved >= 0.9 * s.leg(who) || s.said(who).includes("It won't budge!");
+        const opened = Object.values(movers(s, target(who))).some((x) => x === true);
+        const ok = moved >= 0.9 * s.leg(who) || opened || s.said(who).includes("It won't budge!");
         s.check(ok, `${s.ent(target(who)).word}: went ${moved.toFixed(2)} m and ${who} said ${s.said(who).join('|')}`);
       }
     },

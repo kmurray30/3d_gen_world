@@ -63,8 +63,9 @@ export type EngineEventBody =
   | { type: 'poke'; id: string; part?: string; clip?: string }
   /** A part of a code-drawn thing starts moving to a new pose. */
   | { type: 'pose'; id: string; part: string }
-  /** A whole-body move or gesture starting (for its sound). */
-  | { type: 'anim'; id: string; name: string; times: number }
+  /** A whole-body move or gesture starting (for its sound). `follows`: the clip stands in for a hand kept on this
+   *  thing while it moves (a reach with `follow`, reach.ts). */
+  | { type: 'anim'; id: string; name: string; times: number; follows?: string }
   /** A reach with the arms (IK) starting: `to` is what it reaches for (an entity or anchor reference), none for a
    *  point. For traces and sounds; the renderer reads the pose itself. */
   | { type: 'reach'; id: string; hand: string; to?: string }

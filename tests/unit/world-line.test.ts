@@ -78,8 +78,8 @@ describe('the world line', () => {
     expect(l).toContain(', base, top | is: flammable | does: open, operate, pull | parts: door (closed), windows (closed), roof, chimney | building house: w 6, d 5, stories 1');
     h.engine.world.get('house_1')!.state.door_open = true;
     expect(h.line('house_1')).toContain('hingeR5(hinge, 1, door), hingeR(hinge, 0, window_5)');
-    // `open` works the primary grip (the door), which is open now: only `close` is offered
-    expect(h.line('house_1')).toContain('| does: close, operate, pull | parts: door (open), windows (closed)');
+    // `open` and `pull` work the primary grip (the door), which is open now: `close` is offered, not them
+    expect(h.line('house_1')).toContain('| does: close, operate | parts: door (open), windows (closed)');
   });
 
   it('keeps to the schema\'s limits: 16 anchors of 40 characters, base and top last', () => {

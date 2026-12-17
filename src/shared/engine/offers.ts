@@ -22,7 +22,9 @@
  *
  * and checks only what changes: free slots (occupancy, §1.8), open or closed, on fire, held by someone else,
  * distance, and the actor's own state (carried off, knocked out, hands full). A failed check keeps the offer with
- * `ok: false` and a `why`; a static need that fails makes no offer at all.
+ * `ok: false` and a `why`; a static need that fails makes no offer at all. Beyond the verbs' needs, what the actor's
+ * body and strength allow makes no offer either (`capability`): a push on what would not budge, a light lit by hand,
+ * a horse on a chair, a baby working a trapdoor.
  *
  * Results sort by score (descending), then distance, then id. The player stands in as a person (a biped with
  * hands, holding what they carry), so the world line can say what a person could do with each thing, and the
@@ -40,7 +42,7 @@ import { toWorldAxes } from '../figure/pose';
 import { principalExtents } from '../props/units';
 import { movers, stateKey } from '../structure/joints';
 import { rigOf } from '../program/bind';
-import { anchorSetOf, canLift, itemExtents } from '../program/rel';
+import { anchorSetOf, canLift, itemExtents, massOf, LIFT_SHARE } from '../program/rel';
 import { figureOfEntity } from './transform';
 import { slotsOf } from './occupancy';
 import { crownHeight } from './sizing';
@@ -131,16 +133,18 @@ export const OFFER_VERBS: Readonly<Record<string, OfferVerb>> = {
   mount: { cls: 'interact', utility: 0.5 },
   dismount: { cls: 'interact', utility: 0.5 },
   drink: { cls: 'interact', utility: 0.6, thingSelf: true },
-  switch: { cls: 'interact', utility: 0.6 },
-  // a hinge alone is a door or a lid: those open and close, they are not pressed or toggled
-  press: { cls: 'interact', utility: 0.45, offerNeed: { not: ['openable'] } },
-  toggle: { cls: 'interact', utility: 0.5, offerNeed: { not: ['openable'] } },
-  operate: { cls: 'interact', utility: 0.4 },
-  pull: { cls: 'interact', utility: 0.4 },
-  turn: { cls: 'interact', utility: 0.4 },
+  switch: { cls: 'interact', utility: 0.6, offerNeed: { not: ['alive', 'wearable'] } },
+  // a hinge alone is a door or a lid: those open and close, they are not pressed or toggled. Nobody works a person
+  // or an animal's parts (a blacksmith's glowing hammer), nor a coat's zip, but to open it
+  press: { cls: 'interact', utility: 0.45, offerNeed: { not: ['openable', 'alive', 'wearable'] } },
+  toggle: { cls: 'interact', utility: 0.5, offerNeed: { not: ['openable', 'alive', 'wearable'] } },
+  operate: { cls: 'interact', utility: 0.4, offerNeed: { not: ['alive', 'wearable'] } },
+  pull: { cls: 'interact', utility: 0.4, offerNeed: { not: ['alive'] } },
+  turn: { cls: 'interact', utility: 0.4, offerNeed: { not: ['alive', 'wearable'] } },
   give: { cls: 'interact', utility: 0.6 },
-  handshake: { cls: 'interact', utility: 0.5 },
-  hug: { cls: 'interact', utility: 0.5 },
+  // with someone alive, who shakes or hugs back (not a doll)
+  handshake: { cls: 'interact', utility: 0.5, offerNeed: { flags: ['alive'] } },
+  hug: { cls: 'interact', utility: 0.5, offerNeed: { flags: ['alive'] } },
   fetch: { cls: 'interact', utility: 0.5, check: 'none' },
   put_down: { cls: 'interact', utility: 0.4 },
   drop: { cls: 'interact', utility: 0.3 },
@@ -196,6 +200,15 @@ export interface MoverRef {
   on0: boolean;
 }
 
+/** A control on a thing: the anchor, the mover it works and the kind of part that moves (a door, a button). */
+interface Control {
+  a: FigAnchor;
+  mover: MoverRef;
+  kind?: string;
+  /** A slider that moves down (a toaster's lever, a nail): pressed or pushed down, not pulled or turned. */
+  down?: boolean;
+}
+
 interface GripInfo {
   a: FigAnchor;
   /** Where it ranks for `pick … primary`: by what it opens, door first (tasks.ts PRIMARY_KINDS). */
@@ -221,8 +234,12 @@ interface ThingInfo {
   insides: FigAnchor[];
   mouths: FigAnchor[];
   grips: GripInfo[];
-  sliders: Array<{ a: FigAnchor; mover: MoverRef }>;
-  hinges: Array<{ a: FigAnchor; mover: MoverRef }>;
+  sliders: Control[];
+  hinges: Control[];
+  spinners: Control[];
+  lights: Control[];
+  /** Its mouth's height at scale 1 (what a quadruped drinks at, what it drinks from), when it has one. */
+  mouthY?: number;
   /** The first grip's name (what `pick_up` holds it by). */
   grip?: string;
   /** Crown height and arm reach at scale 1 (what it can reach up to). */
@@ -311,13 +328,19 @@ function compile(t: Table, caps: Caps, list: readonly FigAnchor[], e: Entity | n
     other: v.progs.map((p, i) => (v.other[i] && v.rest[i].length <= 1 ? meets(caps, p.roles[v.other[i]!]) && (!v.offerNeed || meets(caps, v.offerNeed)) : false)),
   }));
   const grips: GripInfo[] = [];
-  const sliders: Array<{ a: FigAnchor; mover: MoverRef }> = [];
-  const hinges: Array<{ a: FigAnchor; mover: MoverRef }> = [];
+  const controls: Record<'slider' | 'hinge' | 'spinner' | 'light', Control[]> = { slider: [], hinge: [], spinner: [], light: [] };
+  let mouthY: number | undefined;
   if (e) {
+    const kinds = fig ? partKinds(fig) : null;
+    const kindOf = (m: MoverRef) => kinds?.get(m.part)?.kind;
     for (const a of list) {
       if (a.type === 'grip') grips.push({ a, rank: openerRank(e, fig, a), mover: moverOf(e, fig, a), rest: restOf(e, fig, a) });
-      else if (a.type === 'slider') sliders.push({ a, mover: moverOf(e, fig, a) });
-      else if (a.type === 'hinge') hinges.push({ a, mover: moverOf(e, fig, a) });
+      else if (a.type === 'slider' || a.type === 'hinge' || a.type === 'spinner' || a.type === 'light') {
+        const mover = moverOf(e, fig, a);
+        const m = fig?.parts.find((p) => p.name === mover.part)?.mover;
+        const down = m?.kind === 'slide' && m.axis === 'y' && (m.amount ?? 0) < 0;
+        controls[a.type].push({ a, mover, kind: kindOf(mover), ...(down ? { down } : {}) });
+      } else if (a.type === 'mouth' && mouthY === undefined) mouthY = restOf(e, fig, a)[1];
     }
     // canonical order is the list's; the rank comes first, as `pick … primary` has it (ties: nearest, at query)
     grips.sort((x, y) => x.rank - y.rank);
@@ -331,8 +354,11 @@ function compile(t: Table, caps: Caps, list: readonly FigAnchor[], e: Entity | n
     insides: list.filter((a) => a.type === 'inside'),
     mouths: caps.flags.has('container') && !caps.flags.has('alive') ? list.filter((a) => a.type === 'mouth') : [],
     grips,
-    sliders,
-    hinges,
+    sliders: controls.slider,
+    hinges: controls.hinge,
+    spinners: controls.spinner,
+    lights: controls.light,
+    ...(mouthY !== undefined ? { mouthY } : {}),
     grip: list.find((a) => a.type === 'grip')?.name,
     crown,
     reach,
@@ -481,6 +507,10 @@ interface Ctx {
   cur: { id: string; lift: number; holder: Entity | null | undefined };
   /** The actor is carried off or knocked out: it can do nothing. */
   busy: boolean;
+  /** The actor's mass in kg (the player's, a person's). */
+  mass: number;
+  /** A person small enough to be carried (a baby, a fairy): it does not work things, shove them or set them going. */
+  carried: boolean;
   kids: Map<string, Entity[]>;
 }
 
@@ -583,6 +613,10 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
   const engine = c.engine;
   // what the actor holds is not walked to, pushed or thrown at
   if ((v.check === 'none' || v.generic) && role !== 'self' && role !== 'item' && c.actor && holderOfCur(c, thing)?.id === c.actor.id) return { none: true };
+  // a baby or a fairy does not work a thing, shove it or set it going
+  if (c.carried && WORKS.has(v.verb)) return { none: true };
+  const capable = capability(c, v, role, thing, info);
+  if (capable) return capable;
   switch (v.verb) {
     case 'sit': {
       if (c.actor?.parent === thing.id && info.seats.some((a) => c.actor!.anchor === `@${a.name}`)) return { why: 'state' };
@@ -720,6 +754,105 @@ function check(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInf
   const top = c.ainfo.caps.rig === 'quad' ? c.mouthTop : c.handTop;
   return liftOfCur(c, thing) > top ? { why: 'unreachable' } : {};
 }
+
+/** Working things, shoving them and setting them going: what a person small enough to be carried does not do. */
+const WORKS = new Set(['operate', 'press', 'toggle', 'switch', 'pull', 'turn', 'push', 'roll']);
+/** The player's mass, as a grown person's. */
+const PLAYER_KG = 80;
+/** Something on wheels, or that rolls, is pushed along up to this many times the pusher's own mass (a man pushes a
+ *  car; a boy does not push a lorry). What slides is what they could lift (LIFT_SHARE). */
+export const PUSH_ROLL_SHARE = 25;
+/** A body sits or rides on a thing no more than this many times wider (a horse does not sit on a chair). */
+const SEAT_WIDTH = 1.5;
+/** A person sits in a vehicle's seat when no taller than this many times the vehicle. */
+const VEHICLE_HEIGHTS = 1.5;
+/** Part kinds that are a thing's door, gate or hatch: pushed, it swings open (verbs-things.ts SWINGS). */
+const LEAVES = ['door', 'gate', 'hatch'];
+
+/**
+ * What the actor's body and strength allow, beyond the verb's needs (§2.6): a thing too heavy to shove, a light by
+ * hand, a seat too small, a ride an animal cannot take. Null when the verb's own check decides.
+ */
+function capability(c: Ctx, v: VerbEntry, role: string, thing: Entity, info: ThingInfo): Verdict | null {
+  const flags = info.caps.flags;
+  switch (v.verb) {
+    case 'push': {
+      if (role !== 'target' || rigOf(thing) !== 'prop') return null;
+      // a coat, a hat, a sheet of paper or a scroll is not pushed along: it crumples
+      const ext = itemExtents(thing);
+      const mat = c.engine.props(thing)?.mat;
+      if (flags.has('wearable') || ((mat === 'paper' || mat === 'cloth') && Math.min(...ext) < 0.2)) return { none: true };
+      // what the push does (verbs-things.ts PUSH): roll it, slide it, swing it open; else it would not budge
+      const m = massOf(c.engine, thing);
+      if (info.caps.types.has('wheel') || flags.has('rollable')) return m <= PUSH_ROLL_SHARE * c.mass ? null : { none: true };
+      if (flags.has('holdable') && m <= LIFT_SHARE * c.mass) return null;
+      if (flags.has('openable') && !flags.has('container') && LEAVES.some((k) => info.caps.kinds.has(k))) {
+        const g = primaryGrip(c, thing, info);
+        return g && moverOn(thing, g.mover) ? { why: 'state', anchor: g.a.name } : null;
+      }
+      return { none: true };
+    }
+    case 'pull': {
+      // an openable thing is pulled open by the handle `open` takes (PULL_OPEN), when it is shut and in reach; else
+      // a lever or a handle, not a button, a switch or what goes down
+      if (flags.has('openable') && info.grips.length) {
+        const g = primaryGrip(c, thing, info)!;
+        if (moverOn(thing, g.mover)) return { why: 'state', anchor: g.a.name };
+        return liftOfCur(c, thing) + g.rest[1] * thing.scale > c.handTop ? { why: 'unreachable', anchor: g.a.name } : null;
+      }
+      return [...info.hinges, ...info.sliders].some((x) => x.kind !== 'button' && x.kind !== 'switch' && !x.down) ? null : { none: true };
+    }
+    case 'turn':
+      // a spinner, else a knob's latch (a lever on a slider, not one pressed down): not a drawer, a zip or a curtain
+      return info.spinners.length || info.sliders.some((x) => x.kind === 'lever' && !x.down) ? null : { none: true };
+    case 'roll':
+      // hands set rolling what they could push along (a man and a car, not a boy and a lorry); a nose, what weighs
+      // no more than the one nudging (a dog and a scooter, not a dog and a plane)
+      return role === 'self' && massOf(c.engine, thing) > (c.hands ? PUSH_ROLL_SHARE : 1) * c.mass ? { none: true } : null;
+    case 'operate':
+    case 'press':
+    case 'toggle':
+    case 'switch': {
+      // whether the program that binds works a light (verbs-things.ts: a switch with its light, else a hinge, a
+      // slider or a spinner, else a light)
+      const rocker = info.hinges.length > 0 && info.lights.length > 0 && !flags.has('openable');
+      const others = v.verb === 'switch' ? rocker : v.verb === 'toggle' ? info.hinges.length > 0 : v.verb === 'press' ? info.hinges.length + info.sliders.length > 0 : info.hinges.length + info.sliders.length + info.spinners.length > 0;
+      if (others || !info.lights.length || flags.has('electric')) return null;
+      // a flame by hand: put out (pinched, blown), never pressed, and never lit
+      if (v.verb === 'press' || !info.lights.some((x) => moverOn(thing, x.mover))) return { none: true };
+      return null;
+    }
+    case 'sit':
+    case 'mount':
+    case 'ride': {
+      if (!c.actor) return null;
+      // a body much wider than the seat does not sit on it (a horse on a chair; a man on a horse does)
+      const a = itemExtents(c.actor);
+      const t = itemExtents(thing);
+      if (v.verb === 'sit' && Math.max(a[0], a[2]) > SEAT_WIDTH * Math.max(t[0], t[2])) return { none: true };
+      // a vehicle's seat (a car's, a plane's) or a mount's back is a person's, or a pet's: no giant in a car, no
+      // horse in a plane or on another horse
+      if (flags.has('rideable') && info.seats.length) {
+        const fits = c.ainfo.caps.rig === 'biped' ? flags.has('alive') || c.height <= VEHICLE_HEIGHTS * itemExtents(thing)[1] : c.ainfo.caps.flags.has('holdable');
+        if (!fits) return { none: true };
+      }
+      if (v.verb === 'sit') return null;
+      // only a person rides an animal; driving (a seat and no deck to stand on) takes hands
+      if (flags.has('alive') && c.ainfo.caps.rig !== 'biped') return { none: true };
+      if (v.verb === 'ride' && !flags.has('alive') && !info.stands.length && !c.hands) return { none: true };
+      return null;
+    }
+    case 'drink': {
+      // a quadruped laps from a container whose rim is no higher than its mouth (verbs-things.ts DRINK_QUAD_FROM)
+      if (role === 'self' || c.ainfo.caps.rig !== 'quad' || !info.mouths.length || c.ainfo.mouthY === undefined) return null;
+      const rim = liftOfCur(c, thing) + restOfMouth(thing, info) * thing.scale;
+      return rim > c.ainfo.mouthY * (c.actor?.scale ?? 1) ? { none: true } : null;
+    }
+  }
+  return null;
+}
+/** A container's mouth (its rim) height at scale 1. */
+const restOfMouth = (thing: Entity, info: ThingInfo) => info.mouthY ?? itemExtents(thing)[1] / (thing.scale || 1);
 
 /** The grip `pick … primary` would choose: the best rank, ties the nearest to the actor, then canonical order. */
 function primaryGrip(c: Ctx, thing: Entity, info: ThingInfo): GripInfo | undefined {
@@ -869,6 +1002,8 @@ export function queryOffers(engine: Engine, actor: string, o: OfferQuery = {}): 
     hands: ainfo.caps.types.has('hand'),
     cur: { id: '', lift: NaN, holder: undefined },
     busy: !!a && (!!holderOf(engine, a) || a.state.knocked_out === true),
+    mass: a ? massOf(engine, a) : PLAYER_KG,
+    carried: ainfo.caps.rig === 'biped' && ainfo.caps.flags.has('holdable') && ainfo.caps.flags.has('alive'),
     kids,
   };
   const allow = o.verbs || o.classes ? table.verbs.map((v) => (!o.verbs || o.verbs.includes(v.verb)) && (!o.classes || o.classes.includes(v.cls))) : null;
