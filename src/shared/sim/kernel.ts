@@ -310,7 +310,8 @@ export class Kernel {
     return this.holds(e, em.when) ? 'lit' : 'out';
   }
 
-  /** The living things a thing is held or carried by (its parent chain): a flame does not heat its holder. */
+  /** What a thing is held, carried or stood in by (its parent chain, short of a building): a flame does not heat its
+   *  holder (the hand, the person, the candlestick, the table it stands on, the lantern's box). */
   private holders(id: string): string[] {
     const w = this.engine.world;
     const out: string[] = [];
@@ -318,7 +319,8 @@ export class Kernel {
     for (let depth = 0; depth < 6 && e?.parent; depth++) {
       const p = w.get(e.parent);
       if (!p) break;
-      if (has(this.props(p), 'alive')) out.push(p.id);
+      // (a building is heated from inside by distance to its walls instead: flameTo)
+      if (!p.structure) out.push(p.id);
       e = p;
     }
     return out;
