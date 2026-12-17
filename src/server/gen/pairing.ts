@@ -358,10 +358,27 @@ function traceOf(engine: Engine, before: Map<string, Snap>, events: EngineEvent[
     const p = engine.world.worldPos(e);
     const d = Math.hypot(p[0] - b.pos[0], p[1] - b.pos[1], p[2] - b.pos[2]);
     const parent = e.parent !== b.parent ? (e.parent ? ` and is now ${placeOn(engine, e, name(e.parent))}` : ' and was let go') : '';
-    if (d > 0.05 || parent) add(`${name(id)} moved ${d.toFixed(1)} m${Math.abs(p[1] - b.pos[1]) > 0.1 ? `, ${p[1] > b.pos[1] ? 'up' : 'down'} ${Math.abs(p[1] - b.pos[1]).toFixed(1)} m` : ''}${parent}`);
+    if (d > 0.05 || parent) add(`${name(id)} moved ${d.toFixed(1)} m${Math.abs(p[1] - b.pos[1]) > 0.1 ? `, ${p[1] > b.pos[1] ? 'up' : 'down'} ${Math.abs(p[1] - b.pos[1]).toFixed(1)} m` : ''}${parent || beside(engine, before, id, name)}`);
     else if ((b.far ?? 0) > 0.3) add(`${name(id)} went ${b.far!.toFixed(1)} m out and came back`);
   }
   return lines.slice(0, MAX_TRACE);
+}
+
+/** ", ending up beside the target" when the lab's actor went over to the target, unattached, and ended nearer it
+ *  than it started and within an arm's length of its edge: what a walk or a run comes to. */
+function beside(engine: Engine, before: Map<string, { pos: number[] }>, id: string, name: (id: string) => string): string {
+  const other = id === 'actor' ? 'target' : null;
+  const a = engine.world.get(id);
+  const o = other ? engine.world.get(other) : undefined;
+  const b0 = before.get(id);
+  const o0 = other ? before.get(other) : undefined;
+  if (!a || !o || !b0 || !o0 || a.parent || o.parent === id) return '';
+  const pa = engine.world.worldPos(a);
+  const po = engine.world.worldPos(o);
+  const flat = (x: number[], y: number[]) => Math.hypot(x[0] - y[0], x[2] - y[2]);
+  const now = flat(pa, po);
+  const edge = radiusOf(a.word) + radiusOf(o.word) + 0.6;
+  return now < flat(b0.pos, o0.pos) - 0.05 && now <= edge ? `, ending up beside ${name(other!)}` : '';
 }
 
 /** What a part's mover did, by the mover's kind and the part's (§3.2): "door" "swings open", "button" "is pressed

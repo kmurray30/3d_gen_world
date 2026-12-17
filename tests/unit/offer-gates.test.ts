@@ -186,6 +186,12 @@ describe('the harness: who acts, and how it is said', () => {
     expect(judgedVerb({ actor: 'butterfly', verb: 'sit', roles: { self: 'actor', target: 'target' } })).toBe('sit');
   });
 
+  it('says a walk or a run ends beside the target', () => {
+    expect(play('girl', 'walk', 'hat').trace).toEqual([expect.stringMatching(/^the girl moved [\d.]+ m, ending up beside the hat$/)]);
+    expect(play('farmer', 'run', 'horse').trace.join(' / ')).toContain('ending up beside the horse');
+    expect(play('man', 'push', 'chair').trace.join(' / ')).not.toContain('beside the man');
+  });
+
   it('says what a control did: a button pressed in and let out, a switch flipped and its lamp lit', () => {
     const press = playTriple({ actor: 'boy', verb: 'press', target: 'button (mechanical)', roles: { self: 'actor', target: 'target' } }, libraryResolver);
     expect(press.trace).toContain('the button (mechanical) is pressed in, then pops back out');
