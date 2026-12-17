@@ -18,7 +18,12 @@ import { figureOfEntity, isSolidFigure } from './transform';
 import { footprintRadius } from './sizing';
 import { moverBody } from './collide';
 import { DETOUR, DETOUR_S, Steer } from './steer';
-import { clearWay, standSpot } from './approach';
+import { endTravel, gaitSpeed, travel } from './gait';
+import { COMES_OVER, EYE_CLEAR_M, SOCIAL_GAP, SOCIAL_GAP_ELSE, clearWay, socialSpot, standSpot } from './approach';
+import { PLAYER_BODY } from './body';
+import { restGeometry } from '../figure/kinds';
+import { restFacing } from '../figure/pose';
+import { limbReach, limbsOf } from '../figure/limbs';
 import { slotsOf } from './occupancy';
 import { lerpAngle } from './facing';
 import { easeInOut } from './math';
@@ -220,7 +225,27 @@ export class UseTask extends SubScriptTask {
     const child = this.run(this.step.do, this.step.as ? [[this.step.as, { k: 'anchor', ent: this.place.id, name: this.place.a.name }]] : []);
     // a place on the actor itself (a catch's own hand) or one held for an arriving item: no approach, no align
     // (the player's body does it from where it stands: it only turns to it, engine/body.ts)
-    if (!item && this.place.id !== this.actor) child.running.push(e.bodyRooted(this.actor) ? e.turnToward(this.actor, { k: 'anchor', id: this.place.id, a: this.place.a }) : new ApproachTask(e, this.actor, { k: 'anchor', id: this.place.id, a: this.place.a }));
+    if (!item && this.place.id !== this.actor) child.running.push(this.approach());
+  }
+  /**
+   * How the actor gets to its place. The player's rooted body does things from where it stands: another body that
+   * can walk comes to stand in front of it for an act done together (COMES_OVER: a handshake, a hug, a thing handed
+   * over), else it turns to the place.
+   * Anyone doing something to the player's rooted body comes to stand in front of it the same way. Anything else
+   * walks up to the place (ApproachTask).
+   */
+  private approach(): Task {
+    const e = this.engine;
+    const place = this.place!;
+    const host = e.world.get(place.id);
+    const target: Target = { k: 'anchor', id: place.id, a: place.a };
+    const verb = verbOf(this.script);
+    if (e.bodyRooted(this.actor)) return host && COMES_OVER.has(verb) && walksOver(e, host) ? new ComeBeforeTask(e, host.id, this.actor, verb) : e.turnToward(this.actor, target);
+    const me = e.world.get(this.actor);
+    if (host && me && e.bodyRooted(host.id) && walksOver(e, me)) return new ComeBeforeTask(e, this.actor, host.id, verb);
+    // up to another body for a handshake or a hug: its gap away in front of it, not 0.75 of a reach from its chest
+    const off = host && me && host.id !== me.id && FACE_TO_FACE.has(verb) && walksOver(e, host) ? ComeBeforeTask.gap(e, me, host, verb) : undefined;
+    return new ApproachTask(e, this.actor, target, off);
   }
   override update(dt: number): boolean {
     if (this.ended) {
@@ -288,6 +313,8 @@ class ApproachTask implements Task {
     private readonly engine: Engine,
     private readonly actor: string,
     private readonly target: Target,
+    /** Metres from the middle of what the place is on, out along the place's normal (a face-to-face act's gap). */
+    private readonly standOff?: number,
   ) {
     this.entity = actor;
     this.claims = [{ entity: actor, channel: 'facing' }];
@@ -305,8 +332,10 @@ class ApproachTask implements Task {
     let x: number, z: number;
     if (n && Math.abs(n[1]) < Math.SQRT1_2 && Math.hypot(n[0], n[2]) > 1e-6) {
       const l = Math.hypot(n[0], n[2]);
-      x = p.at[0] + (n[0] / l) * 0.75 * reach;
-      z = p.at[2] + (n[2] / l) * 0.75 * reach;
+      const from = this.standOff !== undefined ? w.worldPos(host) : p.at;
+      const out = this.standOff ?? 0.75 * reach;
+      x = from[0] + (n[0] / l) * out;
+      z = from[2] + (n[2] / l) * out;
     } else {
       const c = w.worldPos(host);
       let dx = at[0] - c[0], dz = at[2] - c[2];
@@ -413,6 +442,163 @@ class ApproachTask implements Task {
     return false;
   }
 }
+
+/** Verbs done face to face with another body, whose `use` approach stands the act's gap off (SOCIAL_GAP). */
+const FACE_TO_FACE: ReadonlySet<string> = new Set(['handshake', 'hug', 'high_five']);
+
+/** The verb of the program a script runs (its own, else the nearest caller's). */
+function verbOf(script: Script): string {
+  for (let s: Script | null = script; s; s = s.parent) if (s.verb) return s.verb;
+  return '';
+}
+
+/** Whether a body can walk over to someone: on its own feet on the ground, awake, not the player's. */
+function walksOver(engine: Engine, e: Entity): boolean {
+  if (e.id === PLAYER_BODY || e.structure || e.parent || e.hidden || e.state.knocked_out === true || e.state.alive === false) return false;
+  if (e.kind !== 'human' && e.kind !== 'humanoid' && e.kind !== 'animal') return false;
+  const fig = figureOfEntity(e);
+  return !!fig && (fig.rig === 'biped' || fig.rig === 'quad') && engine.world.onGround(e, 0.1);
+}
+
+/**
+ * Someone comes to stand in front of the player's rooted body for a two-person act (design: "As built (two-person
+ * acts with the player)"): to a comfortable spot in their view (approach.ts `socialSpot`), the act's gap apart
+ * (`SOCIAL_GAP`, a share of the two bodies' reach; never so near that the face is within EYE_CLEAR_M of the eye),
+ * walking round what is in the way; then it turns to face them. One already standing in front of them at about
+ * that gap only turns. The rooted body never moves or turns for it.
+ */
+class ComeBeforeTask implements Task {
+  entity: string;
+  channel: Channel = 'xz';
+  claims: Array<{ entity: string; channel: Channel }>;
+  delay = 0;
+  started = false;
+  preempted = false;
+  private dest: Vec3 | null = null;
+  private steer?: Steer;
+  private t = 0;
+  private cap = 0;
+  private turn = -1;
+  private yaw0 = 0;
+  private yaw1 = 0;
+  constructor(
+    private readonly engine: Engine,
+    private readonly mover: string,
+    private readonly partner: string,
+    private readonly verb: string,
+  ) {
+    this.entity = mover;
+    this.claims = [{ entity: mover, channel: 'facing' }];
+  }
+  /** How far apart they stand, metres (feet to feet). */
+  static gap(engine: Engine, mover: Entity, partner: Entity, verb: string): number {
+    let d = (SOCIAL_GAP[verb] ?? SOCIAL_GAP_ELSE) * ((armReach(engine, mover) + armReach(engine, partner)) / 2);
+    // the player's eye is over their feet: the face and chest (leaning in a little) stay out of it
+    if (partner.id === PLAYER_BODY) d = Math.max(d, EYE_CLEAR_M + upperFront(mover) + 0.12);
+    return Math.max(d, 0.5 * (footprintRadius(mover) + footprintRadius(partner)) + 0.1);
+  }
+  start(): boolean {
+    const w = this.engine.world;
+    const e = w.get(this.mover);
+    const p = w.get(this.partner);
+    if (!e || !p) return false;
+    const at = w.worldPos(p);
+    const pfig = figureOfEntity(p);
+    const facing = pfig ? restFacing(p, pfig) : (p.yaw ?? 0);
+    const dist = ComeBeforeTask.gap(this.engine, e, p, this.verb);
+    const me = w.worldPos(e);
+    const now = Math.hypot(me[0] - at[0], me[2] - at[2]);
+    const bearing = (Math.atan2(me[0] - at[0], me[2] - at[2]) * 180) / Math.PI;
+    const off = Math.abs(((((bearing - facing) % 360) + 540) % 360) - 180);
+    // already in front of them, about that far off: it only turns to them
+    if (off <= 36 && now >= dist - 0.05 && now <= dist + 0.35) {
+      this.beginTurn(e);
+      return true;
+    }
+    const body = moverBody(e, { skip: [p.id], turns: true });
+    this.dest = socialSpot(w, e, body, at, facing, dist);
+    if (!this.dest || e.parent || !w.onGround(e, 0.1)) {
+      this.beginTurn(e);
+      return true;
+    }
+    this.steer = new Steer(w, e, body);
+    this.cap = (DETOUR * Math.hypot(me[0] - this.dest[0], me[2] - this.dest[2])) / gaitSpeedOf(e) + DETOUR_S;
+    return true;
+  }
+  private beginTurn(e: Entity): void {
+    const w = this.engine.world;
+    const p = w.get(this.partner);
+    this.turn = 0;
+    this.yaw0 = e.yaw ?? 0;
+    const me = w.worldPos(e);
+    const at = p ? w.worldPos(p) : me;
+    const heading = Math.hypot(at[0] - me[0], at[2] - me[2]) > 1e-3 ? (Math.atan2(at[0] - me[0], at[2] - me[2]) * 180) / Math.PI : this.yaw0;
+    const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
+    this.yaw1 = fig?.view === 'side' ? heading + 90 : heading;
+  }
+  update(dt: number): boolean {
+    const w = this.engine.world;
+    const e = w.get(this.mover);
+    if (!e || !w.has(this.partner)) return true;
+    if (this.turn >= 0) {
+      this.turn += dt;
+      const k = Math.min(1, this.turn / 0.3);
+      e.yaw = lerpAngle(this.yaw0, this.yaw1, easeInOut(k));
+      e.flip = false;
+      return k >= 1;
+    }
+    const dest = this.dest!;
+    const steer = this.steer!;
+    this.t += dt;
+    const [mx, mz] = steer.advance(dest[0], dest[2], gaitSpeedOf(e) * dt, dt);
+    e.pos[1] = w.ground(e.pos[0], e.pos[2]);
+    const left = Math.hypot(dest[0] - e.pos[0], dest[2] - e.pos[2]);
+    if (left < 1e-3) e.pos = [...dest];
+    const moved = Math.hypot(mx, mz);
+    const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
+    if (fig && moved > 1e-4) {
+      const heading = (Math.atan2(mx, mz) * 180) / Math.PI;
+      e.yaw = fig.view === 'side' ? heading + 90 : heading;
+      e.flip = false;
+    }
+    travel(this.engine, e, moved, dt, 'walk');
+    // there, out of time or stuck close by: close enough, it turns to them from where it stands
+    if (left < 1e-3 || this.t > this.cap || steer.stuck || (steer.blocked && left < steer.body.r + 0.6)) {
+      endTravel(this.engine, e.id);
+      this.beginTurn(e);
+    }
+    return false;
+  }
+  cancel(): void {
+    endTravel(this.engine, this.mover);
+  }
+}
+
+/** How far a body's arm reaches from the shoulder, metres (its longer arm, straight out; else what its extents
+ *  say a reach is). */
+export function armReach(engine: Engine, e: Entity): number {
+  const fig = figureOfEntity(e);
+  const arms = fig ? limbsOf(fig).arms : null;
+  const l = arms ? (arms.R ?? arms.L) : null;
+  if (fig && l) return limbReach(fig, l) * (e.scale || 1);
+  return extentsOf(engine, { k: 'ent', id: e.id })?.reach ?? 0.6;
+}
+
+/** How far a body's upper half (its chest, its head) stands out in front of its feet, metres. */
+function upperFront(e: Entity): number {
+  const fig = figureOfEntity(e);
+  if (!fig) return footprintRadius(e);
+  const g = restGeometry(fig);
+  let front = 0;
+  for (const p of fig.parts) {
+    const b = g.world.get(p.name);
+    if (b && p.scale !== 0 && b.max[1] > 0.55 * fig.heightM) front = Math.max(front, b.max[2]);
+  }
+  return front * (e.scale || 1);
+}
+
+/** A walker's pace, as the reach's walk takes it (the gait's speed for its legs, §7.5). */
+const gaitSpeedOf = (e: Entity): number => gaitSpeed(e, e.kind === 'animal' ? 2.2 : 1.4, 'walk');
 
 /**
  * `call` (§3.8): binds the callee when its step starts (so it sees things spawned earlier in the script) and runs it
