@@ -5,6 +5,7 @@
  */
 import type { Structure } from './structure/types';
 import type { TerrainSpec } from './terrain/field';
+import type { Cond, Step2 } from './program/schema';
 
 export type Kind = 'object' | 'human' | 'humanoid' | 'animal' | 'other';
 export type MassClass = 'light' | 'medium' | 'heavy' | 'animal' | 'person';
@@ -133,6 +134,47 @@ export interface World {
   sky?: TimeOfDay;
   /** Game rules; undefined = all on. */
   rules?: WorldRules;
+  /** The world's clock, in minutes since the first midnight (engine/agenda.ts); undefined = noon of the first day. */
+  clock?: number;
+  /** Actors' lasting goals (engine/agenda.ts); undefined = none. */
+  agenda?: GoalState[];
+}
+
+/** A goal an actor keeps (engine/agenda.ts): the steps it runs, its triggers, and how far it has got. */
+export interface GoalState {
+  /** `g<n>`, in the order goals were given. */
+  id: string;
+  who: string;
+  /** The command that gave it. */
+  cmd: string;
+  name?: string;
+  do: Step2[];
+  /** Names the giving command had bound (things it made), which the steps may use. */
+  names?: Record<string, string[]>;
+  when?: Cond;
+  until?: Cond;
+  /** Time of day it runs at, minutes after midnight. */
+  at?: number;
+  every?: 'day' | number;
+  /** Runs once that actor is done with what it is doing. */
+  after?: string;
+  /** Runs once the goal of that name has run (or is gone). */
+  follows?: string;
+  times?: number;
+  state: 'wait' | 'run' | 'done';
+  runs: number;
+  /** Clock time it may run next. */
+  due?: number;
+  /** For `when`: the condition was false since the last run (a goal runs when its condition comes true). */
+  armed?: boolean;
+  /** `follows`: how many runs the followed goal had when this one was given; `gate`: it has run since. */
+  base?: number;
+  gate?: boolean;
+  afterDone?: boolean;
+  /** A command took its actor mid-run: run again once free. */
+  resume?: boolean;
+  /** The script of the run in progress. */
+  script?: string;
 }
 
 export interface HealthResponse {

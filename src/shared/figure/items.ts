@@ -390,6 +390,11 @@ export function figureKeys(): string[] {
 /** The sample figure for a vocabulary word, or null. The word as it is first ("the constitution" is a thing of
  *  its own), then without a leading article ("a dog"), then their synonyms. */
 export function figureFor(word: string): Figure | null {
+  // a piece keeps its part's name as drawn (`man#armR`): looked up as it is before any lower-casing
+  if (word.includes('#')) {
+    const piece = getFigure(word);
+    if (piece) return piece;
+  }
   const exact = word.toLowerCase().trim();
   const bare = exact.replace(/^(a|an|the)\s+/, '');
   for (const w of exact === bare ? [exact] : [exact, bare]) {

@@ -9,6 +9,12 @@ import type { JobMeta, JudgeItem } from './provider';
  * dog's tail by kind. A thing a script needs that is not in the world is spawned first.
  */
 export function mockScript(command: string, ctx: CompactWorld): Step2[] {
+  // a repair of a failed chain (client/app/repair.ts): "[repair] <actor> could not <verb>: <what they said> ..."
+  const rep = /^\[repair\] (\S+) could not/.exec(command);
+  if (rep) {
+    const who = ctx.entities.find((e) => e.id === rep[1])?.id;
+    return who ? [{ op: 'anim', id: who, name: 'shrug' }, { op: 'say', id: who, text: 'Oh well.' }] : [{ op: 'say', text: 'Oh well.' }];
+  }
   const c = command.toLowerCase();
   const find = (re: RegExp) => ctx.entities.find((e) => re.test(e.word))?.id;
   const house = find(/house|hut|cabin|castle/);

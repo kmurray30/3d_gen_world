@@ -13,6 +13,9 @@ export const env = {
   llmModel: process.env.LLM_MODEL ?? 'grok-4-1-fast-non-reasoning',
   llmBaseUrl: process.env.LLM_BASE_URL ?? 'https://api.x.ai/v1',
   mockLlm: process.env.MOCK_LLM === '1',
+  /** Model repair of a chain that failed part way (design "As built (chains, preconditions and agendas)"): the
+   *  client asks for a few steps of what the actor does instead. Off unless REPAIR_LLM=1. */
+  repairLlm: process.env.REPAIR_LLM === '1',
   /** Rung 2 of the program ladder: OpenAI embeddings (text-embedding-3-small, 256 dims). Empty = the rung is skipped. */
   openaiApiKey: process.env.OPENAI_API_KEY ?? '',
   /** TypeSafe Jev: decides whether a novel word is a building. Empty = keyword heuristic. */

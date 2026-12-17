@@ -27,6 +27,7 @@ import { slotsOf } from '../engine/occupancy';
 import { principalExtents } from '../props/units';
 import { getFigure } from '../figure/items';
 import type { Cond, Len, Rel } from './schema';
+import { handFree, isOpen, mountedOn, shutIn, standing } from '../engine/hands';
 
 /**
  * The props a program's needs and conditions read (§2.1): flags, material, unit. The engine's `props` hook
@@ -505,6 +506,31 @@ export function evalCond(engine: Engine, script: Script | null, c: Cond): boolea
     // MERGE: meters live on the entity once the 1d kernel lands (Entity.sim); until then every meter reads 0
     const v = Number((e as unknown as { sim?: Record<string, number> } | undefined)?.sim?.[c.key] ?? 0);
     return (c.gte === undefined || v >= c.gte) && (c.lt === undefined || v < c.lt);
+  }
+  if ('handfree' in c) {
+    const by = entityOf(engine, script, c.handfree);
+    const item = c.for !== undefined ? entityOf(engine, script, c.for) : undefined;
+    return !!by && handFree(engine, by.id, item?.id);
+  }
+  if ('standing' in c) {
+    const e = entityOf(engine, script, c.standing);
+    return !!e && standing(engine, e.id);
+  }
+  if ('mounted' in c) {
+    const e = entityOf(engine, script, c.mounted);
+    return !!e && !!mountedOn(engine, e.id);
+  }
+  if ('open' in c) {
+    const e = entityOf(engine, script, c.open);
+    return !!e && isOpen(engine, e.id);
+  }
+  if ('loose' in c) {
+    const e = entityOf(engine, script, c.loose);
+    return !!e && !shutIn(engine, e.id);
+  }
+  if ('idle' in c) {
+    const e = entityOf(engine, script, c.idle);
+    return !!e && engine.actorIdle(e.id, script?.root.id);
   }
   if ('near' in c) {
     const a = entityOf(engine, script, c.near[0]);

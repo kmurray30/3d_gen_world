@@ -1,4 +1,4 @@
-import type { Entity, PlayerState, TimeOfDay, Vec3, World, WorldRules } from '../types';
+import type { Entity, GoalState, PlayerState, TimeOfDay, Vec3, World, WorldRules } from '../types';
 import { MAX_ENTITIES, WORLD_RADIUS, worldRadius } from '../types';
 import { figureOfEntity, parentAnchor, worldPos } from './transform';
 import { lerpAngle } from './facing';
@@ -50,6 +50,11 @@ export class WorldModel implements PoseHost {
   preset?: string;
   seed?: number;
   sky: TimeOfDay;
+  /** The clock, in minutes since the first midnight (agenda.ts). */
+  clock = 720;
+  /** Actors' goals (agenda.ts), and the last goal number given. */
+  agenda: GoalState[] = [];
+  goalSeq = 0;
   /** Game rules (fire spread, the kernel); absent keys are on. */
   rules: WorldRules = {};
   /** The recipe and its baked heights; null = the flat meadow at y 0. */
@@ -82,6 +87,7 @@ export class WorldModel implements PoseHost {
     this.preset = world.preset;
     this.seed = world.seed;
     this.sky = world.sky ?? 'day';
+    this.loadAgenda(world);
     this.rules = { ...(world.rules ?? {}) };
     this.setTerrain(world.terrain);
     this.ensureYaw();
@@ -348,7 +354,16 @@ export class WorldModel implements PoseHost {
       ...(this.terrainSpec ? { terrain: this.terrainSpec } : {}),
       ...(this.sky !== 'day' ? { sky: this.sky } : {}),
       ...(Object.keys(this.rules).length ? { rules: { ...this.rules } } : {}),
+      ...(this.clock !== 720 ? { clock: this.clock } : {}),
+      ...(this.agenda.some((g) => g.state !== 'done') ? { agenda: this.agenda.filter((g) => g.state !== 'done').map(savedGoal) } : {}),
     };
+  }
+
+  /** A snapshot's clock and goals: a goal that was running waits to run again (its script is not saved). */
+  private loadAgenda(world: World): void {
+    this.clock = world.clock ?? 720;
+    this.agenda = (world.agenda ?? []).map(savedGoal);
+    this.goalSeq = this.agenda.reduce((m, g) => Math.max(m, Number(g.id.slice(1)) || 0), 0);
   }
 
   /** Replace all state from a snapshot (undo/reset). */
@@ -367,10 +382,21 @@ export class WorldModel implements PoseHost {
     this.preset = world.preset;
     this.seed = world.seed;
     this.sky = world.sky ?? 'day';
+    this.loadAgenda(world);
     this.rules = { ...(world.rules ?? {}) };
     if (JSON.stringify(world.terrain ?? null) !== JSON.stringify(this.terrainSpec ?? null)) this.setTerrain(world.terrain);
     this.ensureYaw();
   }
+}
+
+function savedGoal(g: GoalState): GoalState {
+  const c = structuredClone(g);
+  if (c.state === 'run') {
+    c.state = 'wait';
+    c.resume = true;
+  }
+  delete c.script;
+  return c;
 }
 
 /** A world's things in id order: the order the model keeps them in, so iterating them never depends on the order a

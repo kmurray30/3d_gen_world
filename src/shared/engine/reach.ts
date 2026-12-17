@@ -9,6 +9,7 @@
  * facepalm for the face, a salute for the brow, a look for the head, a graze or nod for the mouth, a stomp for a
  * foot, a point for a hand) for the reach's time, and a hand on a loose thing's grip takes it at the end.
  */
+import { handsOf } from './hands';
 import type { Entity, Vec3 } from '../types';
 import type { Engine } from './index';
 import type { Script, Task } from './scheduler';
@@ -88,6 +89,8 @@ function takes(engine: Engine, args: ReachArgs, actor: Entity): Entity | null {
   for (let p = byName.get(t.a.on); p; p = p.parent ? byName.get(p.parent) : undefined) if (p.mover) return null;
   if (bodyHeight(item) > bodyHeight(actor)) return null;
   const hand = HAND_OF[args.limb]!;
+  const held = handsOf(engine, actor.id);
+  if ([held.both, hand === 'handL' ? held.l : held.r].some((x) => x !== undefined && x !== item.id)) return null;
   const afig = figureOfEntity(actor);
   if (!afig || !anchorsOf(afig).list.some((a) => a.name === hand)) return null;
   return item;

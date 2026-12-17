@@ -21,8 +21,9 @@ const leg = (v: number, of = 'self'): Len => ({ v, u: 'leg', of });
 const reach = (v: number, of = 'self'): Len => ({ v, u: 'reach', of });
 /** A thing wider than the holder's chest is carried in both arms at the chest (§10 example 12). */
 const wide = (item: string, by = 'self'): Cond => ({ cmp: [{ v: 1, u: 'w', of: item }, '>', { v: 1, u: 'w', of: `${by}@chest` }] });
-/** Pick the item up unless they hold it already (pick_up approaches, lifts, or strains at a thing too heavy). */
-const holdFirst = (item: string): Step2 => ({ op: 'if', cond: { not: { held: item, by: 'self' } }, then: [{ op: 'call', verb: 'pick_up', roles: { self: 'self', item } }] });
+/** The precondition that they hold the item: the planner picks it up first (engine/plan.ts), freeing a hand for it
+ *  and opening what it is shut in; too heavy or not there, they say so and the verb is not done. */
+const holding = (item: string): Cond => ({ held: item, by: 'self' });
 /** A person's hands, chest and mouth: what picking up, carrying and drinking need (pick_up's own needs, §4.4). */
 const HOLDER = { anchors: ['hand:l', 'hand:r', 'chest'] };
 
@@ -59,7 +60,7 @@ const RIDER = { anchors: ['hip', 'foot'] };
 const RIDEABLE = { flags: ['rideable' as const] };
 
 /** Get on a rideable thing: into its seat (sitting astride a mount's back, §7.3) or onto its deck. */
-export const MOUNT: Program = { v: 2, class: 'shared', verb: 'mount', roles: { self: RIDER, target: RIDEABLE }, steps: MOUNT_STEPS };
+export const MOUNT: Program = { v: 2, class: 'shared', verb: 'mount', roles: { self: RIDER, target: RIDEABLE }, pre: [{ standing: 'self' }], steps: MOUNT_STEPS };
 
 /**
  * Get on and go: a mount walks on with its rider; a thing with a deck is kicked along three times, a foot pushing
@@ -264,14 +265,8 @@ export const CARRY: Program = {
   class: 'shared',
   verb: 'carry',
   roles: { self: HOLDER, item: { flags: ['holdable'] }, target: {} },
-  steps: [
-    holdFirst('item'),
-    {
-      op: 'if',
-      cond: { held: 'item', by: 'self' },
-      then: [{ op: 'use', id: 'self', at: 'target@base', do: [{ op: 'call', verb: 'put_down', roles: { self: 'self', item: 'item' } }] }],
-    },
-  ],
+  pre: [holding('item')],
+  steps: [{ op: 'use', id: 'self', at: 'target@base', do: [{ op: 'call', verb: 'put_down', roles: { self: 'self', item: 'item' } }] }],
 };
 
 /** Give a thing to someone: pick it up if need be, walk up to them and hold it out; they reach for it and take it
@@ -282,12 +277,8 @@ export const GIVE: Program = {
   class: 'shared',
   verb: 'give',
   roles: { self: HOLDER, item: { flags: ['holdable'] }, target: HOLDER },
+  pre: [holding('item')],
   steps: [
-    holdFirst('item'),
-    {
-      op: 'if',
-      cond: { held: 'item', by: 'self' },
-      then: [
         {
           op: 'use',
           id: 'self',
@@ -328,8 +319,6 @@ export const GIVE: Program = {
             },
           ],
         },
-      ],
-    },
   ],
 };
 
@@ -342,8 +331,8 @@ export const THROW: Program = {
   class: 'shared',
   verb: 'throw',
   roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'head'] }, item: { flags: ['holdable'] }, target: {} },
+  pre: [holding('item')],
   steps: [
-    holdFirst('item'),
     { op: 'reach', id: 'self', limb: 'handR', to: 'self@head', off: [0, 0, reach(-0.4)], dur: 0.3 },
     {
       op: 'par',
@@ -435,19 +424,13 @@ export const FETCH: Program = {
   class: 'shared',
   verb: 'fetch',
   roles: { self: HOLDER, item: { flags: ['holdable'] }, target: {} },
+  pre: [holding('item')],
   steps: [
-    holdFirst('item'),
     {
       op: 'if',
-      cond: { held: 'item', by: 'self' },
-      then: [
-        {
-          op: 'if',
-          cond: { all: [{ has: 'target', anchor: 'hand:r' }, { has: 'target', anchor: 'chest' }] },
-          then: [{ op: 'call', verb: 'give', roles: { self: 'self', item: 'item', target: 'target' } }],
-          else: [{ op: 'call', verb: 'carry', roles: { self: 'self', item: 'item', target: 'target' } }],
-        },
-      ],
+      cond: { all: [{ has: 'target', anchor: 'hand:r' }, { has: 'target', anchor: 'chest' }] },
+      then: [{ op: 'call', verb: 'give', roles: { self: 'self', item: 'item', target: 'target' } }],
+      else: [{ op: 'call', verb: 'carry', roles: { self: 'self', item: 'item', target: 'target' } }],
     },
   ],
 };
@@ -456,27 +439,21 @@ export const FETCH: Program = {
 
 /** Bring the vessel's rim to the lips, tip it, and lower it again. */
 const SIP: Step2[] = [
-  holdFirst('item'),
-  {
-    op: 'if',
-    cond: { held: 'item', by: 'self' },
-    then: [
-      { op: 'reach', id: 'self', limb: 'handR', to: 'self@mouth', bring: 'item@mouth', hold: 0.3 },
-      { op: 'pose', id: 'self', part: 'self@hand:r', rot: [-60, 0, 0], dur: 0.5 },
-      { op: 'say', id: 'self', text: 'Ahh!', dur: 1 },
-      { op: 'pose', id: 'self', part: 'self@hand:r', rot: [0, 0, 0], dur: 0.4 },
-      { op: 'reach', id: 'self', limb: 'handR', back: true },
-    ],
-  },
+  { op: 'reach', id: 'self', limb: 'handR', to: 'self@mouth', bring: 'item@mouth', hold: 0.3 },
+  { op: 'pose', id: 'self', part: 'self@hand:r', rot: [-60, 0, 0], dur: 0.5 },
+  { op: 'say', id: 'self', text: 'Ahh!', dur: 1 },
+  { op: 'pose', id: 'self', part: 'self@hand:r', rot: [0, 0, 0], dur: 0.4 },
+  { op: 'reach', id: 'self', limb: 'handR', back: true },
 ];
 /** A person drinks a drink (§10 example 3). */
-export const DRINK: Program = { v: 2, class: 'shared', verb: 'drink', roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'mouth'] }, item: { flags: ['drinkable', 'holdable'], anchors: ['mouth'] } }, steps: SIP };
+export const DRINK: Program = { v: 2, class: 'shared', verb: 'drink', roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'mouth'] }, item: { flags: ['drinkable', 'holdable'], anchors: ['mouth'] } }, pre: [holding('item')], steps: SIP };
 /** A person drinks from a vessel with a rim: a cup, a bottle, a bucket (not a paper box). */
 export const DRINK_FROM: Program = {
   v: 2,
   class: 'shared',
   verb: 'drink',
   roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'mouth'] }, item: { flags: ['container', 'holdable'], not: ['flammable'], anchors: ['mouth'] } },
+  pre: [holding('item')],
   steps: SIP,
 };
 /** A quadruped laps: from a puddle on the ground, bowing to it (§7.4). */
@@ -630,14 +607,9 @@ export const EXTINGUISH_WITH: Program = {
   class: 'shared',
   verb: 'extinguish',
   roles: { self: HOLDER, target: {}, tool: { flags: ['container', 'holdable'], not: ['flammable'], anchors: ['mouth'] } },
+  pre: [holding('tool')],
   steps: [
-    { op: 'if', cond: { not: { held: 'tool', by: 'self' } }, then: [{ op: 'call', verb: 'pick_up', roles: { self: 'self', item: 'tool' } }] },
-    {
-      op: 'if',
-      cond: { held: 'tool', by: 'self' },
-      then: [{ op: 'use', id: 'self', at: 'target@base', do: POUR }],
-      else: [{ op: 'say', id: 'self', text: "I can't carry water in that!", dur: 1.5 }],
-    },
+    { op: 'use', id: 'self', at: 'target@base', do: POUR },
   ],
 };
 
@@ -691,24 +663,18 @@ export const WHIRL: Program = {
   class: 'shared',
   verb: 'whirl',
   roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'head'] }, item: { flags: ['holdable'] } },
+  pre: [holding('item')],
   steps: [
-    holdFirst('item'),
+    ...ONE_HAND('item'),
+    { op: 'reach', id: 'self', limb: 'handR', to: 'self@head', off: [0, reach(0.55), reach(0.1)], dur: 0.35 },
     {
-      op: 'if',
-      cond: { held: 'item', by: 'self' },
-      then: [
-        ...ONE_HAND('item'),
-        { op: 'reach', id: 'self', limb: 'handR', to: 'self@head', off: [0, reach(0.55), reach(0.1)], dur: 0.35 },
-        {
-          op: 'par',
-          do: [
-            { op: 'anim', id: 'item', name: 'whirl', times: 4 },
-            { op: 'say', id: 'self', text: 'Wheee!', dur: 1.5 },
-          ],
-        },
-        { op: 'reach', id: 'self', limb: 'handR', back: true },
+      op: 'par',
+      do: [
+        { op: 'anim', id: 'item', name: 'whirl', times: 4 },
+        { op: 'say', id: 'self', text: 'Wheee!', dur: 1.5 },
       ],
     },
+    { op: 'reach', id: 'self', limb: 'handR', back: true },
   ],
 };
 
@@ -743,14 +709,8 @@ export const STRIKE_WITH: Program = {
   class: 'shared',
   verb: 'strike',
   roles: { self: { anchors: ['hand:l', 'hand:r', 'chest', 'head'] }, target: {}, tool: { flags: ['holdable'] } },
-  steps: [
-    holdFirst('tool'),
-    {
-      op: 'if',
-      cond: { held: 'tool', by: 'self' },
-      then: [...ONE_HAND('tool'), { op: 'use', id: 'self', at: 'target@base', do: SWING_AT }],
-    },
-  ],
+  pre: [holding('tool')],
+  steps: [...ONE_HAND('tool'), { op: 'use', id: 'self', at: 'target@base', do: SWING_AT }],
 };
 
 /** With nothing in hand (or what they hold already: a knight's own sword): walk up and swing. */

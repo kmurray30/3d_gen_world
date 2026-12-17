@@ -301,6 +301,12 @@ export const CompactWorldSchema = z.object({
   player: z.object({ pos: z.tuple([z.number(), z.number(), z.number()]), yaw: z.number(), held: z.string().max(64).optional() }),
   target: z.string().max(64).optional(),
   entities: z.array(CompactEntitySchema).max(200),
+  /** The world's clock, "HH:MM" (engine/agenda.ts). */
+  clock: z.string().max(5).optional(),
+  /** Who is doing something now (a command or a goal of theirs is running). */
+  busy: z.array(z.string().max(64)).max(16).optional(),
+  /** Goals actors keep, one line each (agenda.ts goalLine). */
+  goals: z.array(z.string().max(160)).max(12).optional(),
 });
 export type CompactEntity = z.infer<typeof CompactEntitySchema>;
 export type CompactWorld = z.infer<typeof CompactWorldSchema>;

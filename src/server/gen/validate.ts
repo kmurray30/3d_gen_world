@@ -142,7 +142,7 @@ export function staticCheck(prog: Program, callables: (verb: string) => Program[
   const walk = (steps: readonly Step2[], guards: Guard[], inBranch: boolean, path: string) => {
     steps.forEach((s, i) => {
       const where = `${path}${i} (${s.op})`;
-      if (s.op === 'build' || s.op === 'sky' || (s.op === 'set' && s.params) || (s.op === 'remove' && s.id === 'all')) bad('STREAMED_ONLY', `${where}: only typed commands may ${s.op === 'set' ? 'set params' : s.op === 'remove' ? 'remove all' : s.op}`);
+      if (s.op === 'build' || s.op === 'sky' || s.op === 'goal' || (s.op === 'set' && s.params) || (s.op === 'remove' && s.id === 'all')) bad('STREAMED_ONLY', `${where}: only typed commands may ${s.op === 'set' ? 'set params' : s.op === 'remove' ? 'remove all' : s.op}`);
       if (s.op === 'pose' && (Array.isArray(s.move) ? s.move.some(metres) : s.move?.off?.some(metres))) bad('METRES', `${where}: a part motion in metres (use a measure of the part: u "s", "h", "w" or "d")`);
       if (s.op === 'reach' && s.off?.some(metres)) bad('METRES', `${where}: a reach offset in metres`);
       for (const use of stepRefs(s)) {

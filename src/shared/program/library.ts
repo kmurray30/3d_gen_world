@@ -154,6 +154,7 @@ export const SIT: Program = {
   class: 'shared',
   verb: 'sit',
   roles: { self: { anchors: ['hip', 'foot'] }, target: { anchors: ['seat'] } },
+  pre: [{ not: { mounted: 'self' } }],
   steps: [
     {
       op: 'use',
@@ -350,6 +351,8 @@ export const PICK_UP: Program = {
   class: 'shared',
   verb: 'pick_up',
   roles: { self: { anchors: ['hand:l', 'hand:r', 'chest'] }, item: { flags: ['holdable'] } },
+  // on their feet, with what they take out of something closed got at, and a hand free for it (engine/plan.ts)
+  pre: [{ standing: 'self' }, { loose: 'item' }, { handfree: 'self', for: 'item' }],
   steps: [
     {
       op: 'if',

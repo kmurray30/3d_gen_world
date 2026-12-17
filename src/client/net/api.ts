@@ -4,6 +4,7 @@ import { FACE_KINDS, type Rig } from '../../shared/rig';
 import type { CompactWorld, StreamEvent } from '../../shared/schema';
 import type { Engine } from '../../shared/engine/index';
 import { entityLine } from '../../shared/engine/world-line';
+import { clockText, goalLine } from '../../shared/engine/agenda';
 import { renderHeight } from '../../shared/engine/sizing';
 import { PLAYER_BODY } from '../../shared/engine/body';
 import { describeParts } from '../../shared/structure/joints';
@@ -129,7 +130,17 @@ export function compactWorld(engine: Engine, target?: string, limit = 40, rigOf:
       parts: e.structure ? structureParts(e) : figureOfEntity(e) ? figurePieces(e) : partsOf(e.sprite.file ? rigOf(e.sprite.file) : undefined),
       ...entityLine(engine, e),
     }));
-  return { player: { pos: [r1(p[0]), r1(p[1] - model.ground(p[0], p[2])), r1(p[2])], yaw: Math.round(model.player.yaw * 100) / 100, ...(held ? { held } : {}) }, target, entities };
+  // who is busy, the goals kept and the clock (agenda.ts), where the engine keeps them
+  const busy = (engine.busyActors?.() ?? []).filter((id) => id !== PLAYER_BODY).slice(0, 16);
+  const goals = (model.agenda ?? []).filter((g) => g.state !== 'done').slice(-12).map(goalLine);
+  return {
+    player: { pos: [r1(p[0]), r1(p[1] - model.ground(p[0], p[2])), r1(p[2])], yaw: Math.round(model.player.yaw * 100) / 100, ...(held ? { held } : {}) },
+    target,
+    entities,
+    ...(model.clock !== undefined ? { clock: clockText(model.clock) } : {}),
+    ...(busy.length ? { busy } : {}),
+    ...(goals.length ? { goals } : {}),
+  };
 }
 
 /** A code-drawn thing's pieces that come off (its moving parts and places are in its anchors). */

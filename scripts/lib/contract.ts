@@ -1383,6 +1383,8 @@ const THING_VERB_CASES: ContractCase[] = [
     name: 'drink, every claimant (stock): every person drinks from a cup, a bottle and (all but the fairy and the dolly) a bucket; every four-legged animal from a puddle and a bucket',
     covers: ['DRINK_FROM', 'DRINK_QUAD', 'DRINK_QUAD_FROM'],
     words: [],
+    // a fairy straining at a bucket she cannot lift: the drink's precondition is not met (engine/plan.ts)
+    allow: ['PLAN_FAILED'],
     scene: () => {
       // not a bucket for the fairy and the dolly: too heavy for them to lift (§2.1), and their pick-up's hands cannot
       // reach round one bigger than they are

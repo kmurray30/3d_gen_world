@@ -9,8 +9,9 @@
 import type { Entity, Vec3 } from '../types';
 import type { Engine } from './index';
 import type { Bound, Channel, Script, ScriptOwner, Task } from './scheduler';
-import type { StepOf } from '../program/schema';
-import { MAX_CALL_DEPTH, bindProgram } from '../program/bind';
+import type { Cond, StepOf } from '../program/schema';
+import { MAX_CALL_DEPTH, bindProgram, type BoundProgram } from '../program/bind';
+import { achieve, callKey, condKey, failedBefore, noteFailure, preHolds, whyNoProgram, type Achieved } from './plan';
 import { entitiesOf, evalCond, fitsAt, freeFor, itemExtents, pointOf, resolveRef, extentsOf, type Target } from '../program/rel';
 import { parseAnchorRef, partsOfKind, type FigAnchor } from '../figure/anchors';
 import { figureOfEntity, isSolidFigure } from './transform';
@@ -417,18 +418,39 @@ class ApproachTask implements Task {
  * `call` (§3.8): binds the callee when its step starts (so it sees things spawned earlier in the script) and runs it
  * as the child, in a scope of its own. Depth is at most 4 (BUDGET_DEPTH); a verb already running further up is a
  * cycle (BIND_FAILED); `prog` pins one program by hash.
+ *
+ * A callee with preconditions (`Program.pre`) is planned first (engine/plan.ts): each one that does not hold gets
+ * its achiever's steps as a child, then is checked again; one that cannot be made to hold has the actor say why and
+ * the verb is not done. A role that names a thing that is not there is said too ("Where's the cheese?"), unless it
+ * is a thing this command was to make and did not (its maker failed): that is skipped quietly.
  */
 export class CallTask extends SubScriptTask {
+  private bound: BoundProgram | null = null;
+  /** The callee's names, to read its preconditions with. */
+  private names: Script | null = null;
+  private pre: Cond[] = [];
+  private at = 0;
+  private tries = 0;
+  private phase: 'pre' | 'body' | 'end' = 'pre';
+  private actor = '';
+  private ids: Record<string, string> = {};
   constructor(
     engine: Engine,
     script: Script,
     private readonly step: StepOf<'call'>,
+    /** A program bound already (a program run on its own, `Engine.runProgram`): only its plan and steps run. */
+    private readonly given?: BoundProgram,
   ) {
     super(engine, script);
   }
   start(): boolean {
     const e = this.engine;
     const verb = this.step.verb;
+    if (this.given) {
+      for (const [k, v] of this.given.vars) if (v.k === 'ent' && v.ids[0]) this.ids[k] = v.ids[0];
+      this.actor = this.ids.self ?? '';
+      return this.ready(this.given);
+    }
     if (this.script.callDepth + 1 > MAX_CALL_DEPTH) {
       e.warn('BUDGET_DEPTH', `call ${verb}: calls nest deeper than ${MAX_CALL_DEPTH}`);
       return false;
@@ -441,29 +463,117 @@ export class CallTask extends SubScriptTask {
     }
     const roles: Record<string, string[]> = {};
     const hints: Record<string, string> = {};
+    let missing: string | null = null;
     for (const [role, value] of Object.entries(this.step.roles)) {
       const [name, hint] = value.split('.');
       const b = this.script.lookup(name);
       const ids = b?.k === 'ent' ? b.ids.filter((id) => e.world.has(id)) : b ? [] : name === 'player' ? ['player'] : e.world.has(name) ? [name] : [];
       if (!ids.length) {
-        e.warn('BIND_FAILED', `call ${verb}: role ${role} names "${name}", which is not there`);
-        return false;
+        // a thing that is not there: the actor asks after it (missing), or, with no actor, the call is dropped
+        if (role !== 'self') missing ??= name;
+        else {
+          e.warn('BIND_FAILED', `call ${verb}: role ${role} names "${name}", which is not there`);
+          return false;
+        }
+        continue;
       }
       roles[role] = ids;
       if (hint) hints[role] = hint;
     }
+    const self = roles.self?.[0];
+    if (missing !== null) return this.missing(missing, self);
+    for (const [k, v] of Object.entries(roles)) this.ids[k] = v[0];
+    this.actor = self ?? '';
     const prog = this.step.prog ? e.programs.byHash(this.step.prog) : e.programs.choose(e, verb, roles);
     if (!prog || prog.verb !== verb) {
+      // a thing they cannot lift or hold: they say so (an outcome, PLAN_FAILED), and the chain goes on
+      const why = this.step.prog ? null : whyNoProgram(e, self, roles);
+      if (why) return this.fail(why, false, callKey(verb, this.ids));
       e.warn('BIND_FAILED', this.step.prog ? `call ${verb}: no program ${this.step.prog}` : `call ${verb}: no ${verb} program binds these roles`);
       return false;
     }
     const bound = bindProgram(e, prog, roles, { strict: false, hints, label: `call ${verb}` });
     if (!bound) return false;
+    return this.ready(bound);
+  }
+  /** Bound: its preconditions are planned, then its steps run. */
+  private ready(bound: BoundProgram): boolean {
+    const prog = bound.prog;
+    this.bound = bound;
+    this.pre = prog.pre ?? [];
+    if (this.pre.length) {
+      // the callee's names, to read its preconditions with (a child of the caller's script that runs nothing)
+      const n = this.engine.scheduler.child(this.script, []);
+      for (const [k, v] of bound.vars) n.vars.set(k, v);
+      n.scope = true;
+      n.cls = prog.class;
+      n.verb = prog.verb;
+      n.finished = true;
+      this.names = n;
+    }
+    return this.plan();
+  }
+  /** A role names a thing that is not there: a thing this command was to make and did not (its maker was skipped or
+   *  failed) is passed over quietly; anything else the actor asks after. */
+  private missing(name: string, self: string | undefined): boolean {
+    const e = this.engine;
+    const made = this.script.root.streamed && !e.world.has(name) && !/_[0-9]+$/.test(name);
+    if (made || !self || self === 'player' || !e.world.has(self)) {
+      e.warn('BIND_FAILED', `call ${this.step.verb}: "${name}" is not there`);
+      return false;
+    }
+    const what = name.replace(/_[0-9]+$/, '').replace(/_/g, ' ');
+    noteFailure(e, this.script, { actor: self, verb: this.step.verb, roles: { self }, reason: `Where's the ${what}?`, cond: `there ${name}` }, `there:${name}`);
+    this.phase = 'end';
+    this.run([{ op: 'say', id: self, text: `Where's the ${what}?`, dur: 1.6 }]);
+    return true;
+  }
+  /** Make the next precondition hold, or run the verb's steps once they all do. True while something runs. */
+  private plan(): boolean {
+    const e = this.engine;
+    const bound = this.bound!;
+    while (this.at < this.pre.length) {
+      const c = this.pre[this.at];
+      const names = this.names!;
+      if (preHolds(e, names, c)) {
+        this.at++;
+        this.tries = 0;
+        continue;
+      }
+      const key = condKey(e, names, c);
+      const before = failedBefore(this.script, key);
+      const got: Achieved = before !== undefined ? { fail: before, silent: true } : achieve(e, names, this.actor, c, this.tries++);
+      if ('fail' in got) return this.fail(got.fail, !!got.silent, key);
+      if (!got.steps.length) {
+        this.at++;
+        continue;
+      }
+      // the achiever's steps run in the callee's scope: they name things by id, and its roles by name
+      const child = this.run(got.steps, [...bound.vars]);
+      child.scope = true;
+      child.cls = bound.prog.class;
+      child.verb = bound.prog.verb;
+      return true;
+    }
+    this.phase = 'body';
     const child = this.run(bound.steps, [...bound.vars]);
     child.scope = true;
-    child.cls = prog.class;
-    child.verb = prog.verb;
+    child.cls = bound.prog.class;
+    child.verb = bound.prog.verb;
     return true;
+  }
+  /** A precondition cannot be made to hold: the actor says why (once per command), and the verb is not done. */
+  private fail(reason: string, silent: boolean, key: string): boolean {
+    const e = this.engine;
+    noteFailure(e, this.script, { actor: this.actor, verb: this.step.verb, roles: { ...this.ids }, reason, cond: key }, key);
+    this.phase = 'end';
+    if (silent || !this.actor || this.actor === 'player' || !e.world.has(this.actor)) return false;
+    this.run([{ op: 'say', id: this.actor, text: reason, dur: 1.6 }]);
+    return true;
+  }
+  protected override next(): boolean {
+    if (this.phase !== 'pre') return true;
+    return !this.plan();
   }
 }
 

@@ -1,3 +1,4 @@
+import { repairEnabled, watchRepairs } from './app/repair';
 import { setTownMap } from './render/textures';
 import type { TownMap } from '../shared/city/town';
 import '../shared/figure/catalog/index';
@@ -285,6 +286,16 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   };
   refreshViewLabels();
 
+  /** Each typed command's text, by its script id (a failed chain's repair names it, app/repair.ts). */
+  const typed = new Map<string, string>();
+  // model repair of a chain that failed part way: off unless the page asks (?repair=1) and the server allows it
+  if (repairEnabled(location.search)) {
+    watchRepairs(
+      engine,
+      async (t) => !busy && runStream(`/api/worlds/${slug}/command`, { command: t, context: compactWorld(engine, targetId, 40, rigOf), contract: CONTRACT }, 'fixing...', t),
+      (cmd) => typed.get(cmd),
+    );
+  }
   const onCommand = (text: string) => {
     store.pushUndo();
     sounds?.ui('send');
@@ -324,6 +335,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     hud.setBusy(true);
     hud.setStatus(label);
     const script = engine.open(undefined, text, { actor: 'player', verb: talk ? 'talk' : 'command' });
+    if (text !== undefined) typed.set(script.id, text);
     if (talk) engine.append(script, talk.first);
     let count = 0;
     try {

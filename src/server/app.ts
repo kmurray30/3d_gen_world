@@ -45,6 +45,8 @@ export interface AppDeps {
   talkCap?: number;
   limits?: { perIpPerMin: number; perSlugPerMin: number; talkPerIpPerMin?: number };
   log?: boolean;
+  /** Answer `[repair]` commands (REPAIR_LLM=1). */
+  repair?: boolean;
   /** Decides whether novel words are buildings; defaults to the keyword heuristic. */
   classifier?: StructureClassifier;
   /** Vocabulary word drawn as the player's own cutout in third person. */
@@ -222,6 +224,7 @@ export function createApp(deps: AppDeps): Hono {
       models,
       ladder,
       router,
+      repair: deps.repair ?? false,
       onCommand: (info) => {
         const tokensIn = info.usage?.tokensIn ?? 0;
         const tokensOut = info.usage?.tokensOut ?? 0;

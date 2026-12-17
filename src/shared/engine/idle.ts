@@ -63,6 +63,8 @@ export class Idle {
       this.next.set(e.id, now + 4 + rng() * 8);
       if (engine.scheduler.isClaimed(e.id, 'xz') || engine.scheduler.isClaimed(e.id, 'y') || engine.scheduler.isClaimed(e.id, 'facing')) continue;
       if (now - (this.lastScripted.get(e.id) ?? -1e9) < SCRIPTED_COOLDOWN_S) continue;
+      // an actor busy with a goal of its own is left to it (agenda.ts)
+      if (engine.agenda.running(e.id)) continue;
       started++;
       const roll = rng();
       // things placed on display (the gallery) keep their pose and only fidget

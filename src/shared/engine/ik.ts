@@ -11,6 +11,7 @@
  * the canned clip. The search runs once, when the reach starts, at most two per logic step (the rest wait), and the
  * body keeps the pose until the next reach or `back`.
  */
+import { handsOf } from './hands';
 import type { Entity, Vec3 } from '../types';
 import type { Figure } from '../figure/types';
 import type { Channel, Script, Task } from './scheduler';
@@ -1288,6 +1289,11 @@ export class ReachTask implements Task {
     const where: `@${string}` = this.args.hand === 'both' ? '@chest' : this.args.hand === 'mouth' ? '@mouth' : `@hand${this.args.hand}`;
     const fig = figureOfEntity(e);
     if (!fig || !anchorByName(fig, where.slice(1))) return;
+    // a hand that holds something else already does not take another (engine/hands.ts): the program's own attach
+    // says NO_SLOT
+    const h = handsOf(this.engine, e.id);
+    const busy = (x?: string) => x !== undefined && x !== target.id;
+    if (this.args.hand === 'both' ? busy(h.both) || busy(h.r) || busy(h.l) : this.args.hand === 'mouth' ? busy(h.mouth) : busy(h.both) || busy(this.args.hand === 'L' ? h.l : h.r)) return;
     if (this.engine.world.attach(target.id, e.id, where)) this.engine.emit({ type: 'attach', id: target.id, to: e.id });
   }
 
