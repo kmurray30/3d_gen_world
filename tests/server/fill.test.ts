@@ -80,7 +80,7 @@ describe('offer coverage (§8.4 1f)', () => {
     expect(db.jobs('program')).toMatchObject([{ state: 'done' }]);
     expect(db.jobs('fill')).toMatchObject([{ key: 'push|self=man,target=chair', state: 'done' }]);
     // the same program serves another word's push from the cache: no second job
-    expect(row(f.wordRows('sofa', 'man'), 'push')).toMatchObject({ rung: 1, validated: true, hash: after.hash });
+    expect(row(f.wordRows('stool', 'man'), 'push')).toMatchObject({ rung: 1, validated: true, hash: after.hash });
 
     // idempotent: nothing left to queue for the chair, and a second run starts no job
     expect(f.queue({ words: ['chair'] })).toEqual([]);

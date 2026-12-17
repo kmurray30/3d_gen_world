@@ -12,7 +12,7 @@ export function judgeSystem(): string {
     'with a short trace of what happened when it played (what moved, what states changed, what was said).',
     'Say whether each pairing is sensible: the actor could plausibly do this verb to this target in a light-hearted cartoon world,',
     'AND the trace shows an outcome that fits the verb (a sit ends seated, an open opens something, an eat removes or bites the food).',
-    'Walk and run mean going over to the target: anything that gets about may walk or run to anything (a butterfly flutters over, a baby toddles over, a horse trots up to a man).',
+    'Walk and run mean going over to the target: anything that gets about may walk or run to anything, however big or small the target (a butterfly flutters over, a baby toddles over, a horse trots up to a man or over to a cup, a man runs over to a goldfish).',
     'When the target does the verb by itself and the actor only sets it off (a tap, a nudge, a call), judge whether the target doing it makes sense and whether that actor could plausibly set it off.',
     'Be generous about cartoon physics and size (a dog may sit on a sofa, a boy may pick up a cat, a giant may push a hat), strict about absurd pairings',
     '(a goldfish opening a door, a baby picking up a car) and about outcomes that do not match the verb (nothing happened, the wrong thing moved).',

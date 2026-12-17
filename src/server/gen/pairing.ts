@@ -4,9 +4,9 @@
  * when it ran without a strict failure AND the judge (an LLM, batched) says the pairing and its outcome make sense.
  * 1f is done when at least 372 of 400 are sensible: the 95% Wilson lower bound is then 0.90.
  *
- *  - **Population.** Actors are the set's people and animals (code-drawn figures whose rig is not `prop`); targets
- *    are every code-drawn set word (things and creatures). The set's structure words (house, bench, well...) are
- *    left out: the lab runs figures only, as validation does (gen/validate.ts).
+ *  - **Population.** Actors are the set's people and animals (code-drawn figures whose rig is not `prop`, and alive:
+ *    no doll); targets are every code-drawn set word (things and creatures). The set's structure words (house,
+ *    bench, well...) are left out: the lab runs figures only, as validation does (gen/validate.ts).
  *  - **Sampling.** Seeded (mulberry32): a pair uniformly among the (actor, target) pairs that have at least one ok
  *    offer (`queryOffers` for that actor and target: what minds and Jev's buttons would pick), then one of the
  *    pair's ok offers uniformly. Triples are distinct while there are enough of them.
@@ -25,6 +25,11 @@ import { makeRng, hash32 } from '../../shared/engine/math';
 import { STEP_S, type Engine, type EngineEvent } from '../../shared/engine/index';
 import { AnchorError } from '../../shared/figure/anchors';
 import { getFigure } from '../../shared/figure/items';
+import { figureProps } from '../../shared/props/figureProps';
+import { partKinds } from '../../shared/figure/kinds';
+import { figureOfEntity } from '../../shared/engine/transform';
+import { anchorSetOf } from '../../shared/program/rel';
+import { FLIER } from '../../shared/program/verbs-body';
 import { programHash, type Program } from '../../shared/program/schema';
 import type { Entity, Vec3 } from '../../shared/types';
 import type { JudgeItem, LlmProvider } from '../llm/provider';
@@ -80,10 +85,11 @@ export interface Population {
   table: Array<{ actor: string; target: string; offers: Array<{ verb: string; cls: OfferClass; roles: Record<string, Part> }> }>;
 }
 
-/** The set's people and animals (code-drawn, not props), and every code-drawn set word as a target. */
+/** The set's people and animals (code-drawn, not props, and alive: a doll is drawn as a person but is a toy), and
+ *  every code-drawn set word as a target. */
 export function setCast(words: readonly string[] = SET_WORDS): { actors: string[]; targets: string[] } {
   const figs = words.filter((w) => !!getFigure(w));
-  return { actors: figs.filter((w) => getFigure(w)!.rig !== 'prop'), targets: [...figs] };
+  return { actors: figs.filter((w) => getFigure(w)!.rig !== 'prop' && !!figureProps(w)?.flags.includes('alive')), targets: [...figs] };
 }
 
 /**
@@ -276,12 +282,17 @@ function traceOf(engine: Engine, before: Map<string, Snap>, events: EngineEvent[
   const name = (id: string | undefined): string => {
     if (!id) return 'someone';
     if (id === 'player') return 'the player';
-    const root = id.split(/[.@]/)[0];
+    const root = id.split(/[.@%]/)[0];
     const the = (w: string) => (w === 'you' ? 'the player' : `the ${w}`);
-    if (root === 'actor') return same ? `${the(actorWord)} (actor)` : the(actorWord);
-    if (root === 'target') return same ? `${the(targetWord)} (target)` : the(targetWord);
+    if (root === 'actor') return the(actorWord);
+    // two of a kind: the actor is "the boy", the target "the other boy"
+    if (root === 'target') return same ? `the other ${targetWord === 'you' ? 'player' : targetWord}` : the(targetWord);
     const e = engine.world.get(root);
     return `the ${e?.word ?? before.get(root)?.word ?? root}`;
+  };
+  const owner = (id: string) => {
+    const n = name(id);
+    return n.endsWith('s') ? `${n}'` : `${n}'s`;
   };
   const lines: string[] = [];
   const once = new Set<string>();
@@ -290,7 +301,8 @@ function traceOf(engine: Engine, before: Map<string, Snap>, events: EngineEvent[
     once.add(s);
     lines.push(s);
   };
-  const states = new Map<string, string>();
+  // a state's values in the order it took them (one repeated is kept once): a button pressed in, then let out
+  const states = new Map<string, { id: string; key: string; values: unknown[] }>();
   for (const ev of events) {
     switch (ev.type) {
       case 'say':
@@ -299,12 +311,16 @@ function traceOf(engine: Engine, before: Map<string, Snap>, events: EngineEvent[
       case 'attach':
         add(`${name(ev.id)} is attached to ${name(ev.to)}`);
         break;
-      case 'stateChange':
-        // a part's own state (op_hot) reads as that part: "the blacksmith's hot"
-        states.set(ev.key.startsWith('op_') ? `${name(ev.id)}'s ${ev.key.slice(3).replace(/_/g, ' ')}` : `${name(ev.id)}: ${ev.key}`, String(ev.value));
+      case 'stateChange': {
+        const k = `${ev.id}|${ev.key}`;
+        const st = states.get(k) ?? { id: ev.id, key: ev.key, values: [] };
+        if (st.values[st.values.length - 1] !== ev.value) st.values.push(ev.value);
+        states.set(k, st);
         break;
+      }
       case 'anim':
-        add(`${name(ev.id)} plays ${ev.name}`);
+        // a clip standing in for a hand kept on something as it moves (a door pulled open): the hand, not a gesture
+        add(ev.follows ? `${name(ev.id)} keeps hold of ${name(ev.follows)}` : `${name(ev.id)} plays ${ev.name}`);
         break;
       case 'reach':
       {
@@ -328,18 +344,73 @@ function traceOf(engine: Engine, before: Map<string, Snap>, events: EngineEvent[
         break;
     }
   }
-  for (const [k, v] of states) add(`${k} -> ${v}`);
+  for (const st of states.values()) {
+    // a part's own state (op_door) reads as what that part does: "the trapdoor's hatch swings open"
+    const said = st.key.startsWith('op_') ? moverWords(engine, st.id, st.key.slice(3), st.values) : null;
+    // the thing is the part (a door's door, a light switch's switch): the thing does it
+    const whole = said && (engine.world.get(st.id)?.word ?? '').replace(/\s*\(.*\)$/, '').split(' ').pop() === said.part;
+    add(said ? `${whole ? name(st.id) : `${owner(st.id)} ${said.part}`} ${said.does}` : `${name(st.id)}: ${st.key} -> ${String(st.values[st.values.length - 1])}`);
+  }
   // movement, from the snapshot: how far each thing went and what it ended on
   for (const [id, b] of before) {
     const e: Entity | undefined = engine.world.get(id);
     if (!e) continue;
     const p = engine.world.worldPos(e);
     const d = Math.hypot(p[0] - b.pos[0], p[1] - b.pos[1], p[2] - b.pos[2]);
-    const parent = e.parent !== b.parent ? (e.parent ? ` and is now on ${name(e.parent)}${e.anchor ? ` (${e.anchor})` : ''}` : ' and was let go') : '';
+    const parent = e.parent !== b.parent ? (e.parent ? ` and is now ${placeOn(engine, e, name(e.parent))}` : ' and was let go') : '';
     if (d > 0.05 || parent) add(`${name(id)} moved ${d.toFixed(1)} m${Math.abs(p[1] - b.pos[1]) > 0.1 ? `, ${p[1] > b.pos[1] ? 'up' : 'down'} ${Math.abs(p[1] - b.pos[1]).toFixed(1)} m` : ''}${parent}`);
     else if ((b.far ?? 0) > 0.3) add(`${name(id)} went ${b.far!.toFixed(1)} m out and came back`);
   }
   return lines.slice(0, MAX_TRACE);
+}
+
+/** What a part's mover did, by the mover's kind and the part's (§3.2): "door" "swings open", "button" "is pressed
+ *  in, then pops back out", "flame" "goes out". Null when the part is not a figure part with a mover. */
+function moverWords(engine: Engine, id: string, part: string, values: unknown[]): { part: string; does: string } | null {
+  const e = engine.world.get(id.split(/[.@%]/)[0]);
+  const fig = e ? figureOfEntity(e) : null;
+  const p = fig?.parts.find((x) => x.name === part);
+  if (!e || !fig || !p) return null;
+  // a part with no mover of its own is a derived mechanism: worked as the anchor on it says (a button's slider)
+  const by = p.mover?.kind ?? DERIVED[anchorSetOf(e)?.set.list.find((a) => a.on === part && DERIVED[a.type])?.type ?? ''];
+  if (!by) return null;
+  const kind = partKinds(fig).get(part)?.kind ?? part.replace(/_/g, ' ');
+  const words = MOVER_WORDS[`${by}:${kind}`] ?? MOVER_WORDS[by];
+  const on = (v: unknown) => (typeof v === 'number' ? v > 0.5 : v === true || v === 'on' || v === 'open');
+  return { part: kind, does: values.map((v) => (on(v) ? words[0] : words[1])).join(', then ') };
+}
+
+/** The mover kind a derived mechanism's anchor stands for. */
+const DERIVED: Record<string, string> = { hinge: 'swing', slider: 'slide', spinner: 'spin', light: 'light' };
+/** Part kinds a swing opens and shuts. */
+const OPENS = ['door', 'gate', 'hatch', 'lid', 'flap', 'window', 'screen'];
+/** What a mover does on and off, by `kind:partKind`, else by kind alone. */
+const MOVER_WORDS: Record<string, [string, string]> = {
+  swing: ['swings over', 'swings back'],
+  slide: ['slides out', 'slides back in'],
+  spin: ['starts spinning', 'stops spinning'],
+  light: ['lights up', 'goes dark'],
+  ...Object.fromEntries(OPENS.map((k) => [`swing:${k}`, ['swings open', 'swings shut']])),
+  'swing:switch': ['flips on', 'flips off'],
+  'swing:lever': ['is pulled over', 'goes back'],
+  'swing:handle': ['is lifted', 'drops back down'],
+  'swing:surface': ['tips up', 'comes back down'],
+  'slide:drawer': ['slides open', 'slides shut'],
+  'slide:button': ['is pressed in', 'pops back out'],
+  'slide:zip': ['is unzipped', 'is zipped up'],
+  'slide:curtain': ['is drawn open', 'is drawn shut'],
+  'slide:lever': ['goes down', 'comes back up'],
+  'light:flame': ['is lit', 'goes out'],
+};
+
+/** Where a thing ended up attached: in a vehicle's seat ("in the car's seat"), else on it, with the anchor. */
+function placeOn(engine: Engine, e: Entity, parentName: string): string {
+  const parent = e.parent ? engine.world.get(e.parent) : undefined;
+  const name = e.anchor?.startsWith('@') ? e.anchor.slice(1) : undefined;
+  const a = parent && name ? anchorSetOf(parent)?.set.list.find((x) => x.name === name) : undefined;
+  const flags = parent ? (engine.props(parent)?.flags ?? []) : [];
+  if (a?.type === 'seat' && flags.includes('rideable') && !flags.includes('alive')) return `in ${parentName.endsWith('s') ? `${parentName}'` : `${parentName}'s`} seat`;
+  return `on ${parentName}${e.anchor ? ` (${e.anchor})` : ''}`;
 }
 
 /* ----- judging and the report ----- */
@@ -351,13 +422,31 @@ const APPROACH: Record<string, string> = { walk: 'walks over to', run: 'runs ove
  *  does the verb by itself), that the actor only sets it off. */
 export function pairingSentence(t: Pick<Triple, 'actor' | 'verb' | 'target' | 'roles'>): string {
   const the = (w: string) => (w === 'you' ? 'the player' : `the ${w}`);
+  const actor = the(t.actor);
+  // two of a kind are two of them, not one doing it to itself
+  const target = t.actor === t.target ? (t.target === 'you' ? 'another player' : `another ${t.target}`) : the(t.target);
   const verb = t.verb.replace(/_/g, ' ');
   const parts = new Set(Object.values(t.roles));
-  if (!parts.has('actor')) return `${the(t.actor)} sets off ${the(t.target)}, which does "${verb}" by itself`;
-  if (t.roles.self === 'actor' && APPROACH[t.verb]) return `${the(t.actor)} ${APPROACH[t.verb]} ${the(t.target)}`;
-  if (t.roles.self === 'target') return `${the(t.target)} does "${verb}" with ${the(t.actor)}`;
-  return `${the(t.actor)} does "${verb}" to ${the(t.target)}`;
+  if (!parts.has('actor')) return SET_OFF[t.verb] ? `${actor} ${SET_OFF[t.verb].replace('%', target)}` : `${actor} sets off ${target}, which does "${verb}" by itself`;
+  // a winged bug gets about on the wing (verbs-body.ts FLY_WALK)
+  if (t.roles.self === 'actor' && APPROACH[t.verb]) return `${actor} ${flies(t.actor) ? APPROACH.fly : APPROACH[t.verb]} ${target}`;
+  if (t.roles.self === 'actor' && t.verb === 'sit' && perches(t.actor)) return `${actor} perches on ${target}`;
+  if (t.roles.self === 'target') return `${target} does "${verb}" with ${actor}`;
+  return `${actor} does "${verb}" to ${target}`;
 }
+
+/** A thing's own verb the actor only starts, as said: % is the thing. */
+const SET_OFF: Record<string, string> = { roll: 'gives % a nudge and sets it rolling' };
+
+/** Whether a word's figure meets FLIER (a winged bug). */
+function flies(word: string): boolean {
+  const f = getFigure(word);
+  if (!f || !(FLIER.rig ?? []).includes(f.rig as never)) return false;
+  const kinds = new Set([...partKinds(f).values()].map((k) => k.kind));
+  return (FLIER.kinds ?? []).every((k) => kinds.has(k));
+}
+/** Birds and bugs perch where people and four-legged animals sit. */
+const perches = (word: string) => ['bird', 'bug'].includes(getFigure(word)?.rig ?? '');
 
 export interface Case extends Triple {
   play: Play;

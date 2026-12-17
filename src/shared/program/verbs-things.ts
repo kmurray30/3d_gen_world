@@ -133,6 +133,36 @@ export const MELT: Program = {
 
 /* ----- working things: operate, press, toggle, switch, pull, turn (§10 example 4's shape) ----- */
 
+/** Open the target by the grip `open` takes, a hand on it and going with it, stepping `step` legs along their facing
+ *  as it comes (back, for a pull; after it, for a push). Open already, they say so. */
+function swingOpen(step: number): Step2 {
+  return {
+    op: 'if',
+    cond: { open: 'target' },
+    then: [{ op: 'say', id: 'self', text: "It's open already.", dur: 1 }],
+    else: [
+      { op: 'pick', as: 'g', from: 'target@grip', by: 'primary', to: 'self' },
+      {
+        op: 'use',
+        id: 'self',
+        at: 'g',
+        do: [
+          { op: 'reach', id: 'self', limb: 'handR', to: 'g', lean: true },
+          {
+            op: 'par',
+            do: [
+              { op: 'operate', id: 'target', part: 'g', to: 1, dur: 0.8, screens: true },
+              { op: 'reach', id: 'self', limb: 'handR', to: 'g', follow: true, dur: 0.8 },
+              { op: 'move', id: 'self', by: [0, 0, leg(step)], style: 'slide', dur: 0.8 },
+            ],
+          },
+          { op: 'reach', id: 'self', limb: 'handR', back: true },
+        ],
+      },
+    ],
+  };
+}
+
 type Mover = 'hinge' | 'slider' | 'spinner' | 'light';
 
 /**
@@ -218,8 +248,20 @@ export const PRESS: Program[] = [work('press', 'slider', [1, 0], 0.25), rocker('
 export const TOGGLE: Program[] = [rocker('toggle'), ...(['hinge', 'light'] as const).map((t) => work('toggle', t, ['toggle']))];
 /** Switch a light on or off: by its switch, if it has one. */
 export const SWITCH: Program[] = [rocker('switch'), work('switch', 'light', ['toggle'])];
-/** Pull a lever (a hinge) or a handle out (a slider) all the way. */
-export const PULL: Program[] = (['hinge', 'slider'] as const).map((t) => work('pull', t, [1], 0.6));
+/**
+ * Pull a thing open toward oneself by the grip `open` takes (a door's handle before a box's lid before a drawer, a
+ * trapdoor's ring, a jacket's zip): a hand on it, a step back as it comes, the hand going with it. Open already,
+ * they say so.
+ */
+export const PULL_OPEN: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'pull',
+  roles: { self: { anchors: ['hand:r'] }, target: { anchors: ['grip'], flags: ['openable'] } },
+  steps: [swingOpen(-0.3)],
+};
+/** Pull a thing open (PULL_OPEN), else a lever (a hinge) or a handle out (a slider) all the way. */
+export const PULL: Program[] = [PULL_OPEN, ...(['hinge', 'slider'] as const).map((t) => work('pull', t, [1], 0.6))];
 /** Turn a spinner (start it, or stop it), else a knob's latch (a slider) all the way. */
 export const TURN: Program[] = [work('turn', 'spinner', ['toggle']), work('turn', 'slider', [1], 0.6)];
 
@@ -507,10 +549,17 @@ export const DRINK_QUAD_FROM: Program = {
 
 /* ----- push and roll ----- */
 
+/** A thing that is itself a door, a gate or a hatch: pushed, it swings open. Not a box or a cupboard with a door,
+ *  and not a car (on wheels, it rolls). */
+const SWINGS: Cond = {
+  all: [{ has: 'target', flag: 'openable' }, { not: { has: 'target', flag: 'container' } }, { any: [{ has: 'target', kind: 'door' }, { has: 'target', kind: 'gate' }, { has: 'target', kind: 'hatch' }] }],
+};
+
 /**
  * Push a thing along: one on wheels, one that rolls, or one light enough to lift slides; anything else won't budge.
  * They step to its back, put both hands on it and walk it forward 1.5 of their legs along its facing, keeping to
- * its back (the follow is re-read every step, §3.5), its wheels turning by the distance.
+ * its back (the follow is re-read every step, §3.5), its wheels turning by the distance. A door, a gate or a hatch
+ * swings open (SWINGS).
  */
 export const PUSH: Program = {
   v: 2,
@@ -543,15 +592,23 @@ export const PUSH: Program = {
       ],
       else: [
         {
-          op: 'use',
-          id: 'self',
-          at: 'target@base',
-          do: [
-            // palms flat against its side: straight ahead at chest height (a house or a tree is too big to aim at
-            // its middle)
-            { op: 'reach', id: 'self', limb: 'hands', to: 'self@chest', off: [0, 0, reach(0.4)], lean: true, hold: 0.6 },
-            { op: 'say', id: 'self', text: "It won't budge!", dur: 1.2 },
-            { op: 'reach', id: 'self', limb: 'hands', back: true },
+          op: 'if',
+          cond: SWINGS,
+          // a door, a gate or a hatch swings open
+          then: [swingOpen(0.3)],
+          else: [
+            {
+              op: 'use',
+              id: 'self',
+              at: 'target@base',
+              do: [
+                // palms flat against its side: straight ahead at chest height (a house or a tree is too big to aim at
+                // its middle)
+                { op: 'reach', id: 'self', limb: 'hands', to: 'self@chest', off: [0, 0, reach(0.4)], lean: true, hold: 0.6 },
+                { op: 'say', id: 'self', text: "It won't budge!", dur: 1.2 },
+                { op: 'reach', id: 'self', limb: 'hands', back: true },
+              ],
+            },
           ],
         },
       ],
