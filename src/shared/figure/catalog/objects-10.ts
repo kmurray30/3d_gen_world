@@ -3581,16 +3581,19 @@ export const ENTRIES: CatalogEntry[] = [
       })
       .done();
   }),
-  // A green metal watering can with a long spout and a sprinkler rose; it tips and sprinkles.
+  // A green plastic watering can: a body with a fill opening on top, a long spout with a sprinkler rose and a bail
+  // handle over the top. It holds water (sim/liquids.ts): the water shows in its opening while it is full. Click it
+  // and it tips (a drip from the rose).
   e('watering can', 'garden', 'garden tools', () =>
     m('watering can')
       .cyl([0.22, 0.2, 0.15], [0, 0.1, 0], { color: '#3f8a4a', name: 'can', pivot: [0.11, 0, 0] })
-      .cyl([0.08, 0.02, 0.08], [-0.05, 0.21, 0], { color: '#2e6a38', parent: 'can' })
-      .rod([0.09, 0.06, 0], [0.27, 0.26, 0], 0.025, '#3f8a4a', { parent: 'can' })
-      .cyl([0.05, 0.03, 0.05], [0.285, 0.275, 0], { color: '#3f8a4a', rot: [0, 0, -45], parent: 'can' })
-      .cyl([0.045, 0.005, 0.045], [0.297, 0.287, 0], { color: 'silver', rot: [0, 0, -45], parent: 'can' })
-      .arc([0.18, 0.14, 0.025], [-0.05, 0.2, 0], { color: '#3f8a4a', arc: 180, tube: 0.15, parent: 'can' })
-      .act({ click: [A.pose('can', { rot: [0, 0, -35], dur: 0.4 }), A.par(A.effect('water_spray', { dur: 1.5 }), A.say('Sprinkle sprinkle!', 1.5)), A.pose('can', { rot: [0, 0, 0], dur: 0.4 })] })
+      .cyl([0.08, 0.02, 0.08], [-0.05, 0.21, 0], { color: '#2e6a38', name: 'opening', parent: 'can' })
+      .cyl([0.066, 0.006, 0.066], [-0.05, 0.221, 0], { color: 'water', name: 'water', noInk: true, parent: 'can' })
+      .rod([0.09, 0.06, 0], [0.27, 0.26, 0], 0.025, '#3f8a4a', { name: 'spout', parent: 'can' })
+      .cyl([0.05, 0.03, 0.05], [0.285, 0.275, 0], { color: '#3f8a4a', rot: [0, 0, -45], name: 'sprinkler', parent: 'spout' })
+      .cyl([0.045, 0.005, 0.045], [0.297, 0.287, 0], { color: 'silver', rot: [0, 0, -45], parent: 'sprinkler' })
+      .arc([0.18, 0.14, 0.025], [-0.05, 0.2, 0], { color: '#3f8a4a', arc: 180, tube: 0.15, name: 'handle', parent: 'can' })
+      .act({ click: [A.pose('can', { rot: [0, 0, -35], dur: 0.4 }), A.par(A.effect('drip', { dur: 1.2 }), A.say('Tip tip!', 1.2)), A.pose('can', { rot: [0, 0, 0], dur: 0.4 })] })
       .done(),
   ),
   // A whole striped watermelon and a juicy wedge with black seeds; knock it to hear if it's ripe.

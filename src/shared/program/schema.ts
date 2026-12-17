@@ -117,6 +117,12 @@ export type Cond =
   | { loose: string }
   /** No command or goal but the one asking has it busy. */
   | { idle: string }
+  /** A liquid container with water in it (sim/liquids.ts). */
+  | { filled: string }
+  /** Somewhere water is got from: a well, a fountain, a pond, a sink, a puddle (sim/liquids.ts). */
+  | { water: string }
+  /** A thing that makes a flame, lit (a candle, a torch, a lighter: sim/flame.ts). */
+  | { lit: string }
   | { not: Cond }
   | { all: Cond[] }
   | { any: Cond[] };
@@ -142,6 +148,9 @@ export const CondSchema: z.ZodType<Cond> = z.lazy(() =>
     z.object({ open: Role }).strict(),
     z.object({ loose: Role }).strict(),
     z.object({ idle: Role }).strict(),
+    z.object({ filled: Role }).strict(),
+    z.object({ water: Role }).strict(),
+    z.object({ lit: Role }).strict(),
     z.object({ not: CondSchema }).strict(),
     z.object({ all: z.array(CondSchema).min(1).max(8) }).strict(),
     z.object({ any: z.array(CondSchema).min(1).max(8) }).strict(),

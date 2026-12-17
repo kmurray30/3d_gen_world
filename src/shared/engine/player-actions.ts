@@ -35,6 +35,9 @@ import { anchorSetOf, itemExtents } from '../program/rel';
 import { partKinds, familyOf } from '../figure/kinds';
 import { PLAYER_BODY, REACH_M } from './body';
 import { mischiefFor } from '../program/mischief';
+import { fillOf, isLiquidContainer, isWaterSource, nearestWater } from '../sim/liquids';
+import { flameLit, isFlameSource } from '../sim/flame';
+import type { Props } from '../props/schema';
 import { fizzleSteps, outOfOrder } from '../sim/appliances';
 
 export type ActionSlot = 'interact' | 'hold' | 'use' | 'extra' | 'evil';
@@ -373,6 +376,8 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
     if (best) cands.push({ ...steps(withItem(best.verb, hName, tName), [call(best.verb, best.roles)]), score: best.verb === 'insert' ? 0.9 : 0.85 });
     const ins = offers.find((o) => o.verb === 'insert' && o.roles.self === t);
     if (!best && ins && !ins.ok && (ins.why === 'too_big' || ins.why === 'no_slot')) cands.push({ label: ins.why === 'no_slot' ? `${cap(tName)} is full` : `${cap(hName)} won't fit in ${tName}`, disabled: true, score: 0.2 });
+    // fire and water by hand: light it with a held flame, fill a vessel at water, pour it on the thing
+    cands.push(...fireWater(engine, held, thing));
     // a weapon at a creature: hit it (cartoon: knocked out, or a head pops off)
     if (creature && alive && !isDown(thing) && isWeapon(engine, held) && binds(engine, 'strike', { self: 'player', target: t, tool: h })) {
       const after: Step2[] = has(engine, held, 'sharp')
@@ -400,6 +405,7 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
     }
   } else if (held) {
     cands.push(...gadgetActs(engine, held, undefined, 0.5));
+    cands.push(...fireWater(engine, held, undefined));
     if (isWeapon(engine, held) && binds(engine, 'whirl', { self: 'player', item: held.id })) cands.push({ ...steps(`Swing ${nameOf(held)} round`, [call('whirl', { self: 'player', item: held.id })]), score: 0.35 });
   } else if (thing) {
     const t = thing.id;
@@ -535,6 +541,74 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
   // the player's arm gestures at the thing when the steps do not have them do it themselves
   if (thing) for (const a of Object.values(plan)) if (a?.run?.kind === 'steps' && !namesPlayer(a.run.steps)) a.run = { ...a.run, at: thing.id };
   return plan;
+}
+
+/** How far from the player (to its near edge, along the ground) a thing can be and still have a held flame put to
+ *  it: an arm's length and a lean. */
+export const ARM_M = 0.58;
+
+/** The player's ground distance to a thing's near edge. */
+function edgeDist(engine: Engine, e: Entity): number {
+  const w = engine.world;
+  const q = w.worldPos(e);
+  const r = e.structure ? (Math.min(e.structure.bounds.w, e.structure.bounds.d) / 2) * e.scale : footprintRadius(e);
+  return Math.max(0, Math.hypot(q[0] - w.player.pos[0], q[2] - w.player.pos[2]) - r);
+}
+
+/** Whether a held flame could set a thing alight: it burns (or is a building) and is not burning or burnt, or it is a
+ *  flame that is out (a candle lit from a candle). */
+function catches(engine: Engine, e: Entity): boolean {
+  if (e.state.on_fire === true || e.state.burnt_out === true || e.state.burnt === true || e.state.spent === true) return false;
+  const p = engine.props(e) as Props | null;
+  if (isFlameSource(p)) return !flameLit(e, p);
+  return has(engine, e, 'flammable') && !has(engine, e, 'alive');
+}
+
+/**
+ * Fire and water with what is held (universal rules 13 and 14): a lit flame held near something that burns lights
+ * it (the `ignite` verb brings the flame to it and the kernel's heat does the rest); a liquid container is filled at
+ * water (looked at, or within reach), poured on what is looked at (a fire goes out), poured out on the ground when
+ * looking at nothing, and from empty it says so ("It's empty", a tip with nothing coming out).
+ */
+function fireWater(engine: Engine, held: Entity, thing: Entity | undefined): Cand[] {
+  const out: Cand[] = [];
+  const h = held.id;
+  const hName = nameOf(held);
+  const hp = engine.props(held) as Props | null;
+  if (thing && isFlameSource(hp) && flameLit(held, hp) && catches(engine, thing)) {
+    const tName = nameOf(thing);
+    if (edgeDist(engine, thing) <= ARM_M) out.push({ ...steps(`Light ${tName}`, [call('ignite', { self: 'player', target: thing.id, tool: h })], `i light the ${tName} with the ${hName}`), score: 0.93 });
+    else out.push({ label: `Get closer to light ${tName}`, disabled: true, score: 0.3 });
+  }
+  if (!isLiquidContainer(engine, held)) return out;
+  const full = fillOf(held) > 0;
+  const fillAt = (src: Entity, score: number): Cand => ({ ...steps(`Fill ${hName} at ${nameOf(src)}`, [call('fill', { self: 'player', item: h, source: src.id })], `i fill the ${hName} at the ${nameOf(src)}`), score });
+  if (thing && isWaterSource(engine, thing)) {
+    if (!full) out.push(fillAt(thing, 0.96));
+    return out;
+  }
+  if (full) {
+    if (thing) {
+      const tName = nameOf(thing);
+      const fire = thing.state.on_fire === true || (isFlameSource(engine.props(thing) as Props | null) && flameLit(thing, engine.props(thing) as Props | null));
+      out.push({ ...steps(`Pour water on ${tName}`, [call('pour', { self: 'player', item: h, target: thing.id })], `i pour the ${hName} on the ${tName}`), score: fire ? 0.99 : 0.8 });
+    } else out.push({ ...steps(`Pour out ${hName}`, [call('pour', { self: 'player', item: h })], `i pour out the ${hName}`), score: 0.45 });
+    return out;
+  }
+  const src = nearestWater(engine, { pos: engine.world.player.pos }, REACH_M);
+  if (src) out.push(fillAt(src, thing ? 0.85 : 0.6));
+  // empty: it is tipped, and nothing comes out
+  out.push({
+    ...steps(`It's empty`, [
+      { op: 'reach', id: 'player', limb: 'handR', to: 'player@chest', off: [0, { v: 0.3, u: 'reach', of: 'player' }, { v: 0.7, u: 'reach', of: 'player' }], dur: 0.3 },
+      { op: 'pose', id: 'player', part: 'player@hand:r', rot: [-80, 0, 0], dur: 0.35 },
+      { op: 'say', id: 'player', text: `The ${hName} is empty!`, dur: 1.4 },
+      { op: 'pose', id: 'player', part: 'player@hand:r', rot: [0, 0, 0], dur: 0.3 },
+      { op: 'reach', id: 'player', limb: 'handR', back: true },
+    ], `i tip the empty ${hName}`),
+    score: src ? 0.4 : 0.84,
+  });
+  return out;
 }
 
 /** "Call the dog over": it walks up to the player. */

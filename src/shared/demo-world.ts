@@ -12,10 +12,11 @@ import { Parts, tidy } from './structure/build';
 import { structureEntity } from './structure/entity';
 import { makeEntity, type SpriteResolver } from './engine/make-entity';
 import { figureFor } from './figure/items';
+import { showFill } from './sim/liquids';
 import type { Figure } from './figure/types';
 
 /** Bump when the layout changes, so devices make a fresh demo world instead of reopening the old one. */
-export const DEMO_LAYOUT = 2;
+export const DEMO_LAYOUT = 3;
 
 /** The table height small things stand on: the design's test surface (§7.4). */
 export const TABLE_H = 0.76;
@@ -171,6 +172,8 @@ export function demoWorld(slug: string, resolve: SpriteResolver, decals: DecalRe
     const e = makeEntity({ id: id(it.word), word: it.word, kind, heightM: fig ? Math.round(fig.heightM * 1000) / 1000 : 0.5, pos }, resolve, now);
     e.yaw = Math.round(yaw);
     e.state = { stay: true, ...(it.state ?? {}) };
+    // a container set empty shows no water in it
+    showFill(e);
     entities.push(e);
     return e;
   };
@@ -236,6 +239,12 @@ export function demoWorld(slug: string, resolve: SpriteResolver, decals: DecalRe
   const fireZ = r2(endZ - 5);
   structure('house', { w: 6, d: 5, stories: 1, wallMat: 'plank', wallColor: '#d9a05b', roof: 'gable', roofMat: 'shingle', roofColor: '#8d5a3b', pitch: 0.7, trimColor: '#6a3d2a', chimney: true, windows: true }, 'house', [0, 0, fireZ - 4], 0);
   structure('well', {}, 'well', [7.5, 0, fireZ - 2], 0);
+  // fire and water by hand (universal rules 13 and 14): an empty watering can by the well, to fill and pour, and a
+  // table with a lit candle 45 cm from a newspaper (it never lights it on its own; held to it, it does)
+  thing({ word: 'watering can', state: { fill: 0 } }, figureFor('watering can'), [7.5, 0, r2(fireZ - 0.2)], -90);
+  entities.push(structureEntity(id('table'), 'table', table(1.3, 0.7, decals), [4.8, 0, r2(fireZ - 0.3)], 0, now, 'table'));
+  thing({ word: 'candle' }, figureFor('candle'), [4.45, TABLE_H, r2(fireZ - 0.3)], 0);
+  thing({ word: 'newspaper' }, figureFor('newspaper'), [5.05, TABLE_H, r2(fireZ - 0.3)], 0);
   const fire = plan({ rows: FIRE_ROWS });
   // the tree stands close beside the house, where a fire can jump to it
   const tree = figureFor('tree');

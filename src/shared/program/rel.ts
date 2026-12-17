@@ -8,6 +8,9 @@
  * took off, names bound by `pick`, `use … as` and `each … as`); `player` is the player; in a streamed step, an
  * entity id names that entity. Measures become metres here, at the entity's current scale.
  */
+import { hasWater, isWaterSource } from '../sim/liquids';
+import { flameLit } from '../sim/flame';
+import type { Props } from '../props/schema';
 import type { Entity, Vec3 } from '../types';
 import type { Engine } from '../engine';
 import type { Bound, Script } from '../engine/scheduler';
@@ -478,6 +481,18 @@ export function evalCond(engine: Engine, script: Script | null, c: Cond): boolea
       if (!fig || !partsOfKind(fig, c.kind).length) return false;
     }
     return true;
+  }
+  if ('filled' in c) {
+    const e = entityOf(engine, script, c.filled);
+    return !!e && hasWater(e);
+  }
+  if ('lit' in c) {
+    const e = entityOf(engine, script, c.lit);
+    return !!e && flameLit(e, engine.props(e) as Props | null);
+  }
+  if ('water' in c) {
+    const e = entityOf(engine, script, c.water);
+    return !!e && isWaterSource(engine, e);
   }
   if ('mat' in c) {
     const e = entityOf(engine, script, c.mat);

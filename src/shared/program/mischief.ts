@@ -23,6 +23,7 @@
  * `MISCHIEF` is the hand-written seed set for the Phase 1 demo things. Nothing is ever actually shown: a shocking
  * screen is a censor glow, and the joke is the reactions.
  */
+import { hasWater, isLiquidContainer } from '../sim/liquids';
 import { z } from 'zod';
 import type { Entity, Vec3 } from '../types';
 import type { Engine } from '../engine/index';
@@ -1193,6 +1194,11 @@ function landing(engine: Engine, v: Entity, hit: Effect | undefined): Step2 {
 
 /* ----- fire ----- */
 
+/** Whether a prank throws water out of a liquid container (a bucket sloshed, a drink splashed). */
+function sloshes(engine: Engine, d: MischiefDef, item: Entity): boolean {
+  return (d.hit === 'water_spray' || d.item?.effect === 'water_spray') && isLiquidContainer(engine, item);
+}
+
 /** Whether a thing can be set alight: something that burns (or a building) and is not burning or burnt out
  *  already; a person or an animal always (their hair, their tail). */
 function canBurn(engine: Engine, v: Entity): boolean {
@@ -1620,10 +1626,15 @@ export function mischiefFor(engine: Engine, held: Entity | undefined, target: En
     const c = classOf(engine, v);
     const text = (c === 'person' ? d.labels?.person : c === 'creature' ? d.labels?.creature : undefined) ?? d.label;
     const label = fill(text, nameOf(v), nameOf(t.item));
-    return { label, text: `i ${label.charAt(0).toLowerCase()}${label.slice(1)}`, steps: mischiefSteps(engine, d, t.item, v), score: 0.6 + 0.05 * d.react.level, id: d.id, victim: v.id };
+    const st = mischiefSteps(engine, d, t.item, v);
+    // and it is empty after
+    if (sloshes(engine, d, t.item)) st.push({ op: 'set', id: t.item.id, state: { fill: 0 } });
+    return { label, text: `i ${label.charAt(0).toLowerCase()}${label.slice(1)}`, steps: st, score: 0.6 + 0.05 * d.react.level, id: d.id, victim: v.id };
   };
   const firstOf = (t: (typeof tries)[number]): Mischief | null => {
     for (const d of t.defs) {
+      // water from a vessel needs water in it (sim/liquids.ts): an empty bucket sloshes nothing
+      if (sloshes(engine, d, t.item) && !hasWater(t.item)) continue;
       const v = t.victim(d);
       if (v && v.id !== t.item.id) return build(t, d, v);
     }

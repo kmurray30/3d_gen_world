@@ -987,6 +987,9 @@ const gripAt = (s: Scene, id: string): Vec3 => {
 /** What each person carries water in, when not a bucket: the ones they can lift (§2.1: 0.4 of their mass). */
 const VESSEL: Record<string, string | null> = { dolly: 'cup', fairy: null };
 
+/** A vessel full of water (they hold real water, universal rule 14: a cup or bottle starts empty, a bucket full). */
+const FULL = { state: { fill: 1 } };
+
 /** The water a vessel throws over a fire (§2.3): the `water_spray` effects played at a thing. */
 const sprays = (s: Scene, id: string) => s.events.filter((ev) => ev.type === 'effect' && ev.name === 'water_spray' && ev.id === id);
 
@@ -1568,12 +1571,12 @@ const THING_VERB_CASES: ContractCase[] = [
     scene: () => [
       ...BIPEDS.flatMap((w, i) => {
         const at = grid(i, 10, 6);
-        return [thing(`e${i}`, w, at), thing(`eb${i}`, VESSEL[w] ?? 'bucket', [at[0] + 1, 0, at[2] + 1]), thing(`ef${i}`, 'chair', [at[0] - 3, 0, at[2] + 4], { state: { on_fire: true } })];
+        return [thing(`e${i}`, w, at), thing(`eb${i}`, VESSEL[w] ?? 'bucket', [at[0] + 1, 0, at[2] + 1], FULL), thing(`ef${i}`, 'chair', [at[0] - 3, 0, at[2] + 4], { state: { on_fire: true } })];
       }),
       ...['cup', 'bottle', 'bucket'].flatMap((w, i) => [
         { ...setThing(`h${i}`, 'house', [i * 30, 0, 100]), state: { on_fire: true } },
         thing(`hm${i}`, 'man', [i * 30 + 6, 0, 108]),
-        thing(`ht${i}`, w, [i * 30 + 7, 0, 108]),
+        thing(`ht${i}`, w, [i * 30 + 7, 0, 108], FULL),
       ]),
     ],
     play: (s) => {

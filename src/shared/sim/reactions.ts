@@ -35,6 +35,8 @@ export interface RowCtx {
   hotFrom: string | null;
   /** The burning building it is inside, if any. */
   inside: string | null;
+  /** A thing that makes a flame (a candle, a lantern, a torch, a lighter): whether its flame is lit; null otherwise. */
+  flame: 'lit' | 'out' | null;
   /** Whether a command or verb is moving it now (a living thing doing something does not flee). */
   busy: () => boolean;
   /** A microwave's waves on it this tick (their power; 0 for none): sim/appliances.ts. */
@@ -62,8 +64,10 @@ export interface Outcomes {
   flee(e: Entity, from: string): void;
   /** A burnt-out thing: removed, with ash where it stood (a structure is left standing, charred). */
   burnOut(e: Entity): void;
-  /** Lights out: every light mover off (a broken lamp, a soaked phone). */
+  /** Lights out: every light mover off (a broken lamp, a soaked phone, a candle put out). */
   lightsOff(e: Entity): void;
+  /** Its flame lit (a candle's wick catches): the flame shows, and a candle or a lantern is on fire. */
+  flameOn(e: Entity): void;
 }
 
 export interface Row {
@@ -191,10 +195,12 @@ export const ROWS: readonly Row[] = [
   {
     // water puts a fire out (before ignition, so a soaked thing never relights in the same tick)
     id: 'douse',
-    requires: (c) => isOn(c.e, 'on_fire'),
+    requires: (c) => isOn(c.e, 'on_fire') || c.flame === 'lit',
     crossed: (c) => (c.m.wet ?? 0) >= 0.5,
     fire: (c, o) => {
       o.state(c.e, 'on_fire', false);
+      // a flame drowned: its flame goes out too (a candle, a torch), or it would light again
+      if (c.flame !== null) o.lightsOff(c.e);
       // the water takes the heat with it, so it does not relight as it dries
       c.m.temp = Math.min(c.temp, 100);
       o.effect(c.e, 'steam', 2.5);
@@ -269,6 +275,17 @@ export const ROWS: readonly Row[] = [
     },
   },
   {
+    // a flame thing whose flame is out catches from another flame held to its wick (a candle lit from a candle, a
+    // torch from a fire): at its material's ignition point, at most 300 °C (a wick); spent or wet, never
+    id: 'kindle',
+    requires: (c) => c.flame === 'out' && !isOn(c.e, 'spent') && !isOn(c.e, 'burnt_out'),
+    crossed: (c) => (c.m.wet ?? 0) < 0.3 && c.temp >= Math.min(300, c.p ? heatOf(c.p).ignite : 300),
+    fire: (c, o) => {
+      o.flameOn(c.e);
+      c.m.temp = Math.min(c.temp, 100);
+    },
+  },
+  {
     // a lit candle burns its wax down (it shrinks to a stub) and a lantern its oil; spent, it goes out for good
     id: 'fuel',
     requires: (c) => isOn(c.e, 'on_fire') && contained(c.e, c.p),
@@ -277,6 +294,7 @@ export const ROWS: readonly Row[] = [
     fire: (c, o) => {
       o.state(c.e, 'on_fire', false);
       o.state(c.e, 'spent', true);
+      o.lightsOff(c.e);
       o.effect(c.e, 'smoke', 1.5);
     },
   },

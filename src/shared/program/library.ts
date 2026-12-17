@@ -15,6 +15,7 @@ import { BODY_VERBS } from './verbs-body';
 import { THING_VERBS } from './verbs-things';
 import { PLAY_VERBS } from './verbs-play';
 import { REACT_VERBS } from './verbs-react';
+import { LIQUID_VERBS } from './verbs-liquid';
 
 /* ----- §10 example 1: the toaster's verbs (shared, so any slotted thing with a slider has them) ----- */
 
@@ -369,4 +370,4 @@ export const PICK_UP: Program = {
 
 /** The whole library, in the order it is registered: a verb's rig-restricted programs win over general ones
  *  whatever the order (ProgramLibrary.candidates), so the quadruped's eat is tried before the person's. */
-export const LIBRARY: readonly Program[] = [SIT, OPEN, CLOSE, PICK_UP, EAT_QUAD, EAT, INSERT, INSERT_INSIDE_DOOR, INSERT_INSIDE, INSERT_INTO, TOAST, ...BODY_VERBS, ...THING_VERBS, ...PLAY_VERBS, ...REACT_VERBS];
+export const LIBRARY: readonly Program[] = [SIT, OPEN, CLOSE, PICK_UP, EAT_QUAD, EAT, INSERT, INSERT_INSIDE_DOOR, INSERT_INSIDE, INSERT_INTO, TOAST, ...BODY_VERBS, ...THING_VERBS, ...PLAY_VERBS, ...REACT_VERBS, ...LIQUID_VERBS];
