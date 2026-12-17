@@ -1,11 +1,9 @@
 import { clipForGesture } from '../../shared/figure/anim';
-import { anchorWorld, bindPoseHost, poseStateOf, restFacing, type IkHold } from '../../shared/figure/pose';
+import { anchorWorld, bindPoseHost, restFacing, type IkHold } from '../../shared/figure/pose';
 import { anchorByName, authorSocket } from '../../shared/figure/anchors';
 import * as THREE from 'three';
 import type { Entity, PlayerState, SpriteRef, Vec3 } from '../../shared/types';
 import { anchorOffset, figureOfEntity, worldPos } from '../../shared/engine/transform';
-import { carryPose } from '../../shared/engine/ik';
-import { itemExtents } from '../../shared/program/rel';
 import type { WorldModel } from '../../shared/engine/world';
 import { SpriteView, origamiKind, type GroundView, type LifeInput } from './sprites';
 import { RigStore, paintedAt, type PuppetAsset } from './rig-cut';
@@ -28,9 +26,10 @@ import { sculptFor, sculptFrame, sculptPending } from './figure/cel';
 import { Interiors } from './interiors';
 import { FirstPersonArms } from './first-person';
 import { figureFor } from '../../shared/figure/items';
-import { flightTurn, heldPlacement, holdSpec, yawM } from '../../shared/figure/hold';
+import { flightTurn, heldPlacement, yawM } from '../../shared/figure/hold';
 import { apply, mul } from '../../shared/figure/math';
-import { ARMS_AHEAD, PLAYER_BODY, firstPersonAt, gestureBody } from '../../shared/engine/body';
+import { PLAYER_BODY } from '../../shared/engine/body';
+import { actingHands, carryFor, handTip, heldNow } from '../../shared/engine/viewmodel';
 
 /** How things with a code-drawn figure are shown: the original sprite, layered paper, folded origami, or 3D. */
 export type Look = 'sprites' | 'paper' | 'origami' | 'toon' | 'cel';
@@ -636,13 +635,8 @@ export class SceneView {
     if (!id || !item) return (this.avatarHold = null);
     const h = this.avatarHold;
     if (h && h.id === id && h.word === item.word) return h;
-    const [w, , d] = itemExtents(item);
-    const k = (this.avatarEntity?.heightM ?? fig.heightM) / fig.heightM;
-    // a thing with a handle is held by it in one hand however wide or heavy it is (a sword: its guard, its weight),
-    // as a picker-up holds it; else as wide as it is, in both arms when heavy
-    const ifig = figureFor(item.word);
-    const byHandle = !!ifig && (holdSpec(ifig)?.style ?? 'up') !== 'up';
-    const c = carryPose(fig, byHandle ? 0 : Math.max(w, d) / k, byHandle ? 0 : Math.min(w, d) / k, !byHandle && item.massClass === 'heavy');
+    // by its handle in one hand, else in the arms (as the first-person viewmodel holds it: engine/viewmodel.ts)
+    const c = carryFor(fig, this.avatarEntity?.heightM ?? fig.heightM, item);
     this.avatarHold = c ? { id, word: item.word, hold: { pose: c.pose, w: 1 }, both: c.both } : null;
     return this.avatarHold;
   }
@@ -740,25 +734,23 @@ export class SceneView {
    * game. Only for an avatar with a person's arms; hidden in third person, the free camera and while driving.
    * `moving` sways them with the walk.
    */
+  /** Something is done to the player themselves (engine/viewmodel.ts `joltOf`): their hands jolt for `s` seconds. */
+  joltHands(s: number): void {
+    this.arms.jolt(s);
+  }
+
   updateHands(show: boolean, moving: boolean, cam: CameraPose, dt: number): void {
-    // in the body a command moves, its arms as it holds them, where they are (first-person.ts)
-    // (as it acts out a gesture: the body drawn in the world plays its clip itself, its pose knows nothing of it)
+    // one viewmodel whether or not the player has a body (engine/viewmodel.ts): the body's hands that do something
+    // (a reach, a gesture) bring the viewmodel's into the view, and what the hands hold (the player's, or the
+    // body's) is drawn in the viewmodel's hand, not where the world has it
     const seen = this.labelModel?.get(PLAYER_BODY);
-    const body = seen ? gestureBody(seen) : undefined;
-    const at = seen && this.labelModel ? this.labelModel.renderPos(seen) : null;
-    const fig = body ? figureFor(body.word) : null;
-    const facing = body ? (this.figures.get(PLAYER_BODY)?.shownFacing ?? (fig ? restFacing(body, fig) : (body.yaw ?? 0))) : 0;
-    // the eye is the camera; a hand that does something (a reach, a wave) is brought into the view (body.ts)
-    const drawnAt = body && at ? firstPersonAt(body, at, { ...cam, fov: this.camera.fov, aspect: this.camera.aspect }, ARMS_AHEAD, !!poseStateOf(body)) : null;
-    // what the player carries is drawn in the arms' right hand (as it is held), not floating where the engine
-    // carries it before the eyes; in a body, the body's hands hold it in the world
-    const id = this.labelModel?.player.held;
-    const item = id && !body ? this.labelModel?.get(id) : undefined;
+    const acting = seen ? actingHands(seen) : {};
+    const item = show && this.labelModel ? heldNow(this.labelModel) : undefined;
     const person = this.avatarEntity ? figureFor(this.avatarEntity.word) : null;
-    const carried = item && person && show ? this.holdPose(person, this.labelModel!.player) : null;
-    this.arms.update(body ?? this.avatarEntity, this.look, show, moving, cam, dt, drawnAt ? { at: drawnAt, facing } : null, item && carried ? { item, both: carried.both } : null);
-    const fv = id ? this.figures.get(id) : undefined;
-    if (fv && item && carried && this.arms.holding) fv.root.visible = false;
+    const carried = item && person ? carryFor(person, this.avatarEntity?.heightM ?? person.heightM, item) : null;
+    this.arms.update(this.avatarEntity, this.look, show, moving, cam, dt, acting, item ? { item, both: !!carried?.both, tip: seen ? handTip(seen) : 0 } : null);
+    const fv = item ? this.figures.get(item.id) : undefined;
+    if (fv && this.arms.holding) fv.root.visible = false;
   }
 
   /**

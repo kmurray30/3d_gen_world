@@ -26,7 +26,7 @@ import { anchorWorld } from '../../src/shared/figure/pose';
 import { labEngine, labThing } from '../../src/shared/engine/lab';
 import { STEP_S, type Engine } from '../../src/shared/engine/index';
 import { LIBRARY } from '../../src/shared/program/library';
-import { armsFigure } from '../../src/client/render/figure/arm-stance';
+import { armsFigure } from '../../src/shared/figure/arm-stance';
 import type { Step2 } from '../../src/shared/program/schema';
 import type { Vec3 } from '../../src/shared/types';
 
