@@ -32,7 +32,7 @@ import { anchorOffset, holdOffset } from '../../src/shared/engine/transform';
 import { carryPose } from '../../src/shared/engine/ik';
 import { itemExtents } from '../../src/shared/program/rel';
 import { figureProps } from '../../src/shared/props/figureProps';
-import { armStance, armsFigure, stanceHold, type ArmView } from '../../src/client/render/figure/arm-stance';
+import { armStance, armsFigure, stanceHold, type ArmView } from '../../src/shared/figure/arm-stance';
 import { PLAYER_EYE_HEIGHT, type Entity, type Vec3 } from '../../src/shared/types';
 import type { Figure } from '../../src/shared/figure/types';
 import type { Step2 } from '../../src/shared/program/schema';

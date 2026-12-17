@@ -851,8 +851,12 @@ export class Kernel {
       this.zaps.splice(i--, 1);
       const engine = this.engine;
       engine.withCause({ actor: z.id, verb: 'shock' }, () => {
-        // the player has no body to jolt: they yelp (the narration line)
-        if (z.id === 'player') engine.emit({ type: 'say', text: 'BZZZT! Yeowch!', dur: 1.8 });
+        // the player has no body to jolt: they yelp (the narration line), and their first-person hands jolt (the
+        // shake, played on them: engine/viewmodel.ts joltOf)
+        if (z.id === 'player') {
+          engine.emit({ type: 'say', text: 'BZZZT! Yeowch!', dur: 1.8 });
+          engine.emit({ type: 'anim', id: 'player', name: 'shake', times: 3 });
+        }
         else if (world.has(z.id)) engine.run(zapSteps(z.id, z.person) as unknown as Parameters<Engine['run']>[0], `rule_zap_${engine.nextKey()}`, engine.cause());
       });
     }

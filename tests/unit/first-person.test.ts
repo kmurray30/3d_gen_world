@@ -16,13 +16,13 @@ import { figureFor } from '../../src/shared/figure/items';
 import { sculpt } from '../../src/shared/figure/sculpt';
 import type { Figure } from '../../src/shared/figure/types';
 import type { Entity } from '../../src/shared/types';
-import { armStance } from '../../src/client/render/figure/arm-stance';
+import { armStance } from '../../src/shared/figure/arm-stance';
 import { FigureView } from '../../src/client/render/figure/view';
 import { FirstPersonArms, SETTLE } from '../../src/client/render/first-person';
 
 // every stance worked out, counted (and still worked out)
-vi.mock('../../src/client/render/figure/arm-stance', async (importOriginal) => {
-  const m = await importOriginal<typeof import('../../src/client/render/figure/arm-stance')>();
+vi.mock('../../src/shared/figure/arm-stance', async (importOriginal) => {
+  const m = await importOriginal<typeof import('../../src/shared/figure/arm-stance')>();
   return { ...m, armStance: vi.fn(m.armStance) };
 });
 
@@ -75,9 +75,13 @@ function camera(phone = false): THREE.PerspectiveCamera {
 
 const firstPerson = (c: THREE.PerspectiveCamera) => new FirstPersonArms(c, new THREE.Texture(), [new THREE.AmbientLight()]);
 
-/** A frame of first person: the arms of `word` in `look`, shown or not, `dt` seconds after the last. */
+/** A slice of bread, carried in both hands: both hands up in their spots (empty, they rest out of sight). */
+const bread: Entity = { ...you('slice of bread'), id: 'bread', label: 'bread', kind: 'object', heightM: 0.02, solid: false, massClass: 'light' };
+
+/** A frame of first person: the arms of `word` in `look`, carrying a slice of bread in both hands, shown or not,
+ *  `dt` seconds after the last. */
 function frame(arms: FirstPersonArms, c: THREE.PerspectiveCamera, word: string, look: string, show = true, dt = 1 / 60): void {
-  arms.update(you(word), look, show, false, { pos: [c.position.x, c.position.y, c.position.z], yaw: c.rotation.y, pitch: c.rotation.x }, dt);
+  arms.update(you(word), look, show, false, { pos: [c.position.x, c.position.y, c.position.z], yaw: c.rotation.y, pitch: c.rotation.x }, dt, {}, { item: bread, both: true });
 }
 
 describe('first-person arms', () => {

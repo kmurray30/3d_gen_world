@@ -33,7 +33,7 @@ import { add, apply, shapePoints, solve, transpose, type Frame } from '../../src
 import { sculpt } from '../../src/shared/figure/sculpt';
 import { applyOverrides, partOverrides, toEuler } from '../../src/shared/figure/pose';
 import type { Pose } from '../../src/shared/figure/anim';
-import { ARM_SWAY, armStance, armsFigure, hasArms, type ArmStance, type ArmView } from '../../src/client/render/figure/arm-stance';
+import { ARM_SWAY, armStance, armsFigure, hasArms, type ArmStance, type ArmView } from '../../src/shared/figure/arm-stance';
 import type { FigPart, Figure, Vec3 } from '../../src/shared/figure/types';
 
 const LAPTOP: ArmView = { aspect: 16 / 9, fov: 70, near: 0.05 };
