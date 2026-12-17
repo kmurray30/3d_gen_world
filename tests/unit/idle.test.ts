@@ -51,16 +51,26 @@ describe('idle life', () => {
     expect((n[0] * dx + n[1] * dz) / Math.hypot(dx, dz)).toBeGreaterThan(0.99);
   });
 
-  it('things on display (state.stay) never turn or wander, only fidget', () => {
+  it('things on display (state.stay) never wander off; in the gallery they never turn either, only fidget', () => {
+    // on display in a world (the demo's people): its mind may turn it to greet or look, never walk it away
     const engine = makeEngine(meadowWorld(), true);
     engine.run([spawn('dog_1', 'dog', { rel: 'front' }, {}, 'animal', 0.6)]);
     tick(engine, 1);
     const dog = engine.world.get('dog_1')!;
     dog.state.stay = true;
-    dog.yaw = 0;
     const pos = [...dog.pos];
     tick(engine, 60);
-    expect(dog.yaw).toBe(0);
     expect(Math.hypot(dog.pos[0] - pos[0], dog.pos[2] - pos[2])).toBeLessThan(0.05);
+    // in the visuals gallery things keep their pose: no minds there
+    const gallery = makeEngine({ ...meadowWorld(), preset: 'gallery' }, true);
+    gallery.run([spawn('dog_1', 'dog', { rel: 'front' }, {}, 'animal', 0.6)]);
+    tick(gallery, 1);
+    const shown = gallery.world.get('dog_1')!;
+    shown.state.stay = true;
+    shown.yaw = 0;
+    const at = [...shown.pos];
+    tick(gallery, 60);
+    expect(shown.yaw).toBe(0);
+    expect(Math.hypot(shown.pos[0] - at[0], shown.pos[2] - at[2])).toBeLessThan(0.05);
   });
 });

@@ -283,7 +283,8 @@ const STUCK_S = 4;
 class Watch {
   private below = new Map<string, number>();
   private far = new Map<string, number>();
-  private born = new Map<string, number>();
+  /** When each running script was first seen (engine time). */
+  readonly born = new Map<string, number>();
   constructor(private readonly engine: Engine) {}
 
   /** A problem now, if any. */
@@ -552,7 +553,10 @@ export async function runFuzz(o: FuzzOptions = {}): Promise<FuzzResult> {
       // let everything finish: every command ends within its budget
       for (let t = 0; engine.busy && t < MAX_COMMAND_S + SLACK_S + 2; t++) stepFor(s, 1);
       if (engine.busy) {
-        const left = [...engine.scheduler.scripts.values()].filter((x) => !x.finished && !x.id.startsWith('idle_') && !x.id.startsWith('rule_') && !x.id.startsWith('goal_'));
+        // goals run till they are met, and life (idle, minds, the turns they make) goes on: only what outlived the
+        // budget is stuck
+        const old = (id: string) => engine.time - (s.watch.born.get(id) ?? engine.time) > MAX_COMMAND_S + SLACK_S;
+        const left = [...engine.scheduler.scripts.values()].filter((x) => !x.finished && !x.id.startsWith('goal_') && old(x.id));
         if (left.length) throw Object.assign(new Error(`still busy at the end: ${left.map((x) => x.id).join(', ')}`), { fuzzKind: 'busy' });
       }
       if (replayed && engine.log) {

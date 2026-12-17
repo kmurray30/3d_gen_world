@@ -31,6 +31,7 @@ import { Rules } from './rules';
 import { Kernel } from '../sim/kernel';
 import { Idle } from './idle';
 import { Agenda } from './agenda';
+import { MindSystem } from '../mind/system';
 import { yawFacing } from './facing';
 import { YawTask } from './tasks';
 import { CallTask } from './subscript';
@@ -73,7 +74,9 @@ export type EngineEventBody =
   | { type: 'warn'; code: WarnCode; msg: string }
   /** A verb's precondition could not be made to hold (engine/plan.ts): who, what, with what, and what they said.
    *  The client may ask the model for a repair (client/app/repair.ts). */
-  | { type: 'planFail'; cmd: string; actor: string; verb: string; roles: Record<string, string>; reason: string };
+  | { type: 'planFail'; cmd: string; actor: string; verb: string; roles: Record<string, string>; reason: string }
+  /** A mind decided to do something (shared/mind): who, what, and what about. */
+  | { type: 'mind'; id: string; goal: string; target?: string };
 
 /** Every event carries its cause: the command, entity and verb that led to it (§2.4). */
 export type EngineEvent = EngineEventBody & { cause: Cause };
@@ -111,6 +114,8 @@ export class Engine {
   /** Heat, water and cold (design §2.3): 10 Hz, every third logic step. */
   readonly kernel: Kernel;
   readonly idle: Idle;
+  /** What living things decide to do by themselves (shared/mind): below commands and goals, above idle life. */
+  readonly minds: MindSystem;
   /** Actors' lasting goals, and the world's clock (agenda.ts). */
   readonly agenda: Agenda;
   time = 0;
@@ -170,7 +175,7 @@ export class Engine {
     this.occupancy = new Occupancy(this.world);
     this.scheduler = new Scheduler((action, script) => {
       // remember what commands touched so idle life leaves it alone for a while (a v2 step names roles: its self)
-      if (!script.id.startsWith('idle_') && !script.id.startsWith('rule_')) {
+      if (!script.id.startsWith('idle_') && !script.id.startsWith('rule_') && !script.id.startsWith('mind_')) {
         let target: string | undefined;
         if (script.lang === 1) target = (action as { id?: string }).id;
         else if (script.root.streamed && script.callDepth === 0) {
@@ -203,6 +208,7 @@ export class Engine {
     this.kernel = new Kernel(this);
     this.idle = new Idle(this);
     this.agenda = new Agenda(this);
+    this.minds = new MindSystem(this);
   }
 
   /** Turn an entity's paper to a yaw (degrees) over a moment, optionally hopping while it turns. */
@@ -984,7 +990,7 @@ export class Engine {
     this.occupancy.flush();
     this.kernel.update(dt);
     this.budgets();
-    this.idle.tick();
+    this.minds.tick();
     for (const e of this.world.list()) {
       if (e.ttl !== undefined && this.time - e.createdAt > e.ttl) this.removeEntity(e.id, 'fade');
     }
@@ -1166,6 +1172,19 @@ export class Engine {
       }
       this.streamMade.set(s, made);
     }
+    return s;
+  }
+
+  /** A mind's intent (shared/mind/system.ts): steps like a typed command's, by the actor, not an input (the minds
+   *  decide the same at the same tick in a replay). */
+  openMind(sid: string, who: string): Script {
+    const s = this.scheduler.start(sid);
+    s.cause = this.causeFor(s.id, { actor: who, verb: 'mind' });
+    s.lang = 2;
+    s.streamed = true;
+    s.cls = 'thing';
+    s.verb = 'mind';
+    s.t0 = this.time;
     return s;
   }
 

@@ -1,9 +1,10 @@
 /**
- * Idle life: living things that nobody is scripting occasionally turn, wander a few steps around where they
- * stand, or fidget. Turns and wanders prefer orientations the player can see. Anything a command touched is left
- * alone for a while so "the dog sits" does not get wandered away from. Shared things go in id order, each drawing
- * from its own random stream; one client's own things (traffic's people) take their turn after them, with their
- * own limit, so they never change what happens to shared ones.
+ * Idle life: what a living thing does when nothing is urgent, LocalMind's "nothing urgent" branch (shared/mind):
+ * now and then it turns, wanders a few steps round its home, or fidgets. Turns and wanders prefer orientations the
+ * player can see. Anything a command touched is left alone for a while so "the dog sits" does not get wandered away
+ * from. Shared things get it from their minds (the MindSystem asks each in turn, in id order, each drawing from its
+ * own random stream); one client's own things (traffic's people) get it here, after them, with their own limit, so
+ * they never change what happens to shared ones.
  */
 import type { Entity, Vec3 } from '../types';
 import type { Engine } from './index';
@@ -15,7 +16,8 @@ import { PLAYER_BODY } from './body';
 
 const SCRIPTED_COOLDOWN_S = 12;
 const WANDER_RADIUS_M = 3;
-const MAX_PER_TICK = 2;
+/** Idle starts per mind step for shared things, and per logic step for local ones. */
+const MAX_PER_TICK = 4;
 
 export class Idle {
   private readonly next = new Map<string, number>();
@@ -27,52 +29,64 @@ export class Idle {
 
   constructor(private readonly engine: Engine) {}
 
-  private living(e: Entity): boolean {
+  living(e: Entity): boolean {
     // one knocked out, asleep or frozen stays where it lies; one the player rides goes where they steer it
     const down = e.state.knocked_out === true || e.state.asleep === true || e.state.frozen === true;
     return (e.kind === 'animal' || e.kind === 'human' || e.kind === 'humanoid') && !down && !e.hidden && !e.parent && this.engine.world.onGround(e) && this.engine.world.get(PLAYER_BODY)?.parent !== e.id;
   }
 
-  tick(): void {
+  /** Starts so far this mind step (shared things). */
+  private started = 0;
+
+  /** A mind step begins: the shared things' limit starts again. */
+  beginTick(): void {
+    this.started = 0;
+  }
+
+  /** One client's own living things (traffic's people), which have no minds: idle life, each logic step. */
+  tickLocal(): void {
     if (!this.enabled) return;
-    const shared: Entity[] = [];
     const local: Entity[] = [];
-    for (const e of this.engine.world.entities.values()) {
-      if (!this.living(e) || (this.filter && !this.filter(e))) continue;
-      (e.local ? local : shared).push(e);
-    }
-    shared.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    this.pass(shared);
-    this.pass(local);
+    for (const e of this.engine.world.entities.values()) if (e.local && this.living(e) && (!this.filter || this.filter(e))) local.push(e);
+    local.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    let started = 0;
+    for (const e of local) if (started < MAX_PER_TICK && this.step(e)) started++;
     for (const id of [...this.next.keys()]) if (!this.engine.world.has(id)) this.forget(id);
   }
 
-  private pass(list: Entity[]): void {
+  /** A shared thing's mind has nothing urgent: idle life when it is due (`home`: where it wanders round). */
+  life(e: Entity, home?: Vec3): boolean {
+    if (!this.enabled || this.started >= MAX_PER_TICK || !this.living(e)) return false;
+    if (home && !this.home.has(e.id)) this.home.set(e.id, [...home]);
+    if (!this.step(e)) return false;
+    this.started++;
+    return true;
+  }
+
+  /** Idle life for one thing if it is due: true when it started something. */
+  private step(e: Entity): boolean {
     const engine = this.engine;
     const now = engine.time;
-    let started = 0;
-    for (const e of list) {
-      if (!this.home.has(e.id)) this.home.set(e.id, [...e.pos]);
-      const due = this.next.get(e.id);
-      if (due !== undefined && (now < due || started >= MAX_PER_TICK)) continue;
-      const rng = engine.rngFor('idle', e.id);
-      if (due === undefined) {
-        this.next.set(e.id, now + 2 + rng() * 6);
-        continue;
-      }
-      this.next.set(e.id, now + 4 + rng() * 8);
-      if (engine.scheduler.isClaimed(e.id, 'xz') || engine.scheduler.isClaimed(e.id, 'y') || engine.scheduler.isClaimed(e.id, 'facing')) continue;
-      if (now - (this.lastScripted.get(e.id) ?? -1e9) < SCRIPTED_COOLDOWN_S) continue;
-      // an actor busy with a goal of its own is left to it (agenda.ts)
-      if (engine.agenda.running(e.id)) continue;
-      started++;
-      const roll = rng();
-      // things placed on display (the gallery) keep their pose and only fidget
-      if (e.state.stay && !e.state.wander) this.fidget(e, rng);
-      else if (roll < 0.4) this.turn(e, rng);
-      else if (roll < 0.75) this.wander(e, rng);
-      else this.fidget(e, rng);
+    if (!this.home.has(e.id)) this.home.set(e.id, [...e.pos]);
+    const due = this.next.get(e.id);
+    if (due !== undefined && now < due) return false;
+    const rng = engine.rngFor('idle', e.id);
+    if (due === undefined) {
+      this.next.set(e.id, now + 2 + rng() * 6);
+      return false;
     }
+    this.next.set(e.id, now + 4 + rng() * 8);
+    if (engine.scheduler.isClaimed(e.id, 'xz') || engine.scheduler.isClaimed(e.id, 'y') || engine.scheduler.isClaimed(e.id, 'facing')) return false;
+    if (now - (this.lastScripted.get(e.id) ?? -1e9) < SCRIPTED_COOLDOWN_S) return false;
+    // an actor busy with a goal of its own is left to it (agenda.ts)
+    if (engine.agenda.running(e.id)) return false;
+    const roll = rng();
+    // things placed on display (the gallery) keep their pose and only fidget
+    if (e.state.stay && !e.state.wander) this.fidget(e, rng);
+    else if (roll < 0.4) this.turn(e, rng);
+    else if (roll < 0.75) this.wander(e, rng);
+    else this.fidget(e, rng);
+    return true;
   }
 
   forget(id: string): void {

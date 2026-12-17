@@ -6,6 +6,7 @@
  * changes them), so the build's id leads the digest. A turn to fit an opening (`rot`) counts to 0.01°; meters
  * and occupancy join when they exist. Actors' goals join while there are any, with the clock (agenda.ts).
  */
+import { NEED_KEYS } from '../mind/types';
 import type { Entity, World } from '../types';
 import type { WorldModel } from './world';
 
@@ -93,6 +94,15 @@ export function digest(world: WorldModel | World, build = ENGINE_BUILD): string 
     for (const g of agenda) {
       f.str(`${g.id}:${g.who}:${g.state}:${g.runs}:${g.resume ? 'r' : '-'}`);
       f.num(g.due, 1);
+    }
+  }
+  // living things' needs (shared/mind), while there are any
+  const minds = Array.isArray((world as World).entities) ? Object.entries((world as World).minds ?? {}) : [...(world as WorldModel).minds];
+  if (minds.length) {
+    f.str('minds');
+    for (const [id, m] of minds.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+      f.str(id);
+      for (const k of NEED_KEYS) f.num(m[k], 1000);
     }
   }
   return `${build}:${(f.h >>> 0).toString(16).padStart(8, '0')}`;
