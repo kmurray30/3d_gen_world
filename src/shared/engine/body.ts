@@ -20,7 +20,8 @@ import type { Program, Step2 } from '../program/schema';
 import { ACTS_ON_THING, roleOf, walkStep, withRole } from '../program/streamed';
 import { resolveFigureWord } from '../props/units';
 import { getFigure } from '../figure/items';
-import { framesOf, restFacing, toWorldAxes } from '../figure/pose';
+import { bindPoseHost, framesOf, poseHostOf, restFacing, toWorldAxes, type PoseState } from '../figure/pose';
+import { clipDuration, clipForGesture } from '../figure/anim';
 import { apply } from '../figure/math';
 import { figureOfEntity } from './transform';
 import { massClassFor } from './sizing';
@@ -174,6 +175,133 @@ export function bodyPart(e: Entity, at: Vec3, part: string): Vec3 | null {
   if (!fig || !f) return null;
   const w = toWorldAxes(e, fig, f.T);
   return [at[0] + w[0], at[1] + w[1], at[2] + w[2]];
+}
+
+/** First person in the player's body: how far ahead of the eye its arms are drawn (metres). */
+export const ARMS_AHEAD = 0.3;
+/**
+ * The body as it acts out a gesture now (a point, a wave, a shout): the engine only keeps a gesture's time, and each
+ * figure drawn in the world plays its clip itself (scene.ts `gesture`), so the body's pose has none of it. This is
+ * a copy posed in the clip at that time (a reach it holds still over it), for what draws the body's arms on their
+ * own (first person) and the checks that they are seen; the body itself when it gestures at nothing.
+ */
+export function gestureBody(e: Entity): Entity {
+  const host = poseHostOf(e);
+  const tr = host?.transient.get(e.id) as (PoseState & { gesture?: { name: string; t: number } }) | undefined;
+  const g = tr?.gesture;
+  const fig = g ? figureOfEntity(e) : null;
+  const name = g && fig ? clipForGesture(fig, g.name) : null;
+  if (!host || !g || !fig || !name) return e;
+  const len = clipDuration(fig, name);
+  const clip = { name, t0: 0, rate: 1, phase: len > 0 ? (g.t % len) / len : 0 };
+  const copy = { ...e };
+  bindPoseHost(copy, { get: (id) => host.get(id), transient: { get: (id) => (id === e.id ? { ...tr, clip } : host.transient.get(id)) }, figureOf: (x) => host.figureOf(x) });
+  return copy;
+}
+
+/** First person: how far a hand must move from where it hangs (metres) to count as doing something. */
+const HAND_MOVED = 0.15;
+/** First person: a hand that does something is kept at least this far ahead of the eye (metres), and within these
+ *  shares of the way from the middle of the view to its edges: down, up and to the side. */
+const HAND_AHEAD = 0.6;
+const HAND_LOW = 0.6;
+const HAND_HIGH = 0.5;
+const HAND_SIDE = 0.1;
+
+/** The eye and lens a first-person view looks through (yaw and pitch in radians, fov vertical in degrees). */
+export interface ViewLens {
+  pos: Vec3;
+  yaw: number;
+  pitch: number;
+  fov: number;
+  aspect: number;
+}
+
+/**
+ * The body's hands that do something now (a reach, a gesture, a clip that moves an arm): those that are a hand's
+ * width or more from where they hang with the body standing as it is made. `at` is where its feet point is drawn.
+ */
+export function busyHands(e: Entity, at: Vec3): Vec3[] {
+  // a copy nobody bound poses from itself: no clip, no reach, no seat
+  const rest = { ...e };
+  const out: Vec3[] = [];
+  for (const s of ['R', 'L']) {
+    const hand = bodyPart(e, at, `hand${s}`);
+    const still = bodyPart(rest, at, `hand${s}`);
+    if (hand && still && Math.hypot(hand[0] - still[0], hand[1] - still[1], hand[2] - still[2]) >= HAND_MOVED) out.push(hand);
+  }
+  return out;
+}
+
+/**
+ * First person: how far to move the body's arms as drawn (metres, in the world) so that a hand that does something
+ * is in the view, away from its edges (a phone held upright is narrow, its buttons down its right side): the player
+ * sees their own act, not only what it does to the other, even when the hand goes to a hip or a knee below the
+ * view, or waves beside the head. The arms move together, as the view's own arms do in any game; a hand that hangs
+ * is left where it hangs.
+ */
+export function handsIntoView(hands: readonly Vec3[], lens: ViewLens): Vec3 {
+  const fwd: Vec3 = [-Math.sin(lens.yaw), 0, -Math.cos(lens.yaw)];
+  const right: Vec3 = [Math.cos(lens.yaw), 0, -Math.sin(lens.yaw)];
+  const half = (lens.fov * Math.PI) / 360;
+  const side = Math.tan(half) * lens.aspect * HAND_SIDE;
+  // the hand furthest out of place sets the move: the first one that is furthest ahead (the reaching one)
+  let best: Vec3 | null = null;
+  for (const h of hands) {
+    const ahead = (h[0] - lens.pos[0]) * fwd[0] + (h[2] - lens.pos[2]) * fwd[2];
+    if (!best || ahead > (best[0] - lens.pos[0]) * fwd[0] + (best[2] - lens.pos[2]) * fwd[2]) best = h;
+  }
+  if (!best) return [0, 0, 0];
+  const ahead0 = (best[0] - lens.pos[0]) * fwd[0] + (best[2] - lens.pos[2]) * fwd[2];
+  const push = Math.max(0, HAND_AHEAD - ahead0);
+  const ahead = ahead0 + push;
+  // the view's pitch counts: looking down at a hip, the hand is already in it
+  const lo = lens.pos[1] + Math.tan(lens.pitch - half * HAND_LOW) * ahead;
+  const hi = lens.pos[1] + Math.tan(lens.pitch + half * HAND_HIGH) * ahead;
+  const lift = best[1] < lo ? lo - best[1] : best[1] > hi ? hi - best[1] : 0;
+  const x = (best[0] - lens.pos[0]) * right[0] + (best[2] - lens.pos[2]) * right[2];
+  const room = side * ahead;
+  const across = x > room ? room - x : x < -room ? -room - x : 0;
+  return [fwd[0] * push + right[0] * across, lift, fwd[2] * push + right[2] * across];
+}
+
+/**
+ * First person: where the body's arms are drawn (its feet point, `at` being where the body is drawn): hung from the
+ * eye as seen from where the body's eyes are (a body shorter or taller than the eye still has its hands where the
+ * view expects them), `ahead` metres forward as any game's are, and moved so a hand that does something is in the
+ * view (handsIntoView). On foot that is the eye as it stands, not where the body bends to: a reach that leans it
+ * toward a hip would lift its arms by all the eye drops and swing the hand up above what it reaches for (seated and
+ * riding, the view is from the body's real eye). `busy` says whether the body is doing something now (a clip, a
+ * reach), so only then are its hands looked at.
+ */
+export function firstPersonAt(e: Entity, at: Vec3, lens: ViewLens, ahead: number, busy: boolean): Vec3 {
+  const eye = bodyEye(e.parent ? e : { ...e }, at);
+  const out: Vec3 = [
+    at[0] + lens.pos[0] - eye[0] - Math.sin(lens.yaw) * ahead,
+    at[1] + lens.pos[1] - eye[1],
+    at[2] + lens.pos[2] - eye[2] - Math.cos(lens.yaw) * ahead,
+  ];
+  if (!busy) return out;
+  const by = handsIntoView(busyHands(e, out), lens);
+  return [out[0] + by[0], out[1] + by[1], out[2] + by[2]];
+}
+
+/**
+ * Where a hand drawn so is on the screen (normalised device coords, -1..1 across and up), or null when it is behind
+ * the eye: for checks that a first-person act is seen.
+ */
+export function onScreen(p: Vec3, lens: ViewLens): [number, number] | null {
+  const d: Vec3 = [p[0] - lens.pos[0], p[1] - lens.pos[1], p[2] - lens.pos[2]];
+  const fwd: Vec3 = [-Math.sin(lens.yaw), 0, -Math.cos(lens.yaw)];
+  const right: Vec3 = [Math.cos(lens.yaw), 0, -Math.sin(lens.yaw)];
+  const flat = d[0] * fwd[0] + d[2] * fwd[2];
+  // pitched: forward and up turned about the right axis
+  const c = Math.cos(lens.pitch), s = Math.sin(lens.pitch);
+  const depth = flat * c + d[1] * s;
+  const up = d[1] * c - flat * s;
+  if (depth <= 0.01) return null;
+  const t = Math.tan((lens.fov * Math.PI) / 360);
+  return [(d[0] * right[0] + d[2] * right[2]) / depth / (t * lens.aspect), up / depth / t];
 }
 
 /** A box in the world: its low and high corners. */

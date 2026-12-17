@@ -221,8 +221,10 @@ export class FirstPersonArms {
     this.scene.fog = fog;
     const auto = renderer.autoClear;
     renderer.autoClear = false;
-    // the body's arms are where they are in the world: behind what is in front of them
-    if (!this.inBody) renderer.clearDepth();
+    // over everything, the body's arms too: a hand that reaches for something touches it, and a touch lands a
+    // little inside (a hip, a shoulder: the anchor is in the body), so drawn among the world it would vanish into
+    // what it reaches for, and the player would see only the other's reaction and never their own act
+    renderer.clearDepth();
     renderer.render(this.scene, this.camera);
     renderer.autoClear = auto;
   }

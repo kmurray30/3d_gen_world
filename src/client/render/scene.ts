@@ -1,5 +1,5 @@
 import { clipForGesture } from '../../shared/figure/anim';
-import { anchorWorld, bindPoseHost, restFacing, type IkHold } from '../../shared/figure/pose';
+import { anchorWorld, bindPoseHost, poseStateOf, restFacing, type IkHold } from '../../shared/figure/pose';
 import { anchorByName, authorSocket } from '../../shared/figure/anchors';
 import * as THREE from 'three';
 import type { Entity, PlayerState, SpriteRef, Vec3 } from '../../shared/types';
@@ -30,7 +30,7 @@ import { FirstPersonArms } from './first-person';
 import { figureFor } from '../../shared/figure/items';
 import { flightTurn, heldPlacement, holdSpec, yawM } from '../../shared/figure/hold';
 import { apply, mul } from '../../shared/figure/math';
-import { PLAYER_BODY, bodyEye } from '../../shared/engine/body';
+import { ARMS_AHEAD, PLAYER_BODY, firstPersonAt, gestureBody } from '../../shared/engine/body';
 
 /** How things with a code-drawn figure are shown: the original sprite, layered paper, folded origami, or 3D. */
 export type Look = 'sprites' | 'paper' | 'origami' | 'toon' | 'cel';
@@ -49,9 +49,11 @@ const LOAD_SECONDS = 4;
 const SETTLE_SECONDS = 1.5;
 /** Quick frames in a row (a second or two) before the pixel ratio steps back up. */
 const UP_AFTER = 90;
-
-/** First person in the player's body: how far ahead of the eye its arms are drawn (metres). */
-const ARMS_AHEAD = 0.3;
+/** First person: the view's dip for a whole-body act of the player's own (bodyBeat): how long, how far down (m) and
+ *  how far it tips down (radians). */
+const BEAT_SECONDS = 0.45;
+const BEAT_DROP = 0.05;
+const BEAT_PITCH = 0.09;
 
 export class SceneView {
   readonly renderer: THREE.WebGLRenderer;
@@ -107,6 +109,9 @@ export class SceneView {
   /** The viewer's Look setting; entities with their own `look` ignore it. */
   look: Look = 'sprites';
   private avatarFigure: FigureView | null = null;
+  /** First person: a whole-body act of the player's own body (a nod, a stomp, a spin), which is not drawn: 1 as it
+   *  starts, down to 0 as the view's dip for it is over (render). */
+  bodyBeat = 0;
   /** First person: the player's own arms, and whatever their hands hold. */
   private readonly arms: FirstPersonArms;
   /** First person in the body a command moves (engine/body.ts): the eye is in it, so it is not drawn (its arms are,
@@ -712,9 +717,12 @@ export class SceneView {
     const k = this.effects.shake;
     const sx = k ? (Math.random() - 0.5) * k * 0.14 : 0;
     const sy = k ? (Math.random() - 0.5) * k * 0.1 : 0;
-    this.camera.position.set(cam.pos[0] + sx, cam.pos[1] + sy, cam.pos[2]);
+    // the player's own body's beat (first person): the view dips and comes back up once
+    this.bodyBeat = Math.max(0, this.bodyBeat - dt / BEAT_SECONDS);
+    const dip = Math.sin(Math.PI * this.bodyBeat);
+    this.camera.position.set(cam.pos[0] + sx, cam.pos[1] + sy - dip * BEAT_DROP, cam.pos[2]);
     this.sky.update(dt, this.camera.position);
-    this.camera.rotation.set(cam.pitch, cam.yaw, k ? (Math.random() - 0.5) * k * 0.02 : 0, 'YXZ');
+    this.camera.rotation.set(cam.pitch - dip * BEAT_PITCH, cam.yaw, k ? (Math.random() - 0.5) * k * 0.02 : 0, 'YXZ');
     // labels follow this frame's camera (after a teleport, last frame's would pin old tags over the new view)
     if (this.labelModel) {
       const w = this.canvas.clientWidth || window.innerWidth;
@@ -734,26 +742,21 @@ export class SceneView {
    */
   updateHands(show: boolean, moving: boolean, cam: CameraPose, dt: number): void {
     // in the body a command moves, its arms as it holds them, where they are (first-person.ts)
-    const body = this.labelModel?.get(PLAYER_BODY);
-    const at = body && this.labelModel ? this.labelModel.renderPos(body) : null;
+    // (as it acts out a gesture: the body drawn in the world plays its clip itself, its pose knows nothing of it)
+    const seen = this.labelModel?.get(PLAYER_BODY);
+    const body = seen ? gestureBody(seen) : undefined;
+    const at = seen && this.labelModel ? this.labelModel.renderPos(seen) : null;
     const fig = body ? figureFor(body.word) : null;
     const facing = body ? (this.figures.get(PLAYER_BODY)?.shownFacing ?? (fig ? restFacing(body, fig) : (body.yaw ?? 0))) : 0;
-    // the eye is the camera: the arms hang from the body as seen from where its eyes are (a body shorter or taller
-    // than the eye height, or stooping, still has its hands where the view expects them), brought a little forward
-    // as any game's are, so a hand held out toward what they do comes into the view
-    if (body && at) {
-      const eye = bodyEye(body, at);
-      at[0] += cam.pos[0] - eye[0] - Math.sin(cam.yaw) * ARMS_AHEAD;
-      at[1] += cam.pos[1] - eye[1];
-      at[2] += cam.pos[2] - eye[2] - Math.cos(cam.yaw) * ARMS_AHEAD;
-    }
+    // the eye is the camera; a hand that does something (a reach, a wave) is brought into the view (body.ts)
+    const drawnAt = body && at ? firstPersonAt(body, at, { ...cam, fov: this.camera.fov, aspect: this.camera.aspect }, ARMS_AHEAD, !!poseStateOf(body)) : null;
     // what the player carries is drawn in the arms' right hand (as it is held), not floating where the engine
     // carries it before the eyes; in a body, the body's hands hold it in the world
     const id = this.labelModel?.player.held;
     const item = id && !body ? this.labelModel?.get(id) : undefined;
     const person = this.avatarEntity ? figureFor(this.avatarEntity.word) : null;
     const carried = item && person && show ? this.holdPose(person, this.labelModel!.player) : null;
-    this.arms.update(body ?? this.avatarEntity, this.look, show, moving, cam, dt, body && at ? { at, facing } : null, item && carried ? { item, both: carried.both } : null);
+    this.arms.update(body ?? this.avatarEntity, this.look, show, moving, cam, dt, drawnAt ? { at: drawnAt, facing } : null, item && carried ? { item, both: carried.both } : null);
     const fv = id ? this.figures.get(id) : undefined;
     if (fv && item && carried && this.arms.holding) fv.root.visible = false;
   }

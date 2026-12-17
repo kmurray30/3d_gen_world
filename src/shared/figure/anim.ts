@@ -244,6 +244,23 @@ const BIPED: Clip[] = [
       return { j: { armL: [-10 * e, 0, 165 * e], armR: [-10 * e, 0, -165 * e], foreL: [0, 0, 20 * e], foreR: [0, 0, -20 * e], torso: [-10 * e, 0, 0], head: [-18 * e, 0, 0] } };
     },
   },
+  {
+    // what is held is held up before the eyes in both hands, the head bent to it and following the lines
+    name: 'read', dur: 2.6, expr: ['thinking', 'happy'],
+    fn: (t) => {
+      const e = env(t, 2.6, 0.35);
+      return { j: { ...breathe(t), armL: [-50 * e, 0, 8 * e], armR: [-50 * e, 0, -8 * e], foreL: [-58 * e, 0, -32 * e], foreR: [-58 * e, 0, 32 * e], torso: [4 * e, 0, 0], head: [(14 + 3 * S(t * 5)) * e, 12 * S(t * PI2 * 0.6) * e, 0] } };
+    },
+  },
+  {
+    // both hands cupped round the mouth, leaning into a call
+    name: 'shout', dur: 1.6, expr: ['surprised', 'scared'],
+    fn: (t, k) => {
+      const e = env(t, 1.6, 0.2);
+      const beat = pos(S(t * PI2 * 2.5));
+      return { j: { armL: [-58 * e, 0, 10 * e], armR: [-58 * e, 0, -10 * e], foreL: [-122 * e, 0, -30 * e], foreR: [-122 * e, 0, 30 * e], torso: [(-6 + 6 * beat) * e, 0, 0], head: [(-10 + 4 * beat) * e, 0, 0] }, root: [0, k.H * 0.008 * beat * e, 0] };
+    },
+  },
 ];
 
 /* ----- four legs ----- */

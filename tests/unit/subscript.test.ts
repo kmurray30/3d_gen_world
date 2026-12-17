@@ -136,7 +136,8 @@ describe('call', () => {
     const said = says(e);
     const hops: string[] = [];
     e.on((ev) => {
-      if (ev.type === 'anim') hops.push(ev.id);
+      // (the toaster's bounce as it says "boop" is its beat, tasks.ts)
+      if (ev.type === 'anim' && ev.name === 'hop') hops.push(ev.id);
     });
     e.runProgram(prog, { self: 'm', thing: 't' });
     settle(e);

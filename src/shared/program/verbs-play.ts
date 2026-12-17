@@ -50,7 +50,8 @@ export const PHONE_CALL: Program = {
   roles: { self: PHONE, target: PERSON },
   steps: [
     screenOn('on'),
-    { op: 'say', id: 'self', text: 'Calling...', dur: 1.2 },
+    // the phone buzzes as it dials
+    { op: 'par', do: [{ op: 'anim', id: 'self', name: 'shake', times: 2 }, { op: 'say', id: 'self', text: 'Calling...', dur: 1.2 }] },
     { op: 'par', do: [{ op: 'anim', id: 'target', name: 'look_around' }, { op: 'say', id: 'target', text: 'Ring ring! Ring ring!', dur: 1.6 }] },
     { op: 'set', id: 'target', face: 'self' },
     {

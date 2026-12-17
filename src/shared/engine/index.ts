@@ -303,12 +303,17 @@ export class Engine {
     }
     if (e.structure) {
       // the moving piece clicked works (a joint that follows another moves that one); a click on a small prop's
-      // body works its main piece (the mailbox door, the lamp, the bin lid); a building's walls do nothing
+      // body works its main piece (the mailbox door, the lamp, the bin lid). Anything else is a knock: a building's
+      // wall puffs dust, and a small prop with nothing that moves (a bench) shakes as well
       const s = e.structure;
       const all = movers(s);
       const lead = part ? (s.joints?.find((j) => j.id === part)?.follow ?? part) : undefined;
       const m = (lead ? all.find((x) => x.name === lead) : undefined) ?? (isPropGen(s.gen) ? all[0] : undefined);
       if (m) this.operate(id, m.name, 'toggle');
+      else {
+        const dust = { op: 'effect' as const, name: 'dust' as const, id, dur: 0.8 };
+        this.run([isPropGen(s.gen) ? { op: 'par', do: [{ op: 'anim', id, name: 'shake', times: 1 }, dust] } : dust], sid);
+      }
       this.emit({ type: 'poke', id, ...(m ? { part: m.name } : {}) });
       return true;
     } else if (e.kind === 'animal') {
