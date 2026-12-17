@@ -4,6 +4,7 @@
  * An entity's `pos` is its feet point; sprites stand upright on it.
  */
 import type { MindState } from './mind/types';
+import type { Episode } from './mind/memory';
 import type { Structure } from './structure/types';
 import type { TerrainSpec } from './terrain/field';
 import type { Cond, Step2 } from './program/schema';
@@ -142,6 +143,8 @@ export interface World {
   agenda?: GoalState[];
   /** Living things' needs and homes (shared/mind), by id; undefined = none yet. */
   minds?: Record<string, MindState>;
+  /** What living things remember (shared/mind/memory.ts), by id; undefined = nothing yet. */
+  memories?: Record<string, Episode[]>;
 }
 
 /** A goal an actor keeps (engine/agenda.ts): the steps it runs, its triggers, and how far it has got. */

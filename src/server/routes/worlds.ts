@@ -31,6 +31,7 @@ const WorldBody = z.object({
     clock: z.number().nonnegative().optional(),
     agenda: z.array(z.record(z.string(), z.unknown())).max(48).optional(),
     minds: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
+    memories: z.record(z.string(), z.array(z.record(z.string(), z.unknown())).max(64)).optional(),
   }),
 });
 

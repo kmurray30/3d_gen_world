@@ -13,6 +13,7 @@ import type { Cond, StepOf } from '../program/schema';
 import { MAX_CALL_DEPTH, bindProgram, type BoundProgram } from '../program/bind';
 import { isDead, isDown, refuseDead } from './death';
 import { prankSteps } from '../program/mischief';
+import { SOCIAL_VERBS, remembers } from '../mind/memory';
 import { eatAfter, eatAfterSteps, fizzleSteps, outOfOrder } from '../sim/appliances';
 import { achieve, callKey, condKey, failedBefore, noteFailure, preHolds, whyNoProgram, type Achieved } from './plan';
 import { entitiesOf, evalCond, fitsAt, freeFor, itemExtents, pointOf, resolveRef, extentsOf, type Target } from '../program/rel';
@@ -772,7 +773,10 @@ export class CallTask extends SubScriptTask {
     }
     this.phase = 'body';
     // a prank (smack_butt...) plays the evil button's own steps for who does it and to whom (program/mischief.ts)
-    const body = prankSteps(e, bound.prog.verb, this.ids) ?? bound.steps;
+    const body0 = prankSteps(e, bound.prog.verb, this.ids) ?? bound.steps;
+    // whoever it is done to remembers it (mind/memory.ts); one who holds a grudge grumbles first, and does it
+    const body = [...grumble(e, bound.prog.verb, this.ids), ...body0];
+    e.memory.onCall(bound.prog.verb, this.ids);
     const child = this.run(this.after.length ? [...body, ...this.after] : body, [...bound.vars]);
     child.scope = true;
     child.cls = bound.prog.class;
@@ -792,6 +796,20 @@ export class CallTask extends SubScriptTask {
     if (this.phase !== 'pre') return true;
     return !this.plan();
   }
+}
+
+/** A two-person act (a handshake, a hug) with someone who holds a grudge against the doer: told to (a typed command
+ *  is obeyed), they do it, but grumble first (the action bar's button is refused instead: player-actions.ts). */
+function grumble(engine: Engine, verb: string, ids: Readonly<Record<string, string>>): StepOf<'if'>['then'] {
+  if (!SOCIAL_VERBS.has(verb) || !ids.self) return [];
+  const self = ids.self;
+  const other = Object.entries(ids).find(([r, id]) => r !== 'self' && id !== self && remembers(engine.world.get(id)))?.[1];
+  if (!other) return [];
+  const f = engine.memory.feelingAbout(other, self);
+  if (!f.grudge && !f.scared) return [];
+  const lines = ['Fine. But I haven\u2019t forgotten.', 'Ugh. Fine. Just this once.', 'Hmph. If I must.'];
+  const text = lines[engine.memory.times(other, self, verb) % lines.length];
+  return [{ op: 'par', do: [{ op: 'set', id: other, face: self, expression: 'angry' }, { op: 'say', id: other, text, dur: 1.8 }] }];
 }
 
 /** The extents of a thing for a use's fit test (re-exported for tests). */

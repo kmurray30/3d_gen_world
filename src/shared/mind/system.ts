@@ -239,7 +239,7 @@ export class MindSystem {
       if (!busy) this.timed(() => engine.idle.life(e, st.home));
       return;
     }
-    const self: MindSelf = { e, pos: p, needs: st, traits: tr, home: st.home ?? e.pos, tethered: e.state.stay === true && !e.state.wander, rng: engine.rngFor('mind', e.id), near, fast, seated, busy: busyNear };
+    const self: MindSelf = { e, pos: p, needs: st, traits: tr, home: st.home ?? e.pos, tethered: e.state.stay === true && !e.state.wander, rng: engine.rngFor('mind', e.id), near, fast, seated, busy: busyNear, marks: st };
     const intent = this.mindOf(e.id).reflex(engine, self);
     if (!intent) return;
     const cooling = now - (engine.idle.lastScripted.get(e.id) ?? -1e9) < COMMAND_COOLDOWN_S;
@@ -283,6 +283,7 @@ export class MindSystem {
       engine.seal(s);
     }
     for (const k of NEED_KEYS) if (intent.serves?.[k] !== undefined) (st as Needs)[k] = round(clamp01(intent.serves[k]!));
+    if (intent.mark) st[intent.mark] = Math.round(engine.world.clock * 10) / 10;
     this.running.set(e.id, { sid, urgency: intent.urgency, goal: intent.goal });
     this.starts++;
     engine.emit({ type: 'mind', id: e.id, goal: intent.goal, ...(intent.target ? { target: intent.target } : {}) });

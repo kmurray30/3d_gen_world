@@ -39,6 +39,11 @@ export interface Traits {
 /** A mind's saved state (World.minds): its needs, and where it lives (a thing on display keeps near it). */
 export interface MindState extends Needs {
   home?: Vec3;
+  /** When (the world's clock) it last turned its back on someone it holds a grudge against, got someone back, or
+   *  greeted a pal warmly (local.ts): so it does not do it again at once. */
+  snub?: number;
+  payback?: number;
+  warm?: number;
 }
 
 /** What a mind is told about itself when asked. */
@@ -62,13 +67,15 @@ export interface MindSelf {
   readonly seated: boolean;
   /** Living things near it busy doing something (a command, a goal, an intent of their own): ids. */
   readonly busy: ReadonlySet<string>;
+  /** When (the world's clock) it last snubbed someone, got someone back, greeted a pal warmly. */
+  readonly marks: Readonly<Pick<MindState, 'snub' | 'payback' | 'warm'>>;
 }
 
 /** How far a mind sees, metres. */
 export const PERCEPT_M = 10;
 
 /** The kinds of thing a mind can decide to do (for tests, traces and the soul API's answers). */
-export type IntentGoal = 'flee' | 'eat' | 'sit' | 'stand' | 'greet' | 'look' | 'go' | 'home' | 'idle';
+export type IntentGoal = 'flee' | 'eat' | 'sit' | 'stand' | 'greet' | 'look' | 'go' | 'home' | 'idle' | 'snub' | 'payback' | 'warm';
 
 /** One thing a mind decided to do. */
 export interface Intent {
@@ -83,6 +90,8 @@ export interface Intent {
   target?: string;
   /** What starting it does to the needs (eating sets hunger low). */
   serves?: Partial<Needs>;
+  /** Starting it stamps this mark with the clock (so a snub or a payback is not done again at once). */
+  mark?: 'snub' | 'payback' | 'warm';
 }
 
 /** A mind: looks at the world and at itself, and decides on at most one thing to do. Must not change the world, draw

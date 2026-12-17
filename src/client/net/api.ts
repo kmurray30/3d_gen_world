@@ -10,6 +10,7 @@ import { PLAYER_BODY } from '../../shared/engine/body';
 import { describeParts } from '../../shared/structure/joints';
 import type { Entity } from '../../shared/types';
 import { receiveModel, type ModelDelivery } from '../../shared/figure/model';
+import { memoryFields } from '../../shared/mind/memory';
 
 export interface ClientConfig {
   spriteVersion: string;
@@ -129,6 +130,8 @@ export function compactWorld(engine: Engine, target?: string, limit = 40, rigOf:
       // a model lists the pieces that come off it (none: nothing to take off), a picture its cut-out pieces
       parts: e.structure ? structureParts(e) : figureOfEntity(e) ? figurePieces(e) : partsOf(e.sprite.file ? rigOf(e.sprite.file) : undefined),
       ...entityLine(engine, e),
+      // how it feels about those it remembers, and what the target remembers (shared/mind/memory.ts)
+      ...memoryFields(engine, e, target),
     }));
   // who is busy, the goals kept and the clock (agenda.ts), where the engine keeps them
   const busy = (engine.busyActors?.() ?? []).filter((id) => id !== PLAYER_BODY).slice(0, 16);

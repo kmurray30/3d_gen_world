@@ -8,12 +8,18 @@ import type { ChipsView } from '../app/talk';
 export class TalkChips implements ChipsView {
   private readonly root: HTMLDivElement;
   private readonly chips: HTMLButtonElement[] = [];
+  private readonly noteEl: HTMLDivElement;
   private shown = '';
 
   constructor(actions: HTMLElement, onPick: (i: number) => void, keys: boolean) {
     this.root = document.createElement('div');
     this.root.className = 'talk';
     this.root.hidden = true;
+    // what the character remembers of the player, over the chips
+    this.noteEl = document.createElement('div');
+    this.noteEl.className = 'talk-note';
+    this.noteEl.hidden = true;
+    this.root.appendChild(this.noteEl);
     for (let i = 0; i < 3; i++) {
       const b = document.createElement('button');
       b.type = 'button';
@@ -32,12 +38,14 @@ export class TalkChips implements ChipsView {
     actions.prepend(this.root);
   }
 
-  set(lines: readonly string[] | null, busy: boolean): void {
-    const key = lines ? `${busy ? 1 : 0}${lines.join('\n')}` : '';
+  set(lines: readonly string[] | null, busy: boolean, note?: string | null): void {
+    const key = lines ? `${busy ? 1 : 0}${note ?? ''}\n${lines.join('\n')}` : '';
     if (key === this.shown) return;
     this.shown = key;
     this.root.hidden = !lines;
     if (!lines) return;
+    this.noteEl.hidden = !note;
+    this.noteEl.textContent = note ?? '';
     this.root.classList.toggle('busy', busy);
     this.chips.forEach((b, i) => {
       b.hidden = !lines[i];

@@ -113,7 +113,7 @@ export function talkRoutes(deps: TalkDeps): Hono {
     const started = Date.now();
     const model = deps.provider.name;
     const heldWord = ctx.player.held ? ctx.entities.find((x) => x.id === ctx.player.held)?.word : undefined;
-    const meta = { job: 'talk' as const, mode: body.mode, target: e.id, word: e.word, kind: e.kind, near: near(ctx, e), turn: history.length, ...(body.line ? { line: body.line } : {}) };
+    const meta = { job: 'talk' as const, mode: body.mode, target: e.id, word: e.word, kind: e.kind, near: near(ctx, e), turn: history.length, ...(body.line ? { line: body.line } : {}), ...(e.mood ? { mood: e.mood } : {}) };
 
     if (body.mode === 'suggest') {
       const fallback = fallbackLines({ word: e.word, kind: e.kind, name: body.name }, { held: heldWord, turn: history.length });

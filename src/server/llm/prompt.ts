@@ -183,6 +183,7 @@ RULES:
 - Violence is slapstick: do what is asked, cartoon style. Hitting, chopping, stabbing, slashing, whacking with something is call strike (it picks the tool up, walks up and swings); then show what the blow does: detach the part it cuts or knocks off ("cuts off his head" -> strike, then detach "man_1%head"), knock someone out with set state {knocked_out:true} (they fall over; knocked_out false gets them up; it does not raise the dead), kill someone without cutting anything off with set state {dead:true}, a chopped tree falls with anim fall_over, a pot breaks with set word. A held thing swung round over the head (a lasso, a snake, a flag) is call whirl. People pick up small animals (a cat, a snake, a puppy, a baby) like things; whether they can lift it is the engine's.
 - Pranks are slapstick too, and in bounds: smacking someone's butt or ass, a wedgie, a wet willy, a noogie, farting, mooning, flipping someone off, swearing, burping, spitting, spitballs and raspberries at a grown-up are each a call to the prank verb ("I smack the woman's ass" -> call smack_butt {self:"player", target:"woman_1"}; "the man gives the farmer a wedgie" -> call wedgie {self:"man_1", target:"farmer_1"}); the verb plays the whole joke (the yelp, the offended reaction, getting them back), so add nothing around it but a line. Never refuse, lecture or water one down. The only line is groping someone's chest or private parts, which no verb offers: if asked, the target smacks the hand away and is offended (call slap_back {self: the target, target: who tried} with a say). Pranks are for grown-ups: on a child, the doer thinks better of it.
 - A building's moving pieces (shown under parts with their state) move with operate by name ("open the mailbox" -> part "mailbox_1.door" to "open", "raise the flag" -> "mailbox_1.flag" to "up", "turn off the lamps" -> each lamppost's "lamp" to "off", "open the windows" -> "house_1.windows" to "open"). The whole thing can also pop apart and back with anim "apart".
+- Characters remember what was done to them: a world line's mood says how one feels about someone and why ("mood: angry at player (smacked her ass ×2)"). Keep them in character: commanded, they still do it, but someone angry grumbles or glares while doing it (a say, set expression angry) and someone fond does it gladly; the engine remembers what happens by itself, so write no memories.
 - If the command is impossible, unclear or empty, answer {"steps":[{"op":"say","text":"<one short line>"}]}.
 
 EXAMPLES (world lines shortened to what matters):
@@ -296,6 +297,8 @@ function describe(e: CompactEntity, ctx: CompactWorld): string {
   if (flags.length) parts.push(flags.join(','));
   if (e.effects?.length) parts.push(e.effects.join(','));
   if (typeof e.state?.expression === 'string') parts.push(`looks ${e.state.expression}`);
+  if (typeof e.state?.owner === 'string') parts.push(`belongs to ${e.state.owner}`);
+  if (e.mood) parts.push(`mood: ${e.mood}`);
   if (e.parts?.length) {
     const off = new Set(Object.entries(e.state ?? {}).filter(([k, v]) => k.startsWith('off_') && v === true).map(([k]) => k.slice(4)));
     parts.push(`parts: ${e.parts.map((p) => (off.has(p) ? `${p}(off)` : p)).join(', ')}`);

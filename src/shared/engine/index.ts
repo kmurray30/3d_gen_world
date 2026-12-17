@@ -33,6 +33,7 @@ import { Idle } from './idle';
 import { isDead } from './death';
 import { Agenda } from './agenda';
 import { MindSystem } from '../mind/system';
+import { Memory } from '../mind/memory';
 import { yawFacing } from './facing';
 import { YawTask } from './tasks';
 import { CallTask } from './subscript';
@@ -119,6 +120,8 @@ export class Engine {
   readonly idle: Idle;
   /** What living things decide to do by themselves (shared/mind): below commands and goals, above idle life. */
   readonly minds: MindSystem;
+  /** What living things remember of what happens to them and around them, and how they feel about who did it. */
+  readonly memory: Memory;
   /** Actors' lasting goals, and the world's clock (agenda.ts). */
   readonly agenda: Agenda;
   time = 0;
@@ -212,6 +215,7 @@ export class Engine {
     this.idle = new Idle(this);
     this.agenda = new Agenda(this);
     this.minds = new MindSystem(this);
+    this.memory = new Memory(this);
   }
 
   /** Turn an entity's paper to a yaw (degrees) over a moment, optionally hopping while it turns. */
@@ -920,6 +924,8 @@ export class Engine {
   /** Tell the listeners; an event without a cause gets the cause of whatever is happening now. */
   emit(e: EngineEventBody & { cause?: Cause }): void {
     const ev = (e.cause ? e : { ...e, cause: this.cause() }) as EngineEvent;
+    // what the living remember: their state changes, what they own, talk turns (mind/memory.ts)
+    if (ev.type === 'stateChange' || ev.type === 'say') this.memory?.observe(ev);
     for (const l of this.listeners) l(ev);
   }
 
@@ -1471,6 +1477,8 @@ export class Engine {
     if (w.player.held) this.release('drop');
     this.record({ type: 'hold', id });
     this.takeIntoHands(id);
+    // a thing someone owns: they remember who took it
+    this.memory.onTake(e);
     return true;
   }
 

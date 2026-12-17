@@ -296,6 +296,11 @@ export const CompactEntitySchema = z.object({
   anchors: z.array(z.string().max(40)).max(16).optional(),
   flags: z.array(z.string().max(16)).max(8).optional(),
   does: z.array(z.string().max(32)).max(3).optional(),
+  /** A living thing's feelings about those it remembers (shared/mind/memory.ts `mood`): "angry at player (smacked
+   *  her ass ×2)". */
+  mood: z.string().max(160).optional(),
+  /** What the character talked to (the target) remembers most, each with how long ago (at most 8). */
+  remembers: z.array(z.string().max(120)).max(8).optional(),
 });
 export const CompactWorldSchema = z.object({
   player: z.object({ pos: z.tuple([z.number(), z.number(), z.number()]), yaw: z.number(), held: z.string().max(64).optional() }),

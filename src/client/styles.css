@@ -131,6 +131,8 @@ body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
 .chip .key { flex: none; font-size: 10px; font-weight: 700; color: #777; border: 1.5px solid #bbb; border-radius: 4px; padding: 0 4px; }
 .chip:active:not(:disabled) { transform: translate(1px, 1px); box-shadow: 2px 3px 0 rgba(43,43,43,.25); }
 .talk.busy .chip { opacity: .55; box-shadow: none; cursor: progress; }
+/* what the character remembers of the player, a small line over the chips */
+.talk-note { font-size: 10px; font-style: italic; font-weight: 700; color: #8a2b1d; background: rgba(255,248,214,.85); border-radius: 8px; padding: 1px 8px; max-width: min(58vw, 260px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* on a phone, while the chips show, a button that cannot be used ("Can't pick that up") gives its room to the view */
 #hud.touch .actions:has(.chip) > .act:disabled { display: none; }
 /* the player's own line in first person: low on the left, above the walk pad (its tail points down at the player) */
