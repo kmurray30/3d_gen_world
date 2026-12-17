@@ -47,7 +47,7 @@ const WEST: Station[] = [
     title: 'KITCHEN: TOAST AND MELT',
     rows: [
       { items: [{ word: 'refrigerator' }, { word: 'man' }] },
-      { table: true, items: [{ word: 'toaster' }, { word: 'slice of bread' }, { word: 'toast' }, { word: 'burnt toast' }, { word: 'cheese' }, { word: 'watermelon' }, { word: 'cup' }, { word: 'bottle' }, { word: 'smart phone' }, { word: 'microwave' }] },
+      { table: true, items: [{ word: 'toaster' }, { word: 'slice of bread' }, { word: 'toast' }, { word: 'burnt toast' }, { word: 'cheese' }, { word: 'watermelon' }, { word: 'cup' }, { word: 'bottle' }, { word: 'smart phone', state: { owner: 'man' } }, { word: 'microwave' }] },
     ],
   },
   {
@@ -268,5 +268,14 @@ export function demoWorld(slug: string, resolve: SpriteResolver, decals: DecalRe
 
   // the welcome sign spans the avenue's mouth, low enough to see over
   sign('PHASE 1 DEMO', [0, 0, START_Z + 2], 0);
+  // whose things are whose: an owner given by word is the first of that word (the man's phone; mind/memory.ts)
+  for (const e of entities) {
+    const o = e.state.owner;
+    if (typeof o === 'string' && !entities.some((x) => x.id === o)) {
+      const who = entities.find((x) => x.word === o);
+      if (who) e.state.owner = who.id;
+      else delete e.state.owner;
+    }
+  }
   return { slug, rev: 1, player: { pos: [0, 0, START_Z + 7], yaw: 0, pitch: 0 }, entities, createdAt: now, preset: 'phase1' };
 }

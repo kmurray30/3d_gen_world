@@ -438,6 +438,14 @@ export function mockTalk(meta: Extract<JobMeta, { job: 'talk' }>): unknown {
   const line = (meta.line ?? '').toLowerCase();
   const self = meta.target;
   const sound = animal ? animalSound(word) : '';
+  // what it remembers of the player (the world line's mood): it brings it up
+  const mood = meta.mood ?? '';
+  if (!animal && /(angry at|scared of|annoyed with) player/.test(mood)) {
+    const why = /\(([^)]*)\)/.exec(mood.slice(mood.indexOf(' player')))?.[1]?.replace(/ \u00d7\d+$/, '') ?? '';
+    const what = /smacked .* (ass|butt|behind)/.test(why) ? 'smacking my butt' : why ? 'what you did' : 'that';
+    return { reply: `You've got some nerve talking to me after ${what}.`, steps: [{ op: 'set', id: self, expression: 'angry' }, { op: 'anim', id: self, name: 'shake_head' }] };
+  }
+  if (!animal && /fond of player/.test(mood) && !/fetch|dance|come|follow|sit/.test(line)) return { reply: 'Always good to see you, pal!', steps: [{ op: 'set', id: self, expression: 'happy' }, { op: 'anim', id: self, name: 'wave' }] };
   const find = (re: RegExp) => meta.near.find((x) => re.test(x.word));
   if (/fetch|ball|stick/.test(line)) {
     const item = find(/ball|stick|frisbee|bone|toy/);

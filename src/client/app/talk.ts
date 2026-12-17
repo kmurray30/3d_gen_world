@@ -10,11 +10,13 @@ import type { Engine } from '../../shared/engine/index';
 import type { Entity } from '../../shared/types';
 import type { Step2 } from '../../shared/program/schema';
 import { PLAYER_BODY } from '../../shared/engine/body';
+import { episodeText } from '../../shared/mind/memory';
 import { SUGGEST_GRACE_MS, canTalk, fallbackLines, pushLine, suggestKey, type TalkLine, type TalkRequest, type TalkSuggestions } from '../../shared/talk';
 
 export interface ChipsView {
-  /** Show these lines (null hides the chips); `busy` greys them while a turn runs. */
-  set(lines: readonly string[] | null, busy: boolean): void;
+  /** Show these lines (null hides the chips); `busy` greys them while a turn runs; `note`, a short line over them
+   *  (what the character remembers of the player: "remembers: the player smacked my ass ×2"). */
+  set(lines: readonly string[] | null, busy: boolean, note?: string | null): void;
 }
 
 export interface TalkHost {
@@ -78,7 +80,9 @@ export class TalkController {
     }
     const history = this.history(e.id);
     const held = this.heldWord();
-    const key = suggestKey(e, held, history);
+    // how it feels about the player is part of what to say to it (a smack wants an apology, not "Nice day!")
+    const mood = this.host.engine.memory.mood(e.id);
+    const key = `${suggestKey(e, held, history)}${mood ? `|${mood}` : ''}`;
     let lines: string[] | null = this.cache.get(key)?.lines ?? null;
     if (!lines) {
       const at = this.asked.get(key);
@@ -86,7 +90,15 @@ export class TalkController {
       else if (this.host.now() - at >= SUGGEST_GRACE_MS) lines = this.fallback(e, held, history);
     }
     this.current = lines ? { id: e.id, key, lines } : null;
-    this.host.chips.set(lines, this.busy);
+    this.host.chips.set(lines, this.busy, lines ? this.note(e.id) : null);
+  }
+
+  /** What the character remembers of the player most, while it feels something about them. */
+  private note(id: string): string | null {
+    const mem = this.host.engine.memory;
+    const f = mem.feelingAbout(id, 'player');
+    if (!f.top || (!f.grudge && !f.scared && !f.fond && f.attitude > -0.15)) return null;
+    return `remembers: ${episodeText(f.top)}`;
   }
 
   /** Say the line on chip `i` (0, 1 or 2) to the character looked at. False when there is none or a turn runs. */

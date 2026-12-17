@@ -32,6 +32,7 @@ import type { Structure } from '../structure/types';
 import type { AnyAction, Channel, Script, Task } from './scheduler';
 import type { Engine } from './index';
 import { canDie, deadSkips, isDead, missingVital, onDeath, refuseDead, vitalLoss } from './death';
+import { isFeltKey } from '../mind/memory';
 
 const SPEED_M: Record<NonNullable<MoveAction['speed']>, number> = { slow: 0.7, walk: 1.4, run: 4, fly: 3, instant: Infinity };
 const CHASE_CAP_S = 12;
@@ -667,7 +668,10 @@ function setTasks(action: ResolvedSet, engine: Engine): Task[] {
           }
           if (action.state) {
             const wasDead = isDead(e);
+            // the reaction table's memory keys are not state: what the thing remembers (mind/memory.ts)
+            if (typeof action.state.felt === 'string') engine.memory.felt(e, action.state);
             for (const [key, value] of Object.entries(action.state)) {
+              if (isFeltKey(key)) continue;
               // dead is dead: brought back to life only when nothing vital is off (reattach the head first)
               if (key === 'dead' && value !== true && wasDead && missingVital(e)) continue;
               const prev = e.state[key];

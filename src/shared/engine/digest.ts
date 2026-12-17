@@ -103,6 +103,24 @@ export function digest(world: WorldModel | World, build = ENGINE_BUILD): string 
     for (const [id, m] of minds.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
       f.str(id);
       for (const k of NEED_KEYS) f.num(m[k], 1000);
+      f.num(m.snub, 10);
+      f.num(m.payback, 10);
+      f.num(m.warm, 10);
+    }
+  }
+  // what living things remember (shared/mind/memory.ts), while anything is remembered
+  const mem = (Array.isArray((world as World).entities) ? Object.entries((world as World).memories ?? {}) : [...(world as WorldModel).memories]).filter(([, l]) => l.length);
+  if (mem.length) {
+    f.str('mem');
+    for (const [id, list] of mem.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+      f.str(id);
+      for (const ep of list) {
+        f.str(`${ep.kind}:${ep.who ?? '~'}:${ep.what ?? '~'}:${ep.seen ? 's' : '-'}${ep.did ? 'd' : '-'}:${ep.n}:${ep.text}`);
+        f.num(ep.t, 10);
+        f.num(ep.last, 10);
+        f.num(ep.v, 1000);
+        f.num(ep.i, 1000);
+      }
     }
   }
   return `${build}:${(f.h >>> 0).toString(16).padStart(8, '0')}`;

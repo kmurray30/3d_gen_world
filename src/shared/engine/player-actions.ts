@@ -39,6 +39,7 @@ import { fillOf, isLiquidContainer, isWaterSource, nearestWater } from '../sim/l
 import { flameLit, isFlameSource } from '../sim/flame';
 import type { Props } from '../props/schema';
 import { fizzleSteps, outOfOrder } from '../sim/appliances';
+import { SOCIAL_VERBS, remembers } from '../mind/memory';
 
 export type ActionSlot = 'interact' | 'hold' | 'use' | 'extra' | 'evil';
 
@@ -538,9 +539,37 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
   // the mean-but-funny one (program/mischief.ts), on a button of its own
   const evil = mischiefFor(engine, held, thing, at);
   if (evil) plan.evil = { label: evil.label, run: { kind: 'steps', text: evil.text, steps: evil.steps } };
+  // someone who holds a grudge against the player (or is scared of them) will not shake hands or hug on a button's
+  // say-so (mind/memory.ts): they refuse, and turn away; told to in words, they grumble and do it (subscript.ts)
+  if (thing) for (const [slot, a] of Object.entries(plan)) if (slot !== 'evil' && a?.run?.kind === 'steps') a.run = { ...a.run, steps: refuseSocial(engine, thing, a.run.steps) };
   // the player's arm gestures at the thing when the steps do not have them do it themselves
   if (thing) for (const a of Object.values(plan)) if (a?.run?.kind === 'steps' && !namesPlayer(a.run.steps)) a.run = { ...a.run, at: thing.id };
   return plan;
+}
+
+/** A button's steps on someone who holds a grudge against the player: a two-person act they will not do is a
+ *  refusal instead (a line, a glare, a turn of the back), remembered; anything else as it was. */
+function refuseSocial(engine: Engine, thing: Entity, list: Step2[]): Step2[] {
+  const social = list.some(
+    (s) =>
+      (s.op === 'call' && SOCIAL_VERBS.has(s.verb) && Object.entries(s.roles).some(([r, id]) => r !== 'self' && id === thing.id)) ||
+      // called over (the button is that one move)
+      (list.length === 1 && s.op === 'move' && s.id === thing.id && !!s.to && 'of' in s.to && s.to.of === 'player' && s.to.rel === 'near'),
+  );
+  if (!social || !remembers(thing)) return list;
+  const f = engine.memory.feelingAbout(thing.id, 'player');
+  if (!f.grudge && !f.scared) return list;
+  const t = thing.id;
+  const person = PEOPLE.has(thing.kind);
+  const lines = f.scared ? ['Stay AWAY from me!', 'Don\u2019t touch me!'] : ['Hmph. Not after what you did.', 'Ha! As if.', 'Not a chance.'];
+  // the first time the plain answer, then the others in turn
+  const n = engine.memory.memoryOf(t).find((x) => x.kind === 'refused' && x.did && x.who === 'player')?.n ?? 0;
+  const text = person ? lines[n % lines.length] : f.scared ? 'Eeek!' : 'Grrr...';
+  return [
+    { op: 'par', do: [{ op: 'set', id: t, face: 'player', expression: f.scared ? 'scared' : 'angry', state: { felt: 'refused', felt_by: 'player', felt_did: true } }, { op: 'say', id: t, text, dur: 2 }, { op: 'anim', id: t, name: person ? 'shake_head' : 'shake' }] },
+    // and turn their back, a step away
+    { op: 'move', id: t, to: { rel: 'away', of: 'player', dist: 'close' }, speed: 'slow', style: 'walk' },
+  ];
 }
 
 /** How far from the player (to its near edge, along the ground) a thing can be and still have a held flame put to
@@ -644,7 +673,7 @@ function hitAction(engine: Engine, held: Entity, thing: Entity): Cand | null {
  *  and once it gets there the blow lands as a hit's would; then it falls by the thing. */
 function throwAtAction(engine: Engine, held: Entity, thing: Entity): PlannedAction | null {
   if (thing.structure || thing.parent === held.id) return null;
-  const after = blowSteps(engine, held, thing);
+  const after = blowSteps(engine, held, thing, 'thrown_at');
   if (!after) return null;
   return { label: `Throw ${nameOf(held)} at ${nameOf(thing)}`, run: { kind: 'release', how: 'throw', onto: thing.id, then: after } };
 }
@@ -655,7 +684,7 @@ const isCreature = (engine: Engine, e: Entity) => CREATURES.has(e.kind) && has(e
  *  what it is made of: someone hit with something hard and heavy is knocked out, else says ouch; a thing is bumped,
  *  or knocked over when it is small and the blow heavy; a breakable held thing breaks. Null for someone already
  *  knocked out. */
-function blowSteps(engine: Engine, held: Entity, thing: Entity): Step2[] | null {
+function blowSteps(engine: Engine, held: Entity, thing: Entity, felt?: string): Step2[] | null {
   const h = held.id;
   const t = thing.id;
   const hp = engine.props(held);
@@ -667,6 +696,8 @@ function blowSteps(engine: Engine, held: Entity, thing: Entity): Step2[] | null 
     // a dead body is only bumped
     if (isDead(thing)) return [{ op: 'anim', id: t, name: 'shake', times: 1 }];
     const person = PEOPLE.has(thing.kind);
+    // they remember who threw what at them (mind/memory.ts)
+    if (felt) after.push({ op: 'set', id: t, state: { felt, felt_by: 'player', felt_with: h } });
     if (hard && mass >= 1.5) after.push({ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 });
     else after.push({ op: 'par', do: [{ op: 'anim', id: t, name: 'shake', times: 1 }, { op: 'say', id: t, text: person ? (hard ? 'Ow! Hey!' : 'Ouch!') : 'Yelp!', dur: 1.4 }] });
   } else {

@@ -36,7 +36,7 @@ export type JobMeta =
   | { job: 'judge'; items: JudgeItem[]; attempt: number }
   /** A talk turn (routes/talk.ts): three lines to say to a character, or its answer to `line`. `near` is what is
    *  around it, for a mock answer that fetches or picks up. */
-  | { job: 'talk'; mode: 'suggest' | 'say'; target: string; word: string; kind: string; line?: string; near: Array<{ id: string; word: string }>; turn: number };
+  | { job: 'talk'; mode: 'suggest' | 'say'; target: string; word: string; kind: string; line?: string; near: Array<{ id: string; word: string }>; turn: number; mood?: string };
 
 /** One job call (§4.7): a JSON object written in one go, not streamed. */
 export interface JobRequest {

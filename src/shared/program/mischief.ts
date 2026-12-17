@@ -1053,17 +1053,42 @@ export interface ReactOpts {
   creature?: { sound: string; level?: Level };
   retaliate?: (typeof RETALIATE)[number];
   who?: string;
+  /** What was done (the entry's id): the victim remembers it (mind/memory.ts), and a repeat by the same one
+   *  escalates. None for one who only saw it. */
+  act?: string;
+  /** What it was done with. */
+  item?: string;
+}
+
+/** A pal's prank, laughed off. */
+const LAUGH_OFF = ['Ha! Good one.', 'Oh, you!', 'Hah! Classic.', 'You got me!'];
+
+/** The reserved keys a reaction's first beat carries: what the victim remembers (tasks.ts hands them to memory). */
+function feltState(act: string, who: string, tag: ReactionTag, level: number, item?: string, extra: Record<string, string | number | boolean> = {}): Record<string, string | number | boolean> {
+  return { felt: act, felt_by: who, felt_tag: tag, felt_lv: level, ...(item ? { felt_with: item } : {}), ...extra };
 }
 
 /** The victim marches up to `who` and slaps them (or shoves them), saying `text`; they yell. The player is named
  *  directly, as in `away`; the library's `slap_back` is the same for any entity. */
-function retaliation(v: Entity, how: (typeof RETALIATE)[number], text: string, who = 'player'): Step2[] {
+function retaliation(v: Entity, how: (typeof RETALIATE)[number], text: string, who = 'player', hard = false): Step2[] {
   const hit: Step2 =
     how === 'slap'
       ? { op: 'reach', id: v.id, limb: 'handR', to: `${who}@head`, alt: [who], dur: 0.18, hold: 0.25 }
       : { op: 'reach', id: v.id, limb: 'hands', to: who, dur: 0.25, hold: 0.3 };
+  // fed up (a third time): the other hand too, and a stomp
+  const again: Step2[] = hard
+    ? [
+        { op: 'reach', id: v.id, limb: how === 'slap' ? 'handR' : 'hands', back: true, dur: 0.15 },
+        { op: 'par', do: [how === 'slap' ? { op: 'reach', id: v.id, limb: 'handL', to: `${who}@head`, alt: [who], dur: 0.18, hold: 0.25 } : { op: 'reach', id: v.id, limb: 'hands', to: who, dur: 0.2, hold: 0.3 }, { op: 'say', id: who, text: 'OW! OW!', dur: 1.2 }, { op: 'anim', id: who, name: 'wobble' }] },
+        { op: 'reach', id: v.id, limb: 'handL', back: true, dur: 0.2 },
+        { op: 'anim', id: v.id, name: 'stomp' },
+      ]
+    : [];
+  // they remember getting the doer back; another alive remembers being hit
+  const did = { felt: how === 'slap' ? 'slapped_back' : 'shoved_back', felt_by: who, felt_did: true };
   return [
-    { op: 'set', id: v.id, face: who, expression: 'angry' },
+    { op: 'set', id: v.id, face: who, expression: 'angry', state: did },
+    ...(who !== 'player' && who !== PLAYER_BODY ? [{ op: 'set' as const, id: who, state: { felt: how === 'slap' ? 'slapped' : 'shoved', felt_by: v.id } }] : []),
     { op: 'move', id: v.id, to: { rel: 'near', of: who, dist: 'close' }, speed: 'run', style: 'walk' },
     {
       op: 'par',
@@ -1075,6 +1100,7 @@ function retaliation(v: Entity, how: (typeof RETALIATE)[number], text: string, w
         { op: 'effect', name: 'sparks', id: who, dur: 0.8, delay: 0.2 },
       ],
     },
+    ...again,
     { op: 'reach', id: v.id, limb: how === 'slap' ? 'handR' : 'hands', back: true, dur: 0.3 },
   ];
 }
@@ -1085,15 +1111,31 @@ export function reactionSteps(engine: Engine, v: Entity, tag: ReactionTag, level
   const cls = classOf(engine, v);
   const at = delay ? { delay } : {};
   const who = opts.who ?? 'player';
+  // what it remembers of who did it (mind/memory.ts): a repeat escalates (the second time "AGAIN?!" and harder, the
+  // third they get them back hard and storm off), and a pal's mild prank is laughed off
+  const act = opts.act;
+  const prior = act ? engine.memory.times(v.id, who, act) : 0;
+  const pal = !!act && prior === 0 && level <= 2 && !opts.retaliate && engine.memory.feelingAbout(v.id, who).fond;
+  if (prior >= 1) level = Math.min(3, level + 1) as Level;
+  const retaliate = opts.retaliate ?? (prior >= 2 && cls === 'person' ? 'shove' : undefined);
+  const felt = act ? { state: feltState(act, who, tag, level, opts.item, pal ? { felt_fond: true } : {}) } : {};
+  if (cls === 'person' && pal) {
+    return [
+      { op: 'set', id: v.id, face: faceTo, expression: 'happy', ...felt, ...at },
+      { op: 'par', do: [{ op: 'say', id: v.id, text: pickOf(LAUGH_OFF, `${key}|${v.id}|pal`), dur: 2, ...at }, { op: 'anim', id: v.id, name: 'laugh', ...at }] },
+    ];
+  }
   if (cls === 'person') {
     const r = PERSON_REACT[tag];
     const beat = r.beats[level - 1];
-    const text = line ?? pickOf(r.lines[level - 1], `${key}|${v.id}|${tag}`);
-    const out: Step2[] = [{ op: 'set', id: v.id, face: faceTo, expression: beat.face, ...at }];
+    const said = line ?? pickOf(r.lines[level - 1], `${key}|${v.id}|${tag}`);
+    const text = prior >= 2 ? `THAT'S IT! ${said}` : said;
+    const out: Step2[] = [{ op: 'set', id: v.id, face: faceTo, expression: beat.face, ...felt, ...at }];
+    if (prior === 1) out.push({ op: 'par', do: [{ op: 'say', id: v.id, text: 'AGAIN?!', dur: 1.3, ...at }, { op: 'anim', id: v.id, name: 'stomp', ...at }] });
     // getting the doer back: the look and the gesture, then up to them with the line
-    if (opts.retaliate) {
+    if (retaliate) {
       if (beat.anim) out.push({ op: 'anim', id: v.id, name: beat.anim, ...at });
-      out.push(...retaliation(v, opts.retaliate, text, who));
+      out.push(...retaliation(v, retaliate, text, who, prior >= 2));
     } else {
       const now: Step2[] = [{ op: 'say', id: v.id, text, dur: 2.4, ...at }];
       if (beat.anim) now.push({ op: 'anim', id: v.id, name: beat.anim, ...at });
@@ -1109,13 +1151,13 @@ export function reactionSteps(engine: Engine, v: Entity, tag: ReactionTag, level
       if (beat.ko) out.push({ op: 'set', id: v.id, state: { knocked_out: true }, dur: 0.6 });
     }
     // one who got the doer back always storms off after
-    if (beat.flee || opts.retaliate) out.push(...away(engine, v, 'far', who));
+    if (beat.flee || retaliate) out.push(...away(engine, v, 'far', who));
     return out;
   }
   if (cls === 'creature') {
     const r = CREATURE_REACT[tag];
-    const lv = opts.creature?.level ?? level;
-    const out: Step2[] = [{ op: 'par', do: [{ op: 'set', id: v.id, expression: r.face }, { op: 'say', id: v.id, text: opts.creature?.sound ?? r.sound, dur: 1.8 }, { op: 'anim', id: v.id, name: 'shake' }] }];
+    const lv = Math.min(3, (opts.creature?.level ?? level) + (prior >= 1 && opts.creature?.level ? 1 : 0));
+    const out: Step2[] = [{ op: 'par', do: [{ op: 'set', id: v.id, expression: r.face, ...felt }, { op: 'say', id: v.id, text: prior >= 1 ? `${opts.creature?.sound ?? r.sound} ${opts.creature?.sound ?? r.sound}` : opts.creature?.sound ?? r.sound, dur: 1.8 }, { op: 'anim', id: v.id, name: 'shake' }] }];
     if (delay) out.unshift({ op: 'wait', dur: delay });
     if (tag === 'pain' && lv === 3) out.push({ op: 'set', id: v.id, state: { knocked_out: true }, dur: 0.6 });
     else if (lv >= 2) out.push(...away(engine, v, lv === 3 ? 'far' : 'near', who));
@@ -1214,9 +1256,11 @@ function canBurn(engine: Engine, v: Entity): boolean {
  * hiss of steam) and turns on `who` with `line`; an animal yelps, bolts, rolls and shakes it out; a thing just
  * burns, and the people near it react (and step back from the heat by themselves).
  */
-function burnSteps(engine: Engine, v: Entity, line: string, who: string, cr?: string): Step2[] {
+function burnSteps(engine: Engine, v: Entity, line: string, who: string, cr?: string, act?: string, item?: string): Step2[] {
   const c = classOf(engine, v);
-  const lit: Step2 = { op: 'set', id: v.id, state: { on_fire: true } };
+  // the living remember who set them alight (mind/memory.ts); a second time, they say so
+  const lit: Step2 = { op: 'set', id: v.id, state: { on_fire: true, ...(act && c !== 'thing' ? { felt: act, felt_by: who, felt_lv: 3, ...(item ? { felt_with: item } : {}) } : {}) } };
+  if (act && c === 'person' && engine.memory.times(v.id, who, act) >= 1) line = `AGAIN?! ${line}`;
   if (c === 'person') {
     return [
       lit,
@@ -1292,7 +1336,7 @@ export function mischiefSteps(engine: Engine, def: MischiefDef, item: Entity, v:
   if (def.ignite) {
     // an ember flies from the flame and the victim catches
     out.push(...volley('fireball', { anchor: `${i}@light`, alt: [`${i}@top`, i] }, aimAt(v), 1, 0.3));
-    out.push(...burnSteps(engine, v, line ?? 'You MANIAC!', 'player'));
+    out.push(...burnSteps(engine, v, line ?? 'You MANIAC!', 'player', undefined, def.id, item.id));
     const seen = def.bystanders ? bystanders(engine, v, [i]) : [];
     if (seen.length && def.bystanders) out.push({ op: 'par', do: seen.map((e, n): Step2 => ({ op: 'par', do: reactionSteps(engine, e, def.bystanders!.tag, def.bystanders!.level, key, 'FIRE! FIRE!', 0.3 * n, v.id).filter((s) => s.op !== 'call') })) });
     out.push({ op: 'par', do: [{ op: 'anim', id: 'player', name: 'laugh' }, { op: 'say', id: 'player', text: 'Hehehe.', dur: 1.4 }] });
@@ -1300,7 +1344,7 @@ export function mischiefSteps(engine: Engine, def: MischiefDef, item: Entity, v:
   }
   if (def.launch || shot || def.hit) out.push(landing(engine, v, def.hit));
   // the reaction, and those who saw it
-  const mine = reactionSteps(engine, v, def.react.tag, def.react.level, key, line);
+  const mine = reactionSteps(engine, v, def.react.tag, def.react.level, key, line, 0, 'player', { act: def.id, item: item.id });
   const seen = def.bystanders ? bystanders(engine, v, [i]) : [];
   if (seen.length && def.bystanders) {
     const b = def.bystanders;
@@ -1418,7 +1462,7 @@ export function directSteps(engine: Engine, d: DirectMischiefDef, v: Entity, who
     out.push({ op: 'par', do: now });
     out.push({ op: 'anim', id: v.id, name: 'whirl' });
   }
-  const mine = reactionSteps(engine, v, d.react.tag, d.react.level, d.id, d.react.line ? t(d.react.line) : undefined, 0, who, { creature: d.creature, retaliate: d.retaliate, who });
+  const mine = reactionSteps(engine, v, d.react.tag, d.react.level, d.id, d.react.line ? t(d.react.line) : undefined, 0, who, { creature: d.creature, retaliate: d.retaliate, who, act: d.id });
   const seen = d.bystanders ? bystanders(engine, v, [who]) : [];
   if (seen.length && d.bystanders) {
     const b = d.bystanders;

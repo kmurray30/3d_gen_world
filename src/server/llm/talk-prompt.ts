@@ -43,6 +43,7 @@ export function suggestSystem(): string {
     '- Fit this character (what it is, its name, its job, its mood, what it carries, what is around) and the moment: with a conversation so far, carry it on (answer what it just said, never repeat a line already said).',
     '- Mix them: the first friendly, the second asks the character to do something it could do here (come along, sit, dance, wave, bow, fetch or hand over a thing that is near, eat food that is near, take what the player holds), the third silly or curious.',
     '- Talk to animals as people do ("Who\'s a good boy?", "Want to play fetch?", "Sit!"), to people as a friendly visitor would (to a blacksmith: "Can you make me a sword?", "Nice hammer!", "What are you working on?").',
+    '- When the character remembers something the player did to it (IT REMEMBERS), one line may own up to it or bring it up ("Sorry about earlier...").',
     'Answer with JSON only: {"lines":["<friendly>","<asks them to do something>","<silly or curious>"]}',
   ].join('\n');
 }
@@ -55,6 +56,7 @@ const kindWord = (k: CompactEntity['kind']) => (k === 'animal' ? 'an animal' : k
 function characterLine(ctx: CompactWorld, e: CompactEntity, name: string | undefined, ids: boolean): string {
   const parts = [`${ids ? `${e.id}: ` : ''}${called(e.word, name)} (${kindWord(e.kind)})`];
   if (typeof e.state?.expression === 'string' && e.state.expression !== 'neutral') parts.push(`looks ${e.state.expression}`);
+  if (e.mood) parts.push(`feels: ${e.mood}`);
   const flags = Object.entries(e.state ?? {})
     .filter(([k, v]) => v === true && /^(on_fire|wet|asleep|sleeping|hungry|dirty|frozen|burnt)$/.test(k))
     .map(([k]) => k.replace(/_/g, ' '));
@@ -73,6 +75,13 @@ function nearby(ctx: CompactWorld, e: CompactEntity, max: number, within: number
     .slice(0, max);
 }
 
+/** What the character remembers (the engine's memory, shared/mind/memory.ts): the player is "the player". */
+function memories(e: CompactEntity, when = true): string {
+  // (the suggestions' message leaves out how long ago, so it stays the same key while time passes)
+  const list = (e.remembers ?? []).map((m) => (when ? m : m.replace(/ \((just now|[0-9]+ min ago|a while ago)\)$/, '')));
+  return list.length ? `IT REMEMBERS (most important first):\n${list.map((m) => `- ${m}`).join('\n')}` : 'IT REMEMBERS: nothing much about anyone yet.';
+}
+
 function conversation(history: readonly TalkLine[], who: string): string {
   if (!history.length) return 'CONVERSATION SO FAR: none, this is the first thing the player says.';
   return `CONVERSATION SO FAR (oldest first):\n${history.map((l) => `${l.who === 'me' ? 'Player' : who}: ${l.text}`).join('\n')}`;
@@ -88,6 +97,7 @@ export function suggestUser(ctx: CompactWorld, e: CompactEntity, name: string | 
     `CHARACTER: ${characterLine(ctx, e, name, false)}`,
     `NEARBY: ${near.length ? near.join(', ') : 'nothing, an open meadow'}`,
     `THE PLAYER HOLDS: ${held ?? 'nothing'}`,
+    ...(e.remembers?.length ? [memories(e, false)] : []),
     conversation(history, cap(e.word)),
     `Write three lines the player could say to the ${e.word} now. JSON only.`,
   ].join('\n');
@@ -111,6 +121,7 @@ export function saySystem(): string {
     '- ID is the character\'s id. Use the ids in WORLD exactly; "player" is the player (a role\'s target or other, a place\'s of). Only the character acts.',
     '- When asked for something it cannot do here (no such thing near, too big, not its nature), say so kindly in the reply and do no steps.',
     '- Keep it light, warm and funny; stay in the conversation (do not repeat what it already said).',
+    '- The character remembers (IT REMEMBERS, and how it feels): bring up what matters, in its own voice. Wronged by the player (a smack, a prank, set on fire) it is cross, sarcastic or wary and says why ("You\'ve got some nerve talking to me after smacking my butt."), and will not do favours without grumbling; treated well it is warm. Never make up memories it does not have.',
     'EXAMPLES:',
     'dog_1 (a dog), ball_1: ball near | player: "Want to play fetch?" -> {"reply":"Woof! Woof!","steps":[{"op":"call","verb":"fetch","roles":{"self":"dog_1","item":"ball_1","target":"player"}},{"op":"anim","id":"dog_1","name":"wag"}]}',
     'blacksmith_1 (a person) | player: "Nice hammer!" -> {"reply":"Thanks! Forged it myself.","steps":[{"op":"set","id":"blacksmith_1","expression":"happy"}]}',
@@ -131,6 +142,7 @@ export function sayUser(ctx: CompactWorld, e: CompactEntity, name: string | unde
   return [
     `CHARACTER: ${characterLine(ctx, e, name, true)}`,
     `WORLD (near the character):\n${near.length ? near.join('\n') : '- nothing, an open meadow'}`,
+    memories(e),
     conversation(history, cap(e.word)),
     `THE PLAYER SAYS TO ${e.id}: "${line.replace(/"/g, "'")}"`,
     'Reply with {"reply":"...","steps":[...]} only.',

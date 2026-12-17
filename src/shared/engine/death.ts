@@ -148,16 +148,18 @@ export function onDeath(engine: Engine, e: Entity, by: Script | null): void {
   const drops = [...new Set(held)].map((x) => ({ op: 'drop' as const, id: x }));
   if (drops.length || falls) engine.run([{ op: 'par', do: [...drops, ...(falls ? [{ op: 'drop' as const, id }] : [])] }], `rule_dead_drop_${engine.nextKey()}`);
   engine.emit({ type: 'effect', key: `dead:${id}:${engine.nextKey()}`, name: 'dust', id, dur: 0.9 });
-  react(engine, e);
+  react(engine, e, by);
 }
 
 /** Those near a death react: whoever did it says a line; people scream and run, animals start and run. */
-function react(engine: Engine, dead: Entity): void {
+function react(engine: Engine, dead: Entity, by: Script | null): void {
   const rng = engine.rngFor('death', dead.id);
   const pick = (arr: readonly string[]) => arr[Math.floor(rng() * arr.length) % arr.length];
   const near = around(engine, dead, FRIGHT_M);
   // whoever stood over it with something in hand did it
   const killer = near.find((o) => o.d <= KILLER_M && PEOPLE.has(o.x.kind) && (() => { const h = handsOf(engine, o.x.id); return !!(h.r || h.l || h.both); })())?.x;
+  // everyone near remembers it, and who did it: the one standing over it, else whoever's command it was
+  engine.memory.sawDeath(dead, killer?.id ?? engine.memory.whoOf(by?.cause ?? engine.cause(), dead.id), near.map((o) => o.x));
   if (killer) engine.run([{ op: 'say', id: killer.id, text: pick(['Oops.', 'Whoops!', 'Oh dear.', 'Ta-da!', 'That went well.']), dur: 1.6, delay: 0.6 }], `rule_dead_killer_${engine.nextKey()}`);
   let n = 0;
   for (const { x } of near) {
