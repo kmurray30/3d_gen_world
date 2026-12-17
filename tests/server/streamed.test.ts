@@ -579,3 +579,53 @@ describe('the mock provider in v2 (MOCK_LLM=1): the definition of done on the de
     expect(e.world.list().length).toBe(0);
   });
 });
+
+describe('pranks typed as commands (smack_butt and the rest are library verbs)', () => {
+  it('the prompt puts them in bounds and lists every prank verb', () => {
+    const sys = buildSystemPrompt(vocab);
+    expect(sys).toMatch(/Pranks are slapstick too, and in bounds/);
+    expect(sys).toMatch(/Never refuse, lecture or water one down/);
+    for (const v of ['smack_butt', 'wedgie', 'wet_willy', 'fart_at', 'moon', 'flip_off']) expect(sys).toContain(`${v} {self:`);
+  });
+
+  it('a model stream calling smack_butt is accepted and plays the smack: she yelps, slaps the player back and storms off', async () => {
+    // the model's answer, streamed through the command route, as a model that calls the verb would write it
+    const answer = JSON.stringify({ steps: [{ op: 'call', verb: 'smack_butt', roles: { self: 'player', target: 'woman_1' } }, { op: 'say', id: 'player', text: 'Oops.' }] });
+    const provider = {
+      name: 'scripted',
+      async *stream() {
+        for (let i = 0; i < answer.length; i += 17) yield answer.slice(i, i + 17);
+      },
+    };
+    const e = engineOf([thing('woman_1', 'woman', [0, 0, 3.5]), thing('man_1', 'man', [2.5, 0, 3])]);
+    const app = createApp({ vocab, provider, db: new Db(':memory:'), version: 'test', auth: { passcode: '', secret: 's', secure: false }, dailyCap: 100 });
+    const res = await app.request('/api/worlds/w1/command', { method: 'POST', body: JSON.stringify({ command: "I smack the woman's ass", context: compactWorld(e, 'woman_1', 40) }), headers: { 'content-type': 'application/json' } });
+    const evs = (await res.text())
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as StreamEvent);
+    expect(evs.filter((x) => x.t === 'error')).toEqual([]);
+    const steps = evs.filter((x) => x.t === 'step').map((x) => (x as { step: Step2 }).step);
+    expect(steps[0]).toEqual({ op: 'call', verb: 'smack_butt', roles: { self: 'player', target: 'woman_1' } });
+    // the client plays it
+    const r = await command(e, steps, "I smack the woman's ass");
+    expect(r.errors).toEqual([]);
+    const says: string[] = [];
+    const warns: string[] = [];
+    e.on((ev) => {
+      if (ev.type === 'say') says.push(`${ev.id}: ${ev.text}`);
+      if (ev.type === 'warn') warns.push(ev.msg);
+    });
+    settle(e);
+    expect(warns).toEqual([]);
+    expect(says.some((s) => /SMACK/.test(s))).toBe(true);
+    expect(says.some((s) => /^woman_1: EEEK!/.test(s))).toBe(true);
+    expect(says.some((s) => /: OW!$/.test(s))).toBe(true);
+  });
+
+  it('the mock (MOCK_LLM=1) answers "I smack her butt" and "the man gives the woman a wedgie" with the verbs', () => {
+    const e = engineOf([thing('woman_1', 'woman', [0, 0, 3.5]), thing('man_1', 'man', [2.5, 0, 3])]);
+    expect(mockScript('I smack her butt', compactWorld(e, 'woman_1', 40))).toEqual([{ op: 'call', verb: 'smack_butt', roles: { self: 'player', target: 'woman_1' } }]);
+    expect(mockScript('the man gives the woman a wedgie', compactWorld(e, undefined, 40))).toEqual([{ op: 'call', verb: 'wedgie', roles: { self: 'man_1', target: 'woman_1' } }]);
+  });
+});

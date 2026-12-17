@@ -11,6 +11,7 @@ import type { Engine } from './index';
 import type { Bound, Channel, Script, ScriptOwner, Task } from './scheduler';
 import type { Cond, StepOf } from '../program/schema';
 import { MAX_CALL_DEPTH, bindProgram, type BoundProgram } from '../program/bind';
+import { prankSteps } from '../program/mischief';
 import { achieve, callKey, condKey, failedBefore, noteFailure, preHolds, whyNoProgram, type Achieved } from './plan';
 import { entitiesOf, evalCond, fitsAt, freeFor, itemExtents, pointOf, resolveRef, extentsOf, type Target } from '../program/rel';
 import { parseAnchorRef, partsOfKind, type FigAnchor } from '../figure/anchors';
@@ -742,7 +743,8 @@ export class CallTask extends SubScriptTask {
       return true;
     }
     this.phase = 'body';
-    const child = this.run(bound.steps, [...bound.vars]);
+    // a prank (smack_butt...) plays the evil button's own steps for who does it and to whom (program/mischief.ts)
+    const child = this.run(prankSteps(e, bound.prog.verb, this.ids) ?? bound.steps, [...bound.vars]);
     child.scope = true;
     child.cls = bound.prog.class;
     child.verb = bound.prog.verb;

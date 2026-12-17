@@ -38,6 +38,22 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
   const named = [...c.matchAll(PEOPLE)].map((m) => find(new RegExp(`^${m[1]}$`))).filter((x): x is string => !!x);
   const people = [...new Set([...named, ...ctx.entities.filter((e) => e.kind === 'human').map((e) => e.id)])];
   const tool = find(/^(sword|axe|stick|knife|dagger|club|hammer|spear|machete)$/);
+  // a prank (a butt smacked, a wedgie...): a call to its verb, which plays the whole joke. "I ..." is the player
+  const PRANKS: Array<[RegExp, string]> = [
+    [/\b(?:smack|smacks|slap|slaps|spank|spanks)\b.*\b(?:ass|butt|bum|behind|bottom|rear)\b/, 'smack_butt'],
+    [/\bwedgie\b/, 'wedgie'],
+    [/\bwet willy\b/, 'wet_willy'],
+    [/\bnoogie\b/, 'noogie'],
+    [/\b(?:fart|farts)\b/, 'fart_at'],
+    [/\b(?:moon|moons)\b/, 'moon'],
+    [/\b(?:flip|flips)\b.*\boff\b/, 'flip_off'],
+  ];
+  const prank = PRANKS.find(([re]) => re.test(c))?.[1];
+  if (prank) {
+    const self = /^(?:i|we)\b/.test(c) || !named.length ? 'player' : named[0];
+    const target = named.find((p) => p !== self) ?? (ctx.target && ctx.target !== self ? ctx.target : undefined) ?? people.find((p) => p !== self);
+    if (target) return [{ op: 'call', verb: prank, roles: { self, target } }];
+  }
   // a head (or an arm, a hat, a tail) knocked or cut off: the one with the weapon swings it, the part comes off as
   // a thing of its own and a body without its head falls over by itself (cartoon: a paper cutout's head pops off)
   const off = /\b(?:cut|cuts|chop|chops|knock|knocks|slice|slices|lop|lops)\b.*\b(head|arm|hat|tail)\b.*\boff\b|\b(?:cut|cuts|chop|chops|knock|knocks|lop|lops) off\b.*\b(head|arm|hat|tail)\b|\b(behead|beheads|decapitate|decapitates)\b/.exec(c);

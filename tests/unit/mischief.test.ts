@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { getFigure } from '../../src/shared/figure/items';
-import { DIRECT_MISCHIEF, MISCHIEF, PRANKED, checkMischief, directSteps, isAdult, mischiefFor, pronounOf, type DirectMischiefDef, type MischiefDef } from '../../src/shared/program/mischief';
+import { DIRECT_MISCHIEF, MISCHIEF, PRANKED, buttPoint, checkMischief, directSteps, isAdult, lookZone, mischiefFor, mischiefSteps, pronounOf, type DirectMischiefDef, type MischiefDef, type Mischief } from '../../src/shared/program/mischief';
 import { digest } from '../../src/shared/engine/digest';
 import type { Engine, EngineEvent } from '../../src/shared/engine/index';
 import type { Vec3 } from '../../src/shared/types';
@@ -24,6 +24,16 @@ function scene(d: MischiefDef) {
     run(e, 0.1);
   }
   return e;
+}
+
+/** The button's pick for an entry's scene; an entry behind an earlier one for the same word (the candle's wish,
+ *  after setting someone alight) is built directly, as the button would build it. */
+function pickOf(e: Engine, d: MischiefDef): Mischief | null {
+  const held = d.from === 'held' ? e.world.get('it') : undefined;
+  const m = d.from === 'held' ? mischiefFor(e, held, e.world.get('v')) : mischiefFor(e, undefined, e.world.get('it'));
+  if (!m || m.id === d.id) return m;
+  const label = d.label.replace(/\{target\}/g, 'woman').replace(/\{item\}/g, wordOf(d)!);
+  return { label, text: `i ${label}`, steps: mischiefSteps(e, d, e.world.get('it')!, e.world.get('v')!), score: 0.6, id: d.id, victim: 'v' };
 }
 
 function play(e: Engine, steps: unknown[], text: string): void {
@@ -51,7 +61,7 @@ describe('mischief', () => {
       const e = scene(d);
       const held = d.from === 'held' ? e.world.get('it') : undefined;
       // held: looking at the victim; lying near: looking at the item
-      const m = d.from === 'held' ? mischiefFor(e, held, e.world.get('v')) : mischiefFor(e, undefined, e.world.get('it'));
+      const m = pickOf(e, d);
       expect(m, d.id).not.toBeNull();
       expect(m!.id).toBe(d.id);
       expect(m!.victim).toBe('v');
@@ -141,8 +151,14 @@ function directScene(victim = 'woman') {
   return e;
 }
 
-/** Press the evil button on what is looked at until it offers `id` (it rotates), and return that. */
+/** Press the evil button on what is looked at until it offers `id` (it rotates), and return that. The smack is
+ *  offered only on their behind, so for it the crosshair is there. */
 function pressUntil(e: Engine, id: string) {
+  if (DIRECT_MISCHIEF.find((d) => d.id === id)?.look) {
+    const m = mischiefFor(e, undefined, e.world.get('v'), buttPoint(e, e.world.get('v')!));
+    if (m?.id !== id) throw new Error(`never offered ${id}`);
+    return m;
+  }
   for (let i = 0; i < 40; i++) {
     const m = mischiefFor(e, undefined, e.world.get('v'))!;
     if (m.id === id) return m;
@@ -297,7 +313,7 @@ describe('direct mischief', () => {
     };
     const a = seq();
     expect(seq()).toEqual(a);
-    const people = DIRECT_MISCHIEF.filter((d) => d.on !== 'creature').map((d) => d.id);
+    const people = DIRECT_MISCHIEF.filter((d) => d.on !== 'creature' && !d.look).map((d) => d.id);
     for (let i = 1; i < a.length; i++) expect(a[i], `press ${i}`).not.toBe(a[i - 1]);
     expect(new Set(a.slice(0, people.length)).size).toBe(Math.min(12, people.length));
     // a real press through the engine moves it on too

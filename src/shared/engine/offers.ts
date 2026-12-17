@@ -162,8 +162,9 @@ export const OFFER_VERBS: Readonly<Record<string, OfferVerb>> = {
 export const CLICK_OFFER: Readonly<OfferVerb> = { cls: 'interact', utility: 0.5, thingSelf: true, check: 'none' };
 
 /** Library verbs with a role a thing could fill that are deliberately not offered (see OFFER_VERBS): the reactions,
- *  and what a command asks for but nobody does unasked (whirling a thing over one's head, a blow with `strike`). */
-export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'whirl', 'strike', 'attract', 'phone', 'photograph', 'play_music', 'record', 'avoid', 'recoil', 'slap_back']);
+ *  and what a command asks for but nobody does unasked (whirling a thing over one's head, a blow with `strike`, the
+ *  pranks: the evil button offers those itself, program/mischief.ts). */
+export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'whirl', 'strike', 'attract', 'phone', 'photograph', 'play_music', 'record', 'avoid', 'recoil', 'slap_back', 'smack_butt', 'fart_at', 'moon', 'wedgie', 'wet_willy', 'flip_off', 'swear_at', 'burp_at', 'noogie', 'spit_at', 'fake_sneeze', 'spitball', 'raspberry']);
 
 /** Where a radius query looks when it is given none. */
 export const DEFAULT_RADIUS = 8;

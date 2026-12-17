@@ -738,8 +738,9 @@ export class SceneView {
     return id === this.labelModel?.player.held;
   }
 
-  /** What is under a screen point: the entity and, on a paper puppet, which of its pieces. */
-  pickPart(ndcX: number, ndcY: number): { id: string; piece?: string } | null {
+  /** What is under a screen point: the entity, on a paper puppet which of its pieces, and where the ray meets it
+   *  (world coords: the evil button reads someone's behind from it). */
+  pickPart(ndcX: number, ndcY: number): { id: string; piece?: string; point: Vec3 } | null {
     this.raycaster.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
     const bodies: THREE.Object3D[] = [];
     for (const v of this.views.values()) if (v.root.visible) bodies.push(...v.pickables);
@@ -749,7 +750,8 @@ export class SceneView {
     for (const hit of hits) {
       if (hit.distance > 40) break;
       const id = hit.object.userData.entityId as string | undefined;
-      if (!id || this.carried(id) || id === PLAYER_BODY) continue;
+      // (nor the bits a prank flies at someone: mischief.ts's spawns, there for a second)
+      if (!id || this.carried(id) || id === PLAYER_BODY || id.startsWith('mischief_')) continue;
       const piece = hit.object.userData.piece as string | undefined;
       if (piece && hit.uv) {
         // only where the piece is painted: its card is a rectangle, the piece inside it is not
@@ -757,7 +759,7 @@ export class SceneView {
         const asset = (hit.object as THREE.Mesh).userData.asset as PuppetAsset | undefined;
         if (asset && mat.map === asset.texture && !paintedAt(asset, hit.uv.x, hit.uv.y)) continue;
       }
-      return { id, ...(piece ? { piece } : {}) };
+      return { id, ...(piece ? { piece } : {}), point: [hit.point.x, hit.point.y, hit.point.z] };
     }
     return null;
   }
