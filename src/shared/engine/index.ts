@@ -31,9 +31,11 @@ import { Rules } from './rules';
 import { Kernel } from '../sim/kernel';
 import { Idle } from './idle';
 import { Agenda } from './agenda';
+import { MindSystem } from '../mind/system';
 import { yawFacing } from './facing';
 import { YawTask } from './tasks';
 import { CallTask } from './subscript';
+import { stopOver } from './budget';
 import { resolvePlayerCollisions, resolvePlayerVsStructures, type Bump } from './collide';
 import { structureRadius } from '../structure/collide';
 import { seatOnTerrain, structureEntity, yawToward } from '../structure/entity';
@@ -73,7 +75,9 @@ export type EngineEventBody =
   | { type: 'warn'; code: WarnCode; msg: string }
   /** A verb's precondition could not be made to hold (engine/plan.ts): who, what, with what, and what they said.
    *  The client may ask the model for a repair (client/app/repair.ts). */
-  | { type: 'planFail'; cmd: string; actor: string; verb: string; roles: Record<string, string>; reason: string };
+  | { type: 'planFail'; cmd: string; actor: string; verb: string; roles: Record<string, string>; reason: string }
+  /** A mind decided to do something (shared/mind): who, what, and what about. */
+  | { type: 'mind'; id: string; goal: string; target?: string };
 
 /** Every event carries its cause: the command, entity and verb that led to it (§2.4). */
 export type EngineEvent = EngineEventBody & { cause: Cause };
@@ -111,6 +115,8 @@ export class Engine {
   /** Heat, water and cold (design §2.3): 10 Hz, every third logic step. */
   readonly kernel: Kernel;
   readonly idle: Idle;
+  /** What living things decide to do by themselves (shared/mind): below commands and goals, above idle life. */
+  readonly minds: MindSystem;
   /** Actors' lasting goals, and the world's clock (agenda.ts). */
   readonly agenda: Agenda;
   time = 0;
@@ -170,7 +176,7 @@ export class Engine {
     this.occupancy = new Occupancy(this.world);
     this.scheduler = new Scheduler((action, script) => {
       // remember what commands touched so idle life leaves it alone for a while (a v2 step names roles: its self)
-      if (!script.id.startsWith('idle_') && !script.id.startsWith('rule_')) {
+      if (!script.id.startsWith('idle_') && !script.id.startsWith('rule_') && !script.id.startsWith('mind_')) {
         let target: string | undefined;
         if (script.lang === 1) target = (action as { id?: string }).id;
         else if (script.root.streamed && script.callDepth === 0) {
@@ -184,6 +190,11 @@ export class Engine {
           target = self?.k === 'ent' ? self.ids[0] : undefined;
         }
         if (target) {
+          // the first living thing a command sets doing something is its lead (says why if a budget stops it)
+          if (!script.root.lead) {
+            const t = this.world.get(target);
+            if (t && (t.kind === 'human' || t.kind === 'humanoid' || t.kind === 'animal')) script.root.lead = target;
+          }
           this.idle.lastScripted.set(target, this.time);
           let set = this.involved.get(target);
           if (!set) this.involved.set(target, (set = new Set()));
@@ -198,6 +209,7 @@ export class Engine {
     this.kernel = new Kernel(this);
     this.idle = new Idle(this);
     this.agenda = new Agenda(this);
+    this.minds = new MindSystem(this);
   }
 
   /** Turn an entity's paper to a yaw (degrees) over a moment, optionally hopping while it turns. */
@@ -978,8 +990,8 @@ export class Engine {
     // this tick's reservations, granted together in sorted holder id order (§1.8)
     this.occupancy.flush();
     this.kernel.update(dt);
-    this.budgetTime();
-    this.idle.tick();
+    this.budgets();
+    this.minds.tick();
     for (const e of this.world.list()) {
       if (e.ttl !== undefined && this.time - e.createdAt > e.ttl) this.removeEntity(e.id, 'fade');
     }
@@ -987,12 +999,16 @@ export class Engine {
     if (this.log) this.log.end = this.tick;
   }
 
-  /** A v2 command runs at most 60 s (§3.9): past that it is stopped, with TIMEOUT. */
-  private budgetTime(): void {
+  /** Commands over a budget stop (engine/budget.ts): one that ran too many steps or made too many things, and a
+   *  v2 command running past 60 s (§3.9, TIMEOUT). Its lead says why. */
+  private budgets(): void {
     for (const s of [...this.scheduler.scripts.values()]) {
-      if (s.lang !== 2 || s.finished || this.time - s.t0 <= MAX_COMMAND_S) continue;
-      this.warn('TIMEOUT', `${s.id} ran past ${MAX_COMMAND_S} s and was stopped`, s.cause);
-      this.scheduler.cancel(s.id);
+      if (s.lang !== 2 || s.finished) continue;
+      if (s.over) stopOver(this, s, s.over);
+      else if (this.time - s.t0 > MAX_COMMAND_S) {
+        this.warn('TIMEOUT', `${s.id} ran past ${MAX_COMMAND_S} s and was stopped`, s.cause);
+        stopOver(this, s, 'time');
+      }
     }
   }
 
@@ -1157,6 +1173,19 @@ export class Engine {
       }
       this.streamMade.set(s, made);
     }
+    return s;
+  }
+
+  /** A mind's intent (shared/mind/system.ts): steps like a typed command's, by the actor, not an input (the minds
+   *  decide the same at the same tick in a replay). */
+  openMind(sid: string, who: string): Script {
+    const s = this.scheduler.start(sid);
+    s.cause = this.causeFor(s.id, { actor: who, verb: 'mind' });
+    s.lang = 2;
+    s.streamed = true;
+    s.cls = 'thing';
+    s.verb = 'mind';
+    s.t0 = this.time;
     return s;
   }
 
@@ -1414,6 +1443,8 @@ export class Engine {
     if (!e || e.hidden || e.local || e.structure || w.player.held === id) return false;
     const p = e.parent ? w.get(e.parent) : undefined;
     if (p && e.anchor?.startsWith('@') && /^(hand|chest|mouth)/.test(e.anchor.slice(1))) return false;
+    // not what they sit or ride on: carried before their eyes, it would carry them up with it (fuzz: a stool)
+    if (this.carriesBody(id)) return false;
     if (w.player.held) this.release('drop');
     this.record({ type: 'hold', id });
     this.takeIntoHands(id);
@@ -1725,6 +1756,13 @@ export class Engine {
       s.running.push(new FallTask(o.id, this));
       this.scheduler.seal(s);
     }
+  }
+
+  /** Whether the player's body sits, stands or rides on this thing (or on something on it). */
+  carriesBody(id: string): boolean {
+    const w = this.world;
+    for (let e = w.get(PLAYER_BODY), n = 0; e?.parent && n < 8; e = w.get(e.parent), n++) if (e.parent === id) return true;
+    return false;
   }
 
   descendants(id: string): string[] {

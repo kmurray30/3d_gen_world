@@ -3,6 +3,7 @@
  * World coordinates: x right, y up, z toward the viewer at yaw 0 (Three.js convention).
  * An entity's `pos` is its feet point; sprites stand upright on it.
  */
+import type { MindState } from './mind/types';
 import type { Structure } from './structure/types';
 import type { TerrainSpec } from './terrain/field';
 import type { Cond, Step2 } from './program/schema';
@@ -138,6 +139,8 @@ export interface World {
   clock?: number;
   /** Actors' lasting goals (engine/agenda.ts); undefined = none. */
   agenda?: GoalState[];
+  /** Living things' needs and homes (shared/mind), by id; undefined = none yet. */
+  minds?: Record<string, MindState>;
 }
 
 /** A goal an actor keeps (engine/agenda.ts): the steps it runs, its triggers, and how far it has got. */

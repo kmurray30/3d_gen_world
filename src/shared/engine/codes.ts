@@ -25,6 +25,8 @@ export type WarnCode =
   | 'BUDGET_REACTIONS'
   | 'BUDGET_DEPTH'
   | 'BUDGET_BURNING'
+  /** A command made as many things as one may (engine/budget.ts): it stops. */
+  | 'BUDGET_SPAWNS'
   /** A program's roles do not meet its needs. */
   | 'BIND_FAILED'
   | 'TIMEOUT'
@@ -50,6 +52,7 @@ export const WARN_CODES: readonly WarnCode[] = [
   'BUDGET_REACTIONS',
   'BUDGET_DEPTH',
   'BUDGET_BURNING',
+  'BUDGET_SPAWNS',
   'BIND_FAILED',
   'TIMEOUT',
   'CONTRACT',

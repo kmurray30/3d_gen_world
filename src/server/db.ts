@@ -64,6 +64,20 @@ export class Db {
         updated_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, count INTEGER NOT NULL);
+      -- every LLM call's cost (llm/meter.ts): its kind, world and command
+      CREATE TABLE IF NOT EXISTS llm_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        at INTEGER NOT NULL,
+        day TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        slug TEXT NOT NULL DEFAULT '',
+        cmd TEXT NOT NULL DEFAULT '',
+        model TEXT NOT NULL,
+        tokens_in INTEGER NOT NULL,
+        tokens_out INTEGER NOT NULL,
+        cost_usd REAL NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS llm_calls_day ON llm_calls (day);
       CREATE TABLE IF NOT EXISTS commands (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         slug TEXT NOT NULL,
@@ -152,6 +166,18 @@ export class Db {
     this.db
       .prepare('INSERT INTO commands (slug, text, steps, ms, model, errors, created_at, tokens_in, tokens_out, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(c.slug, c.text, c.steps, c.ms, c.model, JSON.stringify(c.errors), Date.now(), c.tokensIn ?? 0, c.tokensOut ?? 0, c.costUsd ?? 0);
+  }
+
+  /** One LLM call's cost (llm/meter.ts). */
+  logLlmCall(r: { at: number; day: string; kind: string; slug: string; cmd: string; model: string; tokensIn: number; tokensOut: number; costUsd: number }): void {
+    this.db
+      .prepare('INSERT INTO llm_calls (at, day, kind, slug, cmd, model, tokens_in, tokens_out, cost_usd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(r.at, r.day, r.kind, r.slug, r.cmd, r.model, r.tokensIn, r.tokensOut, r.costUsd);
+  }
+
+  /** LLM calls on or after a day (YYYY-MM-DD), oldest first. */
+  llmCalls(fromDay: string): Array<{ at: number; day: string; kind: string; slug: string; cmd: string; model: string; tokens_in: number; tokens_out: number; cost_usd: number }> {
+    return this.db.prepare('SELECT at, day, kind, slug, cmd, model, tokens_in, tokens_out, cost_usd FROM llm_calls WHERE day >= ? ORDER BY id').all(fromDay) as never;
   }
 
   /** Every animation rating, by word and click. */

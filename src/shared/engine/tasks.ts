@@ -11,6 +11,7 @@ import { canonicalCompare, kindOf, partKinds, restGeometry } from '../figure/kin
 import { I3, apply, euler, transpose } from '../figure/math';
 import type { Place2, Step2, StepOf } from '../program/schema';
 import { MAX_BOUND_STEPS } from '../program/bind';
+import { MAX_MADE } from './budget';
 import { anchorNamed, entitiesOf, evalCond, extentsOf, fitsAt, unitFitsAt, frameToWorld, freeFor, lenOf, partsCentre, pointOf, pointRef, resolveRef, structureNamed, type Target } from '../program/rel';
 import { CallTask, EachTask, IfTask, UseTask } from './subscript';
 import { startReach, type ReachArgs } from './reach';
@@ -1465,6 +1466,8 @@ class Move2Task extends BaseTask {
       this.dest = [this.from[0] + o[0], this.from[1] + o[1], this.from[2] + o[2]];
       // one getting out of a seat, with no rise or fall asked for, gets down: onto what is under where it ends
       if (seated && this.step.by[1] === 0) this.dest[1] = walkSurfaceAt(w, this.dest[0], this.dest[2], this.from[1]);
+      // never into the ground: a fall asked for further than there is stops on it (fuzz: a baby moved 1.2 m down)
+      this.dest[1] = Math.max(this.dest[1], w.ground(this.dest[0], this.dest[2]));
     } else if (this.step.to && 'rel' in this.step.to) {
       const place = v1Place(this.engine, this.script, this.step.to);
       if (!place) return false;
@@ -2412,7 +2415,14 @@ const CONSEQUENCES: ReadonlySet<Step2['op']> = new Set<Step2['op']>(['detach', '
 export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] {
   const root = script.root;
   if (++root.stepsRun > MAX_BOUND_STEPS) {
-    if (root.stepsRun === MAX_BOUND_STEPS + 1) engine.warn('BUDGET_STEPS', `${root.id} ran ${MAX_BOUND_STEPS} steps: the rest are skipped`);
+    if (root.stepsRun === MAX_BOUND_STEPS + 1) engine.warn('BUDGET_STEPS', `${root.id} ran ${MAX_BOUND_STEPS} steps: it stops`);
+    root.over ??= 'steps';
+    return [];
+  }
+  // a command makes at most MAX_MADE things (engine/budget.ts): past that it stops
+  if ((step.op === 'spawn' || step.op === 'build' || step.op === 'detach') && ++root.made > MAX_MADE) {
+    if (!root.over) engine.warn('BUDGET_SPAWNS', `${root.id} made ${MAX_MADE} things: it stops`);
+    root.over ??= 'spawns';
     return [];
   }
   // a step on a thing another command took from this one (or a script it runs inside) is skipped, as in v1 (§3.8)

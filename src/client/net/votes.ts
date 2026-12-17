@@ -89,3 +89,13 @@ export async function regenerate(target: VoteTarget, hash: string): Promise<{ ok
   const r = await fetch(`/api/${target === 'program' ? 'programs' : 'models'}/${encodeURIComponent(hash)}/regenerate`, { method: 'POST', headers: headers() });
   return read<{ ok: boolean; job: string | null }>(r, 'regenerate');
 }
+
+/** The owner's cost meter (GET /api/admin/costs, llm/meter.ts) as one short line; null for anyone else. */
+export async function costLine(): Promise<string | null> {
+  if (!(await me().catch(() => ({ owner: false }))).owner) return null;
+  const r = await fetch('/api/admin/costs', { headers: headers() });
+  if (!r.ok) return null;
+  const c = (await r.json()) as { today: { calls: number; costUsd: number }; last7: { costUsd: number } };
+  const usd = (v: number) => `$${v < 1 ? v.toFixed(3) : v.toFixed(2)}`;
+  return `LLM today ${usd(c.today.costUsd)} (${c.today.calls} calls) · 7 days ${usd(c.last7.costUsd)}`;
+}

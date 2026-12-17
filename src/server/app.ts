@@ -30,6 +30,7 @@ import { Ladder } from './gen/ladder';
 import { Router } from './gen/router';
 import type { Embedder } from './gen/embed';
 import { costUsd } from './llm/usage';
+import { CostMeter } from './llm/meter';
 import type { JevAsk } from './llm/classify';
 import { LIBRARY } from '../shared/program/library';
 import { CONTRACT, programHash } from '../shared/program/schema';
@@ -59,6 +60,8 @@ export interface AppDeps {
   jev?: JevAsk | null;
   /** The router before the command LLM (decision 14); default on. */
   router?: boolean;
+  /** Each command's LLM budget (llm/meter.ts; tests lower it). */
+  llmBudget?: { calls: number; tokens: number; costUsd: number };
 }
 
 export function createApp(deps: AppDeps): Hono {
@@ -69,16 +72,20 @@ export function createApp(deps: AppDeps): Hono {
   const talkPerIp = new RateLimiter(deps.limits?.talkPerIpPerMin ?? 40);
   const talkCap = deps.talkCap ?? deps.dailyCap * 4;
   const classifier = deps.classifier ?? new HeuristicClassifier();
+  // every LLM call is counted (and a command's calls held to its budget) through the metered provider (llm/meter.ts)
+  const meter = new CostMeter(deps.db);
+  const provider = meter.provider(deps.provider);
+  const embedder = deps.embedder ? meter.embedder(deps.embedder) : null;
   const structures = new StructureResolver(deps.vocab, classifier);
   // generated models (§4.6): the stored ones are registered now, so steps naming them validate
-  const models = new ModelService(deps.db, deps.provider, deps.vocab, process.env.VITEST ? undefined : (m) => console.log(m));
+  const models = new ModelService(deps.db, provider, deps.vocab, process.env.VITEST ? undefined : (m) => console.log(m));
   // the program ladder (§4.1): programs stored under another contract go, the builtins are stored again from source
   const stale = deps.db.syncPrograms(
     CONTRACT,
     LIBRARY.map((p) => ({ hash: programHash(p), verb: p.verb, cls: p.class, body: p })),
   );
   if (stale && deps.log) console.log(`[ladder] dropped ${stale} programs stored under an older contract`);
-  const ladder = new Ladder({ db: deps.db, provider: deps.provider, model: deps.provider.name, embedder: deps.embedder ?? null, jev: deps.jev ?? null, log: process.env.VITEST ? undefined : (m) => console.log(m) });
+  const ladder = new Ladder({ db: deps.db, provider, model: deps.provider.name, embedder, jev: deps.jev ?? null, log: process.env.VITEST ? undefined : (m) => console.log(m) });
   const router = deps.router === false ? undefined : new Router(ladder);
   // offers on the set and the bulk fill (§8.4 1f)
   const filler = new Filler({ db: deps.db, ladder, warm: !process.env.VITEST, log: process.env.VITEST ? undefined : (m) => console.log(m) });
@@ -181,15 +188,18 @@ export function createApp(deps: AppDeps): Hono {
   // the owner's routes (bulk fill, the pairing run) use the owner cookie (§4.5)
   setOwnerCheck((c) => isOwner(c, deps.auth));
   app.route('/api/admin/fill', fillRoutes(filler));
+  // the owner's cost meter: today, the last 7 days, by kind and the top worlds (llm/meter.ts)
+  app.use('/api/admin/costs', requireAuth(deps.auth));
+  app.get('/api/admin/costs', (c) => (isOwner(c, deps.auth) ? c.json(meter.summary()) : c.json({ error: 'owner only' }, 403)));
   // the pairing harness (§8.4 1f): owner only
   app.use('/api/admin/pairing', requireAuth(deps.auth));
-  app.route('/api/admin/pairing', pairingRoutes({ isOwner: (c) => isOwner(c, deps.auth), provider: deps.provider, model: deps.provider.name, resolve: ladderResolver(ladder), log: process.env.VITEST ? undefined : (m) => console.log(m) }));
+  app.route('/api/admin/pairing', pairingRoutes({ isOwner: (c) => isOwner(c, deps.auth), provider, model: deps.provider.name, resolve: ladderResolver(ladder), log: process.env.VITEST ? undefined : (m) => console.log(m) }));
   // talking to characters: a turn spends from the command budget (it is a command), suggestions from their own
   app.route(
     '/api/worlds',
     talkRoutes({
       vocab: deps.vocab,
-      provider: deps.provider,
+      provider,
       structures,
       models,
       ladder,
@@ -219,16 +229,18 @@ export function createApp(deps: AppDeps): Hono {
     '/api/worlds',
     commandRoutes({
       vocab: deps.vocab,
-      provider: deps.provider,
+      provider,
       structures,
       models,
       ladder,
       router,
       repair: deps.repair ?? false,
+      ...(deps.llmBudget ? { budget: deps.llmBudget } : {}),
       onCommand: (info) => {
         const tokensIn = info.usage?.tokensIn ?? 0;
         const tokensOut = info.usage?.tokensOut ?? 0;
-        deps.db.logCommand({ slug: info.slug, text: info.command, steps: info.steps, ms: info.ms, model: info.model, errors: info.errors, tokensIn, tokensOut, costUsd: costUsd(info.model, tokensIn, tokensOut) });
+        // the command's cost is every call it made: its stream, and rung-4 writes and repairs (llm/meter.ts)
+        deps.db.logCommand({ slug: info.slug, text: info.command, steps: info.steps, ms: info.ms, model: info.model, errors: info.errors, tokensIn, tokensOut, costUsd: info.llm?.costUsd ?? costUsd(info.model, tokensIn, tokensOut) });
         const rungs = info.calls?.length ? ` [${info.calls.map((x) => `${x.verb}: ${x.ok ? `rung ${x.rung}` : 'failed'} ${x.ms}ms`).join(', ')}]` : '';
         console.log(`[cmd] ${info.slug} "${info.command}" -> ${info.steps} steps in ${info.ms}ms (first ${Math.round(info.firstStepMs ?? -1)}ms, ${info.model}, ${tokensIn}+${tokensOut} tokens)${rungs}${info.errors.length ? ` (${info.errors.length} skipped: ${info.errors.join('; ').slice(0, 200)})` : ''}`);
         if (process.env.LLM_DEBUG === '1') console.log(`[raw] ${info.raw.slice(0, 3000)}`);

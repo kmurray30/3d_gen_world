@@ -17,6 +17,7 @@ import { CONTRACT } from '../../shared/program/schema';
 import { MAX_HISTORY, TalkRequestSchema, canTalk, cleanLines, fallbackLines, fillLines, type TalkSuggestions } from '../../shared/talk';
 import type { LlmProvider } from '../llm/provider';
 import type { Usage } from '../llm/usage';
+import { Budget, metered } from '../llm/meter';
 import { readJson, sayUser, saySystem, suggestSystem, suggestUser } from '../llm/talk-prompt';
 import { CommandValidator, type Validated } from '../llm/validate';
 import type { StructureResolver } from '../structures';
@@ -100,7 +101,7 @@ export function talkRoutes(deps: TalkDeps): Hono {
       .slice(0, 12)
       .map((x) => ({ id: x.id, word: x.word }));
 
-  app.post('/:slug/talk', async (c) => {
+  app.post('/:slug/talk', (c) => metered({ kind: 'talk', slug: c.req.param('slug'), cmd: `${c.req.param('slug')}:talk_${Date.now().toString(36)}`, budget: new Budget() }, async () => {
     const parsed = TalkRequestSchema.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) return c.json({ error: 'bad request', detail: parsed.error.issues[0]?.message }, 400);
     const body = parsed.data;
@@ -227,7 +228,7 @@ export function talkRoutes(deps: TalkDeps): Hono {
       await write({ t: 'done', steps, ...(reason ? { reason } : {}) }).catch(() => undefined);
       deps.onTalk?.({ slug, mode: 'say', word: e.word, line, steps, ms: Date.now() - started, model, errors, ...(usage ? { usage } : {}) });
     });
-  });
+  }));
 
   return app;
 }

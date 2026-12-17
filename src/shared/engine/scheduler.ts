@@ -80,6 +80,12 @@ export class Script {
   draws = 0;
   /** Bound steps this command has run (counted on the root, §3.9). */
   stepsRun = 0;
+  /** Things this command made: spawned, built or taken off (counted on the root, engine/budget.ts). */
+  made = 0;
+  /** The budget this command ran over, if any: the engine stops it at the end of the step (engine/budget.ts). */
+  over?: 'steps' | 'time' | 'spawns';
+  /** Who the command is mostly about: the first living thing it set doing something (says why when it stops). */
+  lead?: string;
   constructor(readonly id: string) {
     this.cause = { cmd: id };
   }
@@ -180,10 +186,10 @@ export class Scheduler {
     return s;
   }
 
-  /** Whether a command's script is still playing. Idle life and bump reactions never count: they never stop. */
+  /** Whether a command's script is still playing. Idle life, minds and bump reactions never count: they never stop. */
   get busy(): boolean {
     for (const s of this.scripts.values()) {
-      if (s.id.startsWith('idle_') || s.id.startsWith('rule_')) continue;
+      if (s.id.startsWith('idle_') || s.id.startsWith('rule_') || s.id.startsWith('mind_')) continue;
       if (!s.finished && (s.running.length || s.cursor < s.steps.length)) return true;
     }
     return false;

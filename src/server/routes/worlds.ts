@@ -30,6 +30,7 @@ const WorldBody = z.object({
     sky: z.enum(['dawn', 'day', 'sunset', 'night']).optional(),
     clock: z.number().nonnegative().optional(),
     agenda: z.array(z.record(z.string(), z.unknown())).max(48).optional(),
+    minds: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
   }),
 });
 

@@ -12,7 +12,9 @@ import type { Ladder } from '../gen/ladder';
 import type { Router } from '../gen/router';
 import type { ModelService } from '../gen/models';
 import type { Usage } from '../llm/usage';
-import { CONTRACT } from '../../shared/program/schema';
+import { CONTRACT, type Step2 } from '../../shared/program/schema';
+import { Budget, BudgetExceeded, metered } from '../llm/meter';
+import type { CompactWorld } from '../../shared/schema';
 
 export interface CommandInfo {
   slug: string;
@@ -28,6 +30,8 @@ export interface CommandInfo {
   firstStepMs?: number;
   /** How each call was resolved (§4.1). */
   calls?: NonNullable<Validated['calls']>;
+  /** Every LLM call the command made (its stream, rung-4 writes, repairs), against its budget (llm/meter.ts). */
+  llm?: { calls: number; tokens: number; costUsd: number };
 }
 
 export interface CommandDeps {
@@ -42,6 +46,8 @@ export interface CommandDeps {
   /** The command router (§4.1, decision 14): "subject verb object" without the LLM. */
   router?: Router;
   onCommand?: (info: CommandInfo) => void;
+  /** Each command's LLM budget (llm/meter.ts COMMAND_BUDGET by default). */
+  budget?: { calls: number; tokens: number; costUsd: number };
   /** Whether a `[repair]` command (a chain that failed part way, client/app/repair.ts) goes to the model. */
   repair?: boolean;
 }
@@ -50,6 +56,17 @@ const PING_MS = 15000;
 
 /** A repair command's text starts so (client/app/repair.ts). */
 export const isRepair = (command: string) => command.startsWith('[repair] ');
+
+/** What the actor says when a command's LLM budget runs out (llm/meter.ts). */
+export const BUDGET_LINE = "That's all I can think of for now.";
+
+/** Who a step is about, for a line when the budget stops the command: a call's self, else the thing it acts on, if
+ *  the world view has it and it is alive. */
+export function actorOf(step: Step2, context: CompactWorld): string | undefined {
+  const id = step.op === 'call' ? step.roles.self : step.op === 'par' ? step.do.map((x) => actorOf(x, context)).find(Boolean) : 'id' in step ? (step as { id?: string }).id : undefined;
+  const e = id ? context.entities.find((x) => x.id === id) : undefined;
+  return e && (e.kind === 'human' || e.kind === 'humanoid' || e.kind === 'animal') ? e.id : undefined;
+}
 
 /** NDJSON streaming routes: /command runs the model, /script runs a hand-written step list through the same pipeline. */
 export function commandRoutes(deps: CommandDeps): Hono {
@@ -77,8 +94,11 @@ export function commandRoutes(deps: CommandDeps): Hono {
     const { command, context } = body.data;
     const slug = c.req.param('slug');
     ndjsonHeaders(c);
-    return stream(c, async (s) => {
-      const started = Date.now();
+    const started = Date.now();
+    // every LLM call this command makes is counted on it, against its budget (llm/meter.ts)
+    const budget = new Budget(deps.budget);
+    const meter = { kind: isRepair(command) ? ('repair' as const) : ('command' as const), slug, cmd: `${slug}:${started.toString(36)}`, budget };
+    return stream(c, (s) => metered(meter, async () => {
       const t0 = performance.now();
       let firstStepMs: number | undefined;
       const controller = new AbortController();
@@ -116,8 +136,12 @@ export function commandRoutes(deps: CommandDeps): Hono {
         await sendModels(v, sentModels, write);
         for (const p of v.programs ?? []) await write({ t: 'program', hash: p.hash, body: p.body });
         await write({ t: 'step', step: v.step, ...(v.res ? { res: v.res } : {}) });
+        lead ??= actorOf(v.step, context);
         return ++steps >= MAX_STEPS;
       };
+      /** The command's lead actor, for the line said when its budget runs out. */
+      let lead: string | undefined;
+      let validator: CommandValidator | undefined;
       // a repair of a failed chain only when the server allows them
       const repair = isRepair(command);
       if (repair && !deps.repair) {
@@ -137,7 +161,7 @@ export function commandRoutes(deps: CommandDeps): Hono {
           await emit({ step: routed.step, errors: [], warns: [], programs: routed.programs, calls: [{ verb: routed.resolution.verb, rung: routed.resolution.rung, ms: Math.round(routed.ms * 10) / 10, ok: true }] });
         } else {
           await write({ t: 'meta', commandId: `${started.toString(36)}`, model, contract: CONTRACT });
-          const validator = new CommandValidator(deps.vocab, context, deps.structures, command, deps.models?.hook(slug, command), deps.ladder ? { ladder: deps.ladder, seed, emit: async (ev) => {
+          validator = new CommandValidator(deps.vocab, context, deps.structures, command, deps.models?.hook(slug, command), deps.ladder ? { ladder: deps.ladder, seed, emit: async (ev) => {
             if (ev.t === 'step') steps++;
             await write(ev);
           } } : undefined);
@@ -169,7 +193,8 @@ export function commandRoutes(deps: CommandDeps): Hono {
           }
         }
       } catch (err) {
-        if (controller.signal.aborted && !reason) reason = 'timeout';
+        if (err instanceof BudgetExceeded) reason = 'budget';
+        else if (controller.signal.aborted && !reason) reason = 'timeout';
         else if (!controller.signal.aborted) {
           reason = 'provider error';
           await write({ t: 'error', msg: `The model failed: ${(err as Error).message}` }).catch(() => undefined);
@@ -178,9 +203,17 @@ export function commandRoutes(deps: CommandDeps): Hono {
         clearInterval(ping);
         clearTimeout(timer);
       }
+      // over its LLM budget (a call refused, here or in a rung-4 write): it stops, and its actor says so
+      if (budget.exceeded) {
+        reason ??= 'budget';
+        errors.push(`LLM budget: ${budget.exceeded}`);
+        const say = { op: 'say', ...(lead ? { id: lead } : {}), text: BUDGET_LINE };
+        if (validator && steps < MAX_STEPS) await emit(await validator.handle(say)).catch(() => false);
+        else if (steps < MAX_STEPS) await write({ t: 'step', step: say as Step2 }).catch(() => undefined);
+      }
       await write({ t: 'done', steps, reason }).catch(() => undefined);
-      deps.onCommand?.({ slug, command, steps, ms: Date.now() - started, model, errors, raw, ...(usage ? { usage } : {}), ...(firstStepMs !== undefined ? { firstStepMs } : {}), ...(calls.length ? { calls } : {}) });
-    });
+      deps.onCommand?.({ slug, command, steps, ms: Date.now() - started, model, errors, raw, ...(usage ? { usage } : {}), ...(firstStepMs !== undefined ? { firstStepMs } : {}), ...(calls.length ? { calls } : {}), llm: { calls: budget.calls, tokens: budget.tokens, costUsd: budget.costUsd } });
+    }));
   });
 
   app.post('/:slug/script', async (c) => {

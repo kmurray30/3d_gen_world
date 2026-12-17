@@ -1,3 +1,4 @@
+import type { MindState } from '../mind/types';
 import type { Entity, GoalState, PlayerState, TimeOfDay, Vec3, World, WorldRules } from '../types';
 import { MAX_ENTITIES, WORLD_RADIUS, worldRadius } from '../types';
 import { figureOfEntity, parentAnchor, worldPos } from './transform';
@@ -55,6 +56,8 @@ export class WorldModel implements PoseHost {
   /** Actors' goals (agenda.ts), and the last goal number given. */
   agenda: GoalState[] = [];
   goalSeq = 0;
+  /** Living things' needs and homes (shared/mind), by id. */
+  minds = new Map<string, MindState>();
   /** Game rules (fire spread, the kernel); absent keys are on. */
   rules: WorldRules = {};
   /** The recipe and its baked heights; null = the flat meadow at y 0. */
@@ -356,6 +359,7 @@ export class WorldModel implements PoseHost {
       ...(Object.keys(this.rules).length ? { rules: { ...this.rules } } : {}),
       ...(this.clock !== 720 ? { clock: this.clock } : {}),
       ...(this.agenda.some((g) => g.state !== 'done') ? { agenda: this.agenda.filter((g) => g.state !== 'done').map(savedGoal) } : {}),
+      ...(this.minds.size ? { minds: Object.fromEntries([...this.minds].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([id, m]) => [id, structuredClone(m)])) } : {}),
     };
   }
 
@@ -364,6 +368,7 @@ export class WorldModel implements PoseHost {
     this.clock = world.clock ?? 720;
     this.agenda = (world.agenda ?? []).map(savedGoal);
     this.goalSeq = this.agenda.reduce((m, g) => Math.max(m, Number(g.id.slice(1)) || 0), 0);
+    this.minds = new Map(Object.entries(world.minds ?? {}).map(([id, m]) => [id, structuredClone(m)]));
   }
 
   /** Replace all state from a snapshot (undo/reset). */
