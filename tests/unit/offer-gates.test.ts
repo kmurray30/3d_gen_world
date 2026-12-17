@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
 import { labEngine, labThing, strictly } from '../../src/shared/engine/lab';
 import { queryOffers } from '../../src/shared/engine/offers';
-import { libraryResolver, pairingSentence, playTriple, setCast } from '../../src/server/gen/pairing';
+import { judgedVerb, libraryResolver, pairingSentence, playTriple, setCast } from '../../src/server/gen/pairing';
 import { FLY_WALK, WALK } from '../../src/shared/program/verbs-body';
 import { PULL_OPEN } from '../../src/shared/program/verbs-things';
 
@@ -167,6 +167,11 @@ describe('the harness: who acts, and how it is said', () => {
     expect(pairingSentence({ actor: 'butterfly', verb: 'run', target: 'tree', roles: { self: 'actor', target: 'target' } })).toBe('the butterfly flies over to the tree');
     expect(pairingSentence({ actor: 'duck', verb: 'sit', target: 'rock', roles: { self: 'actor', target: 'target' } })).toBe('the duck perches on the rock');
     expect(pairingSentence({ actor: 'cat', verb: 'roll', target: 'tennis ball', roles: { self: 'target' } })).toBe('the cat gives the tennis ball a nudge and sets it rolling');
+    // the judge is shown the verb the flier really does, so the verb, sentence and trace agree
+    expect(judgedVerb({ actor: 'butterfly', verb: 'walk', roles: { self: 'actor', target: 'target' } })).toBe('fly');
+    expect(judgedVerb({ actor: 'butterfly', verb: 'run', roles: { self: 'actor', target: 'target' } })).toBe('fly');
+    expect(judgedVerb({ actor: 'spider', verb: 'walk', roles: { self: 'actor', target: 'target' } })).toBe('walk');
+    expect(judgedVerb({ actor: 'butterfly', verb: 'sit', roles: { self: 'actor', target: 'target' } })).toBe('sit');
   });
 
   it('says what a control did: a button pressed in and let out, a switch flipped and its lamp lit', () => {

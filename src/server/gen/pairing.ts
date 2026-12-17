@@ -435,6 +435,12 @@ export function pairingSentence(t: Pick<Triple, 'actor' | 'verb' | 'target' | 'r
   return `${actor} does "${verb}" to ${target}`;
 }
 
+/** The verb the judge is shown: a flier's walk or run is a flight (verbs-body.ts FLY_WALK), so it is shown as fly,
+ *  matching the sentence and the trace. */
+export function judgedVerb(t: Pick<Triple, 'actor' | 'verb' | 'roles'>): string {
+  return t.roles.self === 'actor' && APPROACH[t.verb] && flies(t.actor) ? 'fly' : t.verb;
+}
+
 /** A thing's own verb the actor only starts, as said: % is the thing. */
 const SET_OFF: Record<string, string> = { roll: 'gives % a nudge and sets it rolling' };
 
@@ -533,7 +539,7 @@ export async function runPairing(o: PairingOptions): Promise<PairingReport> {
   let unanswered = 0;
   const ask = async (list: Case[]): Promise<Case[]> => {
     if (!o.provider.complete) throw new Error(`the provider ${o.provider.name} cannot judge (no complete())`);
-    const items: JudgeItem[] = list.map((c) => ({ id: c.i, actor: c.actor, verb: c.verb, target: c.target, what: pairingSentence(c), trace: c.play.trace }));
+    const items: JudgeItem[] = list.map((c) => ({ id: c.i, actor: c.actor, verb: judgedVerb(c), target: c.target, what: pairingSentence(c), trace: c.play.trace }));
     calls++;
     let text = '';
     try {
