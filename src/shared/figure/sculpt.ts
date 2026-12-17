@@ -76,7 +76,7 @@ function hexToLinear(hex: string): Vec3 {
 }
 
 /** The distance function of a part's solid in its own frame. */
-function partSdf(p: FigPart): Sdf {
+export function partSdf(p: FigPart): Sdf {
   const [w, h, d] = p.size;
   switch (p.shape) {
     case 'ball': {

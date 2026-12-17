@@ -150,12 +150,18 @@ export function cutOpenings(s: Structure): Structure {
           if (bi === hi || band.t !== 'prism' || band.lie || band.ghost || band.hidden) continue;
           if (Math.round(band.sides) !== Math.round(tower.sides) || Math.hypot(band.pos[0] - tower.pos[0], band.pos[2] - tower.pos[2]) > 0.05) continue;
           const top = band.pos[1] + band.h;
-          if (top <= found.yWorld[0] + 0.02 || band.pos[1] >= found.yWorld[1] - 0.02) continue;
-          const ymid = (Math.max(band.pos[1], found.yWorld[0]) + Math.min(top, found.yWorld[1])) / 2;
+          if (top <= tower.pos[1] || band.pos[1] >= tower.pos[1] + tower.h) continue;
+          // a band over the hole is cut with it; one above or below it is hollowed all the same, or it would
+          // stand inside the hollow tower as a solid disc (a floor at a random height)
+          const over = !(top <= found.yWorld[0] + 0.02 || band.pos[1] >= found.yWorld[1] - 0.02);
+          // (a plinth at the foot stays solid: it is the floor)
+          if (!over && band.pos[1] <= tower.pos[1] + 0.05) continue;
+          const ymid = over ? (Math.max(band.pos[1], found.yWorld[0]) + Math.min(top, found.yWorld[1])) / 2 : band.pos[1] + band.h / 2;
           const gap = radiusAt(band, ymid - band.pos[1]) - radiusAt(tower, ymid - tower.pos[1]);
           if (gap < -0.05 || gap > 0.3) continue;
           const b = mine(bi) as PrismPart;
           b.hole ??= r3(Math.max(0.3, b.r - gap - TOWER_WALL * 0.6));
+          if (!over) continue;
           const y0 = Math.max(0, found.yWorld[0] - b.pos[1]);
           const y1 = Math.min(b.h, found.yWorld[1] - b.pos[1]);
           b.openings = [...(b.openings ?? []), { side: found.side, at: found.open.at, w: found.open.w, y: r3(y0), h: r3(y1 - y0) }];

@@ -16,7 +16,7 @@ the rule is known but no sweep checks it yet. Add a row for every new piece of f
 | 9 | An evil (mean but funny) option exists wherever one is sensible, fitting the thing and where it is looked at, adults only for the rude ones; typed pranks run the same prank and are never refused. | evil button requests; smack only on the behind | tests/unit/mischief.test.ts, tests/unit/mischief-anim.test.ts |
 | 10 | Destruction is lasting: the dead stay dead, cut-off pieces stay off; nothing silently undoes a consequence. | decapitated people walking and getting their heads back | tests/unit/death.test.ts |
 | 11 | A sentence is carried out in full, implied steps included (pick up the arm before swinging it). | chain of actions question | tests/unit/chains*.test.ts |
-| 12 | Solid things are solid: closed things and buildings have defined interiors, never hollow shells. | microwave is hollow | not yet (in progress) |
+| 12 | Solid things are solid: closed things and buildings have defined interiors, never hollow shells. | microwave is hollow | tests/unit/solid.test.ts (audit: tests/unit/solid-audit.ts) |
 | 13 | Fire is physical: a flame held close enough, long enough, lights what burns; heat spreads, but not so readily that the world goes up by accident. | candle should light things | not yet (in progress) |
 | 14 | Liquids are physical: containers fill at a source, carry it, pour it out; water puts fires out. | watering can | not yet (in progress) |
 | 15 | Things react to what is done to them by what they are made of, and the result lasts: a phone in a microwave sparks, chars and stops working. | phone in the microwave | not yet (in progress) |
