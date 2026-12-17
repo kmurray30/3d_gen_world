@@ -1,13 +1,15 @@
 /**
  * Where the eye is. First person sits in the player's head; third person orbits behind the avatar at one of a few
- * preset angles (behind, high, bird, top); the free camera detaches and flies on its own while the avatar waits.
+ * preset angles (behind, high, bird, top). The view button toggles the two; the free camera (tests and screenshots
+ * only) detaches and flies on its own while the avatar waits.
  */
 import type { PlayerState, Vec3 } from '../../shared/types';
 import { PLAYER_EYE_HEIGHT, WORLD_RADIUS } from '../../shared/types';
 import { DEG, clamp, lerp } from '../../shared/engine/math';
 
 export type ViewMode = 'first' | 'third' | 'free';
-export const VIEW_MODES: ViewMode[] = ['first', 'third', 'free'];
+/** What the view button (V) toggles between: the free camera is for tests and screenshots (`teleport`). */
+export const VIEW_MODES: ViewMode[] = ['first', 'third'];
 
 export interface AnglePreset {
   name: string;
@@ -42,6 +44,10 @@ const FLY_FAST = 18;
 const MIN_Y = 0.35;
 const PITCH_LIMIT_FIRST = 70 * DEG;
 const ORBIT_SMOOTH = 10;
+/** Seconds a glide takes (eased in and out, never past where it goes). */
+const GLIDE_S = 0.45;
+/** Glides longer than this (metres) jump instead. */
+const GLIDE_MAX = 30;
 
 export class CameraRig {
   mode: ViewMode = 'first';
@@ -56,11 +62,17 @@ export class CameraRig {
   /** The free camera's own state, kept between visits. */
   private readonly free: CameraPose = { pos: [0, 3, 6], yaw: 0, pitch: -0.3 };
   private dist = ANGLES[1].dist;
-  /** First person: how far the eye still is from the player's head, easing away (after a ride in their body,
-   *  app/ride-cam.ts, the view glides back to the head instead of jumping there). */
+  /** How far the eye (first person) or what it orbits (third) still is from where it should be, easing away: the
+   *  player put on a seat or a ride, or off it, glides there instead of jumping (`glide`). */
   private settle: Vec3 = [0, 0, 0];
-  /** First person: a pitch the view tilts back to by itself (after a ride that tilted it to see a hand), until
-   *  the player looks up or down. */
+  /** Seconds into the glide that eases `settle` away. */
+  private glideT = GLIDE_S;
+  /** Where the eye or what it orbits was last drawn, and whether the next update glides from there. */
+  private shown: Vec3 | null = null;
+  private gliding = false;
+  /** First person: where the eye is instead of the player's head (seated: app/body-eye.ts), or null. */
+  eye: Vec3 | null = null;
+  /** First person: a pitch the view tilts back to by itself, until the player looks up or down. */
   pitchBack: number | null = null;
   private down = ANGLES[1].down * DEG;
 
@@ -96,10 +108,27 @@ export class CameraRig {
     this.mode = mode;
   }
 
-  /** First person: the eye is at `from` now, and eases back to the player's head from there. */
-  settleFrom(from: Vec3, player: PlayerState): void {
-    this.settle = [from[0] - player.pos[0], from[1] - player.pos[1] - PLAYER_EYE_HEIGHT, from[2] - player.pos[2]];
-    if (Math.hypot(...this.settle) > 3) this.settle = [0, 0, 0];
+  /** The player was just put somewhere (onto a seat, off it): the next update glides the view there from where it
+   *  was drawn (in about GLIDE_S, easing in, never past it). */
+  glide(): void {
+    this.gliding = true;
+  }
+
+  /** Ease what the view follows (`to`) on from where it was drawn when a glide was asked for; returns where it is
+   *  drawn now. */
+  private follow(to: Vec3, dt: number): Vec3 {
+    if (this.gliding && this.shown) {
+      const d: Vec3 = [this.shown[0] - to[0], this.shown[1] - to[1], this.shown[2] - to[2]];
+      // a teleport far off (a new world, an undo across the map) goes at once
+      this.settle = Math.hypot(...d) < GLIDE_MAX ? d : [0, 0, 0];
+      this.glideT = 0;
+    }
+    this.gliding = false;
+    this.glideT = Math.min(GLIDE_S, this.glideT + dt);
+    const k = this.glideT / GLIDE_S;
+    const left = 1 - k * k * (3 - 2 * k);
+    this.shown = [to[0] + this.settle[0] * left, to[1] + this.settle[1] * left, to[2] + this.settle[2] * left];
+    return this.shown;
   }
 
   /** Put the free camera somewhere (tests and screenshots): switches to free mode. */
@@ -111,7 +140,7 @@ export class CameraRig {
   }
 
   cycleMode(player: PlayerState): ViewMode {
-    const next = VIEW_MODES[(VIEW_MODES.indexOf(this.mode) + 1) % VIEW_MODES.length];
+    const next = this.mode === 'first' ? 'third' : 'first';
     this.setMode(next, player);
     return next;
   }
@@ -145,9 +174,7 @@ export class CameraRig {
           if (Math.abs(this.pitchBack - player.pitch) < 0.002) this.pitchBack = null;
         }
       }
-      const k = Math.exp(-dt * 8);
-      this.settle = this.settle.map((v) => (Math.abs(v * k) < 1e-3 ? 0 : v * k)) as Vec3;
-      p.pos = [player.pos[0] + this.settle[0], player.pos[1] + PLAYER_EYE_HEIGHT + this.settle[1], player.pos[2] + this.settle[2]];
+      p.pos = this.follow(this.eye ?? [player.pos[0], player.pos[1] + PLAYER_EYE_HEIGHT, player.pos[2]], dt);
       p.yaw = player.yaw;
       p.pitch = player.pitch;
       return p;
@@ -163,7 +190,7 @@ export class CameraRig {
           }
         }
       }
-      const target: Vec3 = [player.pos[0], player.pos[1] + 1.25, player.pos[2]];
+      const target = this.follow([player.pos[0], player.pos[1] + 1.25, player.pos[2]], dt);
       const want = ANGLES[this.angle].dist;
       this.dist = lerp(this.dist, want, Math.min(1, dt * ORBIT_SMOOTH));
       const yaw = player.yaw;
@@ -179,6 +206,7 @@ export class CameraRig {
       return p;
     }
     // free flight
+    this.shown = null;
     const f = this.free;
     f.yaw -= look[0] * lookSens;
     f.pitch = clamp(f.pitch - look[1] * lookSens, -89 * DEG, 89 * DEG);
@@ -229,7 +257,7 @@ export function loadViewSettings(): ViewSettings {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const v = JSON.parse(raw) as Partial<ViewSettings>;
-      return { mode: VIEW_MODES.includes(v.mode as ViewMode) ? (v.mode as ViewMode) : 'first', angle: clamp(Number(v.angle ?? 1), 0, ANGLES.length - 1) | 0, fade: v.fade !== false, look: LOOKS.includes(v.look as LookSetting) ? (v.look as LookSetting) : 'sprites' };
+      return { mode: v.mode === 'free' ? 'third' : VIEW_MODES.includes(v.mode as ViewMode) ? (v.mode as ViewMode) : 'first', angle: clamp(Number(v.angle ?? 1), 0, ANGLES.length - 1) | 0, fade: v.fade !== false, look: LOOKS.includes(v.look as LookSetting) ? (v.look as LookSetting) : 'sprites' };
     }
   } catch {
     /* ignore */

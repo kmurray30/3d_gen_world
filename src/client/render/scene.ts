@@ -1,9 +1,11 @@
 import { clipForGesture } from '../../shared/figure/anim';
-import { anchorWorld, restFacing } from '../../shared/figure/pose';
+import { anchorWorld, bindPoseHost, restFacing, type IkHold } from '../../shared/figure/pose';
 import { anchorByName, authorSocket } from '../../shared/figure/anchors';
 import * as THREE from 'three';
 import type { Entity, PlayerState, SpriteRef, Vec3 } from '../../shared/types';
-import { worldPos } from '../../shared/engine/transform';
+import { anchorOffset, figureOfEntity, worldPos } from '../../shared/engine/transform';
+import { carryPose } from '../../shared/engine/ik';
+import { itemExtents } from '../../shared/program/rel';
 import type { WorldModel } from '../../shared/engine/world';
 import { SpriteView, origamiKind, type GroundView, type LifeInput } from './sprites';
 import { RigStore, paintedAt, type PuppetAsset } from './rig-cut';
@@ -26,7 +28,7 @@ import { sculptFor, sculptFrame, sculptPending } from './figure/cel';
 import { Interiors } from './interiors';
 import { FirstPersonArms } from './first-person';
 import { figureFor } from '../../shared/figure/items';
-import { PLAYER_BODY } from '../../shared/engine/body';
+import { PLAYER_BODY, bodyEye } from '../../shared/engine/body';
 
 /** How things with a code-drawn figure are shown: the original sprite, layered paper, folded origami, or 3D. */
 export type Look = 'sprites' | 'paper' | 'origami' | 'toon' | 'cel';
@@ -45,6 +47,9 @@ const LOAD_SECONDS = 4;
 const SETTLE_SECONDS = 1.5;
 /** Quick frames in a row (a second or two) before the pixel ratio steps back up. */
 const UP_AFTER = 90;
+
+/** First person in the player's body: how far ahead of the eye its arms are drawn (metres). */
+const ARMS_AHEAD = 0.3;
 
 export class SceneView {
   readonly renderer: THREE.WebGLRenderer;
@@ -118,6 +123,8 @@ export class SceneView {
   private avatarPhase = 0;
   /** The avatar's paper turn: 1 facing left as drawn, -1 mirrored to face right, in between mid-turn. */
   private avatarTurn = 1;
+  /** The third-person avatar's arms round what the player carries (`carryPose`, as a carrier's), by the thing. */
+  private avatarHold: { id: string; word: string; hold: IkHold; both: boolean } | null = null;
   private lastCam: CameraPose = { pos: [0, 1.6, 0], yaw: 0, pitch: 0 };
   readonly sky: SkyView;
   private readonly haloTex = haloTexture();
@@ -584,11 +591,45 @@ export class SceneView {
       const shown: Entity = { ...e, yaw: (cam.yaw * 180) / Math.PI };
       // the player walks by themselves (not by the engine), so the model is always free to walk and turn
       this.avatarFigure.walk = 'face';
+      // what they carry is in their hands, the arms held round it as a carrier's
+      const held = this.holdPose(fig, player);
+      if (held) bindPoseHost(shown, { get: () => undefined, transient: { get: (id) => (id === 'player' ? { ik: held.hold } : undefined) }, figureOf: () => fig });
       this.avatarFigure.update(shown, [player.pos[0], player.pos[1], player.pos[2]], cam.yaw, cam.pitch, e.flip, 1, dt, null, this.groundView);
+      if (held) this.drawHeld(held, shown, player, cam);
       return;
     }
     if (this.avatarFigure) this.avatarFigure.root.visible = false;
     this.avatar.update(e, pos, cam.yaw, this.textures, this.resolveFlip(e, pos, new Map(), camState), sq, null, this.groundView, { dt, time: this.clock, talking: false, look: null });
+  }
+
+  /** The avatar's arms for what the player carries now (made once per thing), or null when they carry nothing. */
+  private holdPose(fig: NonNullable<ReturnType<typeof figureFor>>, player: PlayerState): NonNullable<typeof this.avatarHold> | null {
+    const id = player.held;
+    const item = id ? this.labelModel?.get(id) : undefined;
+    if (!id || !item) return (this.avatarHold = null);
+    const h = this.avatarHold;
+    if (h && h.id === id && h.word === item.word) return h;
+    const [w, , d] = itemExtents(item);
+    const k = (this.avatarEntity?.heightM ?? fig.heightM) / fig.heightM;
+    const c = carryPose(fig, Math.max(w, d) / k, Math.min(w, d) / k, item.massClass === 'heavy');
+    this.avatarHold = c ? { id, word: item.word, hold: { pose: c.pose, w: 1 }, both: c.both } : null;
+    return this.avatarHold;
+  }
+
+  /** Draw what the player carries in the avatar's hands (both arms: against the chest), facing the way it does. */
+  private drawHeld(h: NonNullable<typeof this.avatarHold>, shown: Entity, player: PlayerState, cam: CameraPose): void {
+    const item = this.labelModel?.get(h.id);
+    const fv = this.figures.get(h.id);
+    if (!item || !fv || !this.avatarFigure) return;
+    const facing = this.avatarFigure.shownFacing ?? shown.yaw ?? 0;
+    const posed: Entity = { ...shown, yaw: facing };
+    bindPoseHost(posed, { get: () => undefined, transient: { get: (id) => (id === 'player' ? { ik: h.hold } : undefined) }, figureOf: () => figureFor(posed.word) });
+    const ifig = figureOfEntity(item);
+    const turned: Entity = { ...item, parent: undefined, yaw: ifig?.view === 'side' ? facing + 90 : facing };
+    const o = anchorOffset(posed, h.both ? '@chest' : '@handR', undefined, turned);
+    fv.heldFacing = facing;
+    fv.snapFacing = true;
+    fv.update(turned, [player.pos[0] + o[0], player.pos[1] + o[1], player.pos[2] + o[2]], cam.yaw, cam.pitch, item.flip, 1, 0, null, this.groundView);
   }
 
   /** A poke or a command made this thing react: code-drawn figures play a reaction clip. */
@@ -666,6 +707,15 @@ export class SceneView {
     const at = body && this.labelModel ? this.labelModel.renderPos(body) : null;
     const fig = body ? figureFor(body.word) : null;
     const facing = body ? (this.figures.get(PLAYER_BODY)?.shownFacing ?? (fig ? restFacing(body, fig) : (body.yaw ?? 0))) : 0;
+    // the eye is the camera: the arms hang from the body as seen from where its eyes are (a body shorter or taller
+    // than the eye height, or stooping, still has its hands where the view expects them), brought a little forward
+    // as any game's are, so a hand held out toward what they do comes into the view
+    if (body && at) {
+      const eye = bodyEye(body, at);
+      at[0] += cam.pos[0] - eye[0] - Math.sin(cam.yaw) * ARMS_AHEAD;
+      at[1] += cam.pos[1] - eye[1];
+      at[2] += cam.pos[2] - eye[2] - Math.cos(cam.yaw) * ARMS_AHEAD;
+    }
     this.arms.update(body ?? this.avatarEntity, this.look, show, moving, cam, dt, body && at ? { at, facing } : null);
   }
 

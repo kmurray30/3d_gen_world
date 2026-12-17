@@ -4,7 +4,7 @@ export interface HudHandlers {
   onReset?: () => void;
   onShare?: () => void;
   onWorlds?: () => void;
-  /** View toolbar: cycle first/third/free, cycle the camera angle, toggle wall fading. */
+  /** View toolbar: toggle first/third person, cycle the camera angle, toggle wall fading. */
   onView?: () => void;
   onAngle?: () => void;
   onWalls?: () => void;
@@ -58,7 +58,7 @@ export class Hud {
         </div>
       </div>
       <div class="viewbar">
-        <button type="button" data-view="view" title="Switch between first person, third person and a free camera (V)"><span class="k">View</span><span class="v"></span></button>
+        <button type="button" data-view="view" title="Switch between first person and third person (V)"><span class="k">View</span><span class="v"></span></button>
         <button type="button" data-view="angle" title="Cycle the camera angle: behind, high, bird, top (R)"><span class="k">Angle</span><span class="v"></span></button>
         <button type="button" data-view="walls" title="Fade walls that hide you (B)"><span class="k">Walls</span><span class="v"></span></button>
         <button type="button" data-view="look" title="How code-drawn things look: the original sprites, paper cutouts, origami, 3D or sculpted cel models (L)"><span class="k">Look</span><span class="v"></span></button>
