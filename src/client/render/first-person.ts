@@ -1,12 +1,11 @@
 import * as THREE from 'three';
-import type { Entity, PartPose, Vec3 } from '../../shared/types';
+import type { Entity, Vec3 } from '../../shared/types';
 import type { Figure } from '../../shared/figure/types';
 import { figureFor, registerFigure } from '../../shared/figure/items';
-import { framesOf } from '../../shared/figure/pose';
-import { apply, mul, toEuler, transpose } from '../../shared/figure/math';
 import type { CameraPose } from '../app/camera';
 import { FigureView } from './figure/view';
-import { ARM_SWAY, armStance, armsFigure, hasArms, stanceHold } from './figure/arm-stance';
+import { ARM_SWAY, armStance, armsFigure, hasArms, stanceHold, type ArmStance } from '../../shared/figure/arm-stance';
+import { ArmsViewmodel, type Side } from '../../shared/engine/viewmodel';
 
 /** Their outlines a fifth as thick as the figure's own: about 3 pixels a hand's breadth from the eye. */
 const INK = 0.2;
@@ -19,15 +18,15 @@ const INK = 0.2;
 export const SETTLE = 0.2;
 
 /**
- * First person: the player's own arms, and whatever their hands hold, at the bottom of the view like any game's.
- * The avatar's arms as a figure of their own (arm-stance.ts), in the ready stance and playing no animation, ride
- * the camera in a little scene of their own that is drawn over the world after the world's depth is cleared, so a
- * hand never goes into a wall. `rig` turns and places the figure for the stance; `bob` sways it as the player walks
- * and lags it a little as they turn (by ARM_SWAY); `holder` follows the camera exactly.
- *
- * In the body a command moves (engine/body.ts) the arms are its arms instead: each part turned as the body's is
- * (its reach, its walk, its seat: `mirrorPose`), standing where the body stands and drawn among the world (not over
- * it), so a hand that reaches for the cheese goes out to the cheese and takes it, as seen from the body's eyes.
+ * First person: the player's own arms, and whatever their hands hold, as a viewmodel (engine/viewmodel.ts, the one
+ * model for every moment, with a body or without): the avatar's arms as a figure of their own (arm-stance.ts) at a
+ * fixed size and place in the camera's space, each hand at the spot the viewmodel works out (an empty hand at rest
+ * down out of sight, a hand that holds something low at its side, a hand that does something up in the view),
+ * moving there smoothly by IK. They ride the camera in a little scene of their own drawn over the world after its
+ * depth is cleared, as any game's viewmodel is: they never reach further than an arm's length ahead of the eye, so
+ * nothing in the world is in front of them, and a hand never goes into a wall. `rig` turns and places the figure
+ * for the stance; `bob` sways it as the player walks and lags it a little as they turn (by ARM_SWAY); `holder`
+ * follows the camera exactly.
  */
 export class FirstPersonArms {
   private readonly scene = new THREE.Scene();
@@ -49,14 +48,14 @@ export class FirstPersonArms {
   /** The screen shape and field of view at the last update, and how long (seconds) the screen has kept them. */
   private shape = '';
   private steady = 0;
-  private stancePose: Entity['pose'] = {};
+  private stance: ArmStance | null = null;
+  /** Where the hands are and are going (engine/viewmodel.ts). */
+  private readonly vm = new ArmsViewmodel();
   private clock = 0;
   private phase = 0;
   private walk = 0;
   private sway = 0;
   private lastYaw: number | null = null;
-  /** Drawn as the body's own arms, where they are (see the class note), rather than in the stance. */
-  private inBody = false;
 
   /** `camera`: the world's, which the arms ride; `lights`: copies of the world's lights on the 3D figures, so the
    *  arms are lit like the rest of the avatar. */
@@ -74,9 +73,10 @@ export class FirstPersonArms {
 
   /**
    * Show the arms of `avatar` (when `show`, and it has a person's arms) in the look of the world (the paper and the
-   * sprites looks use folded paper), swaying with the walk while `moving`.
+   * sprites looks use folded paper), swaying with the walk while `moving`. `acting`: what the player's body's hands
+   * do (`actingHands`); `held`: what the hands hold, and whether in both.
    */
-  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, dt: number, body: { at: Vec3; facing: number } | null = null, held: { item: Entity; both: boolean } | null = null): void {
+  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, dt: number, acting: Partial<Record<Side, Vec3>> = {}, held: { item: Entity; both: boolean } | null = null): void {
     // the screen's shape is watched while the arms are hidden too, so they come back in the stance for it
     const shape = `${this.camera.aspect}|${this.camera.fov}`;
     this.steady = shape === this.shape ? this.steady + dt : 0;
@@ -85,6 +85,7 @@ export class FirstPersonArms {
     if (!avatar || !person || !hasArms(person)) {
       this.holder.visible = false;
       this.lastYaw = null;
+      this.vm.reset();
       this.hold(null, '', 0);
       return;
     }
@@ -107,42 +108,23 @@ export class FirstPersonArms {
       this.rig.add(this.view.root);
       this.stanceFor = '';
     }
-    if (body) {
-      // the body's arms as it holds them, at its feet point, turned the way it is drawn facing
-      this.inBody = true;
-      this.stanceFor = '';
-      this.holder.position.set(body.at[0], body.at[1], body.at[2]);
-      this.holder.rotation.set(0, (body.facing * Math.PI) / 180, 0);
-      this.bob.position.set(0, 0, 0);
-      this.rig.position.set(0, 0, 0);
-      this.rig.rotation.set(0, 0, 0);
-      this.rig.scale.setScalar(1);
-      const e: Entity = { ...avatar, id: 'player-arms', word: fig.key, pose: mirrorPose(avatar, person, fig), state: {}, sim: undefined, yaw: 0, flip: false, hidden: false, alpha: 1 };
-      this.view.camDistance = 0;
-      this.view.priority = 0;
-      this.view.update(e, [0, 0, 0], cam.yaw, cam.pitch, false, 1, dt, null);
-      this.lastYaw = null;
-      this.holder.visible = true;
-      // what the body holds is in the world, in its hand
-      this.hold(null, style, dt);
-      return;
-    }
-    this.inBody = false;
     // the stance for the screen's exact shape and field of view: at once when there is none, else once a new shape
     // has held for SETTLE (see there)
     if (shape !== this.stanceFor && (!this.stanceFor || this.steady >= SETTLE)) {
       this.stanceFor = shape;
       const stance = armStance(person, { aspect: this.camera.aspect, fov: this.camera.fov, near: this.camera.near });
-      this.stancePose = stance.pose;
+      this.stance = stance;
       this.rig.scale.setScalar(stance.scale);
       this.stanceScale = stance.scale;
       this.rig.rotation.set(0, Math.PI, 0);
       this.rig.position.set(...stance.at);
     }
-    // the arms stand exactly in the stance at the rig's origin (with no state of their own, so their movers start
-    // as the stance was checked with): the sway is ours
+    // each hand where the viewmodel has it now, at the rig's origin (with no state of their own, so their movers
+    // start as the stance was checked with): the sway is ours
     // (and without the avatar's meters: a melt or shrink would squash them toward a base at the rig's origin)
-    const e: Entity = { ...avatar, id: 'player-arms', word: fig.key, pose: this.stancePose, state: {}, sim: undefined, yaw: 0, flip: false, scale: 1, hidden: false, alpha: 1 };
+    const view = { aspect: this.camera.aspect, fov: this.camera.fov, near: this.camera.near };
+    const now = this.vm.step(this.stance!, view, acting, { R: !!held, L: !!held?.both }, dt);
+    const e: Entity = { ...avatar, id: 'player-arms', word: fig.key, pose: now.pose, state: {}, sim: undefined, yaw: 0, flip: false, scale: 1, hidden: false, alpha: 1 };
     this.view.camDistance = 0;
     this.view.priority = 0;
     this.view.update(e, [0, 0, 0], cam.yaw, cam.pitch, false, 1, dt, null);
@@ -199,8 +181,7 @@ export class FirstPersonArms {
    * thousands of corners by their bones, milliseconds of work: fine for a click, too slow to do every frame.
    */
   covers(ndcX: number, ndcY: number): boolean {
-    // the body's arms are among the world, so a click there is on what they reach for
-    if (!this.holder.visible || this.inBody) return false;
+    if (!this.holder.visible) return false;
     this.ride();
     this.scene.updateMatrixWorld();
     this.ray.setFromCamera(new THREE.Vector2(ndcX, ndcY), this.camera);
@@ -217,45 +198,21 @@ export class FirstPersonArms {
   /** Draw the arms over what is already drawn, riding the camera exactly (its shake included). */
   render(renderer: THREE.WebGLRenderer, fog: THREE.Scene['fog']): void {
     if (!this.holder.visible) return;
-    if (!this.inBody) this.ride();
+    this.ride();
     this.scene.fog = fog;
     const auto = renderer.autoClear;
     renderer.autoClear = false;
-    // over everything, the body's arms too: a hand that reaches for something touches it, and a touch lands a
-    // little inside (a hip, a shoulder: the anchor is in the body), so drawn among the world it would vanish into
-    // what it reaches for, and the player would see only the other's reaction and never their own act
+    // over everything: they are never more than an arm's length ahead of the eye (engine/viewmodel.ts ACT_BOX)
     renderer.clearDepth();
     renderer.render(this.scene, this.camera);
     renderer.autoClear = auto;
   }
 
-  /** Bring the arms to where the camera is now (in the stance; the body's arms stand where the body does). */
+  /** Bring the arms to where the camera is now. */
   private ride(): void {
     this.holder.position.copy(this.camera.position);
     this.holder.quaternion.copy(this.camera.quaternion);
   }
-}
-
-/**
- * The part poses that turn the arms figure's parts (armsFigure: the arms re-hung from the shoulders, in a pose of
- * their own) to exactly where the body's are as the engine poses it now (its reach, its clip, its seat): each part's
- * turn from its parent, and its place on it, made the body's. Solving the arms with them gives the body's arm frames.
- */
-export function mirrorPose(body: Entity, person: Figure, arms: Figure): Record<string, PartPose> {
-  const frames = framesOf(body, person);
-  const out: Record<string, PartPose> = {};
-  for (const p of arms.parts) {
-    const f = frames.get(p.name);
-    if (!f) continue;
-    const pf = p.parent ? frames.get(p.parent) : undefined;
-    const inv = pf ? transpose(pf.R) : null;
-    const R = inv ? mul(inv, f.R) : f.R;
-    const T = inv && pf ? apply(inv, [f.T[0] - pf.T[0], f.T[1] - pf.T[1], f.T[2] - pf.T[2]]) : f.T;
-    const e = toEuler(R);
-    const rot = p.rot ?? [0, 0, 0];
-    out[p.name] = { r: [e[0] - rot[0], e[1] - rot[1], e[2] - rot[2]], t: [T[0] - p.at[0], T[1] - p.at[1], T[2] - p.at[2]] };
-  }
-  return out;
 }
 
 /**

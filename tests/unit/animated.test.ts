@@ -8,8 +8,7 @@
  * the view (FirstPerson in scripts/lib/animated.ts).
  */
 import { describe, expect, it } from 'vitest';
-import { PHONE_LENS, PROBES, auditButtons, auditClicks, auditOffers, demoTargets, type Row } from '../../scripts/lib/animated';
-import { ARMS_AHEAD, busyHands, firstPersonAt, gestureBody, handsIntoView, onScreen, type ViewLens } from '../../src/shared/engine/body';
+import { PROBES, auditButtons, auditClicks, auditOffers, demoTargets, type Row } from '../../scripts/lib/animated';
 import { SET_WORDS } from '../../src/server/gen/subjects';
 import type { Step2 } from '../../src/shared/program/schema';
 import { settle, thing, world } from './program-helpers';
@@ -78,29 +77,5 @@ describe("the player's own act in first person (body.ts)", () => {
     const rows = auditButtons({ probes: [], targets: [woman], slots: ['evil'] }).filter((r) => r.what.startsWith('evil (behind)'));
     expect(rows.map((r) => r.what)).toEqual(['evil (behind): Smack her ass']);
     expect(rows[0].fp).toBe('SEEN');
-  });
-
-  it('a gesture of the body poses its arms (the world only keeps its time), and a busy hand is brought into view', () => {
-    const e = world(thing('m', 'man'));
-    const s = e.open(undefined, 'point');
-    e.append(s, { op: 'anim', id: 'm', name: 'point' });
-    e.seal(s);
-    for (let i = 0; i < 12; i++) e.step();
-    const m = e.world.get('m')!;
-    const at = e.world.renderPos(m);
-    expect(busyHands(m, at)).toEqual([]);
-    const acting = gestureBody(m);
-    expect(acting).not.toBe(m);
-    expect(busyHands(acting, at).length).toBeGreaterThan(0);
-    // looking straight ahead from a man's eye: a hand held low at the hip is brought up into the view, and to its middle
-    const lens: ViewLens = { pos: [at[0], 1.6, at[2]], yaw: Math.PI, pitch: 0, ...PHONE_LENS };
-    const low: [number, number, number] = [at[0] + 0.4, 0.8, at[2] + 0.5];
-    const by = handsIntoView([low], lens);
-    const q = onScreen([low[0] + by[0], low[1] + by[1], low[2] + by[2]], lens)!;
-    expect(Math.abs(q[0])).toBeLessThan(0.2);
-    expect(q[1]).toBeGreaterThan(-0.7);
-    expect(onScreen(low, lens)![1]).toBeLessThan(-0.9);
-    // and the arms drawn for it keep their hands where they hang when the body does nothing
-    expect(firstPersonAt(m, at, lens, ARMS_AHEAD, false)).toEqual(firstPersonAt(m, at, lens, ARMS_AHEAD, true));
   });
 });

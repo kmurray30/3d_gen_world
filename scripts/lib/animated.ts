@@ -20,9 +20,9 @@ import { demoWorld } from '../../src/shared/demo-world';
 import { withSetups } from '../../src/shared/engine/setups';
 import { Engine, STEP_S, type EngineEvent } from '../../src/shared/engine/index';
 import { planActions, runAction, type ActionSlot, type PlannedAction } from '../../src/shared/engine/player-actions';
-import { ARMS_AHEAD, PLAYER_BODY, busyHands, firstPersonAt, gestureBody, onScreen, type ViewLens } from '../../src/shared/engine/body';
-import { poseStateOf } from '../../src/shared/figure/pose';
-import { PLAYER_EYE_HEIGHT } from '../../src/shared/types';
+import { PLAYER_BODY } from '../../src/shared/engine/body';
+import { ArmsViewmodel, actingHands, carryFor, heldNow } from '../../src/shared/engine/viewmodel';
+import { armStance, type ArmStance } from '../../src/shared/figure/arm-stance';
 import { movers } from '../../src/shared/structure/joints';
 import { footprintRadius } from '../../src/shared/engine/sizing';
 import { figureOfEntity } from '../../src/shared/engine/transform';
@@ -43,7 +43,12 @@ export type Verdict = 'ANIMATED' | 'ONLY-TALK' | 'ONLY-STATE' | 'NOTHING';
  */
 export type FirstPerson = 'SEEN' | 'VIEW' | 'UNSEEN' | '-';
 /** A phone held upright, as the first-person view sees through it (fov in degrees, vertical). */
-export const PHONE_LENS = { fov: 80, aspect: 390 / 664 };
+export const PHONE_LENS = { fov: 80, aspect: 390 / 664, near: 0.05 };
+let phoneStance: ArmStance | null = null;
+/** The first-person arms' stance on the phone, for the man the player is in the demo. */
+function stanceOnPhone(): ArmStance {
+  return (phoneStance ??= armStance(getFigure('man')!, PHONE_LENS));
+}
 /** How far inside the view's edges a hand must be drawn to count as seen (a share of the half width / height). */
 const SEEN_WITHIN = 0.95;
 
@@ -198,22 +203,25 @@ export class Watch {
       this.last.set(x.id, l);
     }
   }
-  /** Where the player's body's busy hands are drawn in first person now (as scene.ts draws them), and if in view. */
+  /** The first-person arms on the phone, as the client draws them (engine/viewmodel.ts). */
+  private readonly vm = new ArmsViewmodel();
+  /** Whether a hand of the first-person arms that does something is drawn in the view now (as the client draws them). */
   private firstPerson(): void {
     const seen = this.e.world.get(PLAYER_BODY);
-    if (!seen) return;
-    this.fpBody = true;
-    const b = gestureBody(seen);
-    if (!poseStateOf(b)) return;
-    const p = this.e.world.player;
-    const lens: ViewLens = { pos: [p.pos[0], p.pos[1] + PLAYER_EYE_HEIGHT, p.pos[2]], yaw: p.yaw, pitch: p.pitch ?? 0, ...PHONE_LENS };
-    const at = firstPersonAt(b, this.e.world.renderPos(seen), lens, ARMS_AHEAD, true);
-    const hands = busyHands(b, at);
-    if (!hands.length) return;
-    this.fpBusy = true;
-    for (const h of hands) {
-      const q = onScreen(h, lens);
-      if (q && Math.abs(q[0]) <= SEEN_WITHIN && Math.abs(q[1]) <= SEEN_WITHIN) this.fpSeen = true;
+    if (seen) this.fpBody = true;
+    const acting = seen ? actingHands(seen) : {};
+    const item = heldNow(this.e.world);
+    const person = getFigure('man')!;
+    const both = !!item && !!carryFor(person, person.heightM, item)?.both;
+    const now = this.vm.step(stanceOnPhone(), PHONE_LENS, acting, { R: !!item, L: both }, STEP_S);
+    const t = Math.tan((PHONE_LENS.fov * Math.PI) / 360);
+    for (const side of ['L', 'R'] as const) {
+      if (!now.hands[side].acting) continue;
+      this.fpBusy = true;
+      const h = now.joints[side].hand;
+      if (-h[2] < PHONE_LENS.near) continue;
+      const q = [h[0] / -h[2] / (t * PHONE_LENS.aspect), h[1] / -h[2] / t];
+      if (Math.abs(q[0]) <= SEEN_WITHIN && Math.abs(q[1]) <= SEEN_WITHIN) this.fpSeen = true;
     }
   }
   /** The player's own act in first person, so far. */

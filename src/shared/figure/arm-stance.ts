@@ -8,15 +8,15 @@
  * to scale and place them in the camera's space; first-person.ts draws them so, playing no animation, so what is
  * drawn is exactly what is checked here.
  */
-import type { Entity, PartPose, Vec3 } from '../../../shared/types';
-import { PLAYER_EYE_HEIGHT } from '../../../shared/types';
-import type { FigPart, Figure } from '../../../shared/figure/types';
-import { add, apply, euler, measure, mul, shapePoints, solve } from '../../../shared/figure/math';
-import { anchorWorld, partOverrides } from '../../../shared/figure/pose';
-import { anchorByName } from '../../../shared/figure/anchors';
-import { heldPlacement, type HeldPlacement } from '../../../shared/figure/hold';
-import { anchorOffset } from '../../../shared/engine/transform';
-import { restGeometry } from '../../../shared/figure/kinds';
+import type { Entity, PartPose, Vec3 } from '../types';
+import { PLAYER_EYE_HEIGHT } from '../types';
+import type { FigPart, Figure } from './types';
+import { add, apply, euler, measure, mul, shapePoints, solve } from './math';
+import { anchorWorld, partOverrides } from './pose';
+import { anchorByName } from './anchors';
+import { heldPlacement, type HeldPlacement } from './hold';
+import { anchorOffset } from '../engine/transform';
+import { restGeometry } from './kinds';
 
 /** A person's head (where their eyes are) and both arms down to the hands. */
 const NEEDS = ['head', 'armR', 'armL', 'foreR', 'foreL', 'handR', 'handL'];
@@ -178,6 +178,101 @@ export interface ArmStance {
   rolled: { L: number; R: number };
   /** Whether a hand is still in the way however it is moved and rolled (it is then where it is least in the way). */
   stuck: { L: boolean; R: boolean };
+  /** Each arm's turns in the stance (armRig's: forward, in, the elbow's bend; degrees). */
+  q: { L: number[]; R: number[] };
+}
+
+/**
+ * An arms figure (`armsFigure`) as the camera carries it: scaled by `scale`, turned half round to look the way the
+ * camera looks, then moved by `at` (read as it is when called: the stance stands the person forward by changing it).
+ * Each arm has three turns `q` (degrees): forward from hanging, in toward the middle, and the elbow's bend, which
+ * only ever folds the forearm forward and up, so the elbow is always behind and below the hand, never inside out;
+ * and a fourth, the upper arm's roll (0 when left out), which swings the elbow round the line from the shoulder to
+ * the hand.
+ */
+export interface ArmRig {
+  /** A point of the arms figure in the camera's space (which looks down -z). */
+  toCamera(p: Vec3): Vec3;
+  /** The middle of a hand in the camera's space with its arm turned `q`. */
+  hand(side: 'L' | 'R', q: number[]): Vec3;
+  /** The shoulder, elbow, wrist and the hand's middle in the camera's space with the arm turned `q`. */
+  joints(side: 'L' | 'R', q: number[]): { shoulder: Vec3; elbow: Vec3; wrist: Vec3; hand: Vec3 };
+  /** The turns (from `start`, within the arm's range) that bring the hand's middle to `target` in the camera's
+   *  space, or as near it as it reaches: the arm never stretches. */
+  solve(side: 'L' | 'R', target: Vec3, start: number[]): number[];
+  /**
+   * The four turns (the roll too, from `start`) that bring the hand's middle to `target` with the elbow hanging down
+   * and out to its own side (as near as the hand's place lets it), or as near it as it reaches.
+   */
+  solveElbow(side: 'L' | 'R', target: Vec3, start: number[]): number[];
+  /** The part poses that turn the arm to `q` (the forearm rolled `roll` degrees) from the pose its figure was made in. */
+  turns(side: 'L' | 'R', q: number[], roll: number): Record<string, PartPose>;
+  /** How far from the shoulder the hand's middle is with the arm straight, in the camera's space (metres). */
+  reach(side: 'L' | 'R'): number;
+}
+
+export function armRig(arms: Figure, scale: number, at: Vec3): ArmRig {
+  const toCamera = (p: Vec3): Vec3 => [-p[0] * scale + at[0], p[1] * scale + at[1], -p[2] * scale + at[2]];
+  const byName = new Map(arms.parts.map((p) => [p.name, p]));
+  // an arm's turns: forward `a` degrees from hanging, in `z`, and the elbow bent `b`, in the figure's own space
+  const armTurn = (side: 'L' | 'R', a: number, z: number, t = 0): Vec3 => [-a, (side === 'R' ? 1 : -1) * t, (side === 'R' ? 1 : -1) * (z - HANG_Z)];
+  const foreTurn = (side: 'L' | 'R', b: number, roll = 0): Vec3 => [-b, (side === 'R' ? 1 : -1) * roll, 0];
+  const joints = (side: 'L' | 'R', [a, z, b, t = 0]: number[]) => {
+    const arm = byName.get(`arm${side}`)!;
+    const fore = byName.get(`fore${side}`)!;
+    const hand = byName.get(`hand${side}`)!;
+    const Ra = euler(armTurn(side, a, z, t));
+    const Rf = mul(Ra, euler(foreTurn(side, b)));
+    const Rh = mul(Rf, euler(hand.rot));
+    const elbow = add(arm.at, apply(Ra, fore.at));
+    const wrist = add(elbow, apply(Rf, hand.at));
+    return { shoulder: toCamera(arm.at), elbow: toCamera(elbow), wrist: toCamera(wrist), hand: toCamera(add(wrist, apply(Rh, hand.off ?? [0, 0, 0]))) };
+  };
+  const hand = (side: 'L' | 'R', q: number[]): Vec3 => joints(side, q).hand;
+  const reaches = new Map<string, number>();
+  return {
+    toCamera,
+    hand,
+    joints,
+    solve: (side, target, start) => reachFor((q) => hand(side, q), target, start, REACH_LO, REACH_HI),
+    solveElbow: (side, target, start) => {
+      const sx = side === 'R' ? 1 : -1;
+      const sh = toCamera(byName.get(`arm${side}`)!.at);
+      const upper = Math.hypot(...byName.get(`fore${side}`)!.at) * scale;
+      // where the elbow would rather be: halfway to the hand, then down and out to its side (and a little back)
+      const pole = (h: Vec3): Vec3 => {
+        const m: Vec3 = [(sh[0] + h[0]) / 2, (sh[1] + h[1]) / 2, (sh[2] + h[2]) / 2];
+        const d = [0.45 * sx, -1, 0.25];
+        const n = Math.hypot(d[0], d[1], d[2]);
+        return [m[0] + (d[0] / n) * upper * 0.5, m[1] + (d[1] / n) * upper * 0.5, m[2] + (d[2] / n) * upper * 0.5];
+      };
+      const residual = (q: number[]): number[] => {
+        const j = joints(side, q);
+        const p = pole(target);
+        return [j.hand[0] - target[0], j.hand[1] - target[1], j.hand[2] - target[2], (j.elbow[0] - p[0]) * ELBOW_PULL, (j.elbow[1] - p[1]) * ELBOW_PULL, (j.elbow[2] - p[2]) * ELBOW_PULL];
+      };
+      const s4 = [start[0], start[1], start[2], start[3] ?? 0];
+      return leastSquares(residual, s4, [...REACH_LO, -ROLL_MAX], [...REACH_HI, ROLL_MAX]);
+    },
+    turns: (side, [a, z, b, t = 0], roll) => {
+      const want: Record<string, Vec3> = { [`arm${side}`]: armTurn(side, a, z, t), [`fore${side}`]: foreTurn(side, b, roll) };
+      const out: Record<string, PartPose> = {};
+      for (const [name, w] of Object.entries(want)) {
+        const rest = byName.get(name)?.rot ?? [0, 0, 0];
+        out[name] = { r: [w[0] - rest[0], w[1] - rest[1], w[2] - rest[2]] };
+      }
+      return out;
+    },
+    reach: (side) => {
+      let r = reaches.get(side);
+      if (r === undefined) {
+        const j = joints(side, [90, 0, 0]);
+        r = Math.hypot(j.hand[0] - j.shoulder[0], j.hand[1] - j.shoulder[1], j.hand[2] - j.shoulder[2]);
+        reaches.set(side, r);
+      }
+      return r;
+    },
+  };
 }
 
 export interface ArmView {
@@ -380,6 +475,61 @@ function reachFor(reach: (q: number[]) => Vec3, target: Vec3, start: number[], l
   return q;
 }
 
+/** How hard the elbow is pulled toward where it would rather be, against the hand reaching its spot (a share). */
+const ELBOW_PULL = 0.25;
+/** How far the upper arm may roll either way (degrees). */
+const ROLL_MAX = 70;
+
+/** Solves n by n m x = v (Gaussian elimination with pivoting), or null when it has no single answer. */
+function solveN(m: number[][], v: number[]): number[] | null {
+  const n = v.length;
+  const a = m.map((row, i) => [...row, v[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(a[r][c]) > Math.abs(a[p][c])) p = r;
+    if (Math.abs(a[p][c]) < 1e-18) return null;
+    [a[c], a[p]] = [a[p], a[c]];
+    for (let r = 0; r < n; r++) {
+      if (r === c) continue;
+      const f = a[r][c] / a[c][c];
+      for (let k = c; k <= n; k++) a[r][k] -= f * a[c][k];
+    }
+  }
+  return a.map((row, i) => row[n] / row[i]);
+}
+
+/**
+ * The turns (within lo to hi) from `start` that make `residual` as small as they can: damped least squares, the
+ * slopes measured by nudging each turn half a degree.
+ */
+function leastSquares(residual: (q: number[]) => number[], start: number[], lo: number[], hi: number[]): number[] {
+  const clampTo = (q: number[]) => q.map((v, k) => Math.max(lo[k], Math.min(hi[k], v)));
+  const size = (r: number[]) => Math.hypot(...r);
+  let q = clampTo(start);
+  let r = residual(q);
+  let damp = 1e-3;
+  for (let it = 0; it < 40; it++) {
+    const cols = q.map((_, k) => {
+      const n = [...q];
+      n[k] += 0.5;
+      const rn = residual(n);
+      return rn.map((x, i) => (x - r[i]) / 0.5);
+    });
+    const dot = (a: number[], b: number[]) => a.reduce((s, x, i) => s + x * b[i], 0);
+    const m = cols.map((a, i) => cols.map((b, j) => dot(a, b) * (i === j ? 1 + damp : 1)));
+    const step = solveN(m, cols.map((a) => -dot(a, r)));
+    if (!step) break;
+    const next = clampTo(q.map((v, k) => v + Math.max(-20, Math.min(20, step[k]))));
+    const rn = residual(next);
+    if (size(rn) < size(r) - 1e-7) {
+      q = next;
+      r = rn;
+      damp = Math.max(1e-6, damp * 0.3);
+    } else if ((damp *= 10) > 1e6) break;
+  }
+  return q;
+}
+
 /** The stance and place of a person's arms in first person on a view of this shape. */
 export function armStance(fig: Figure, view: ArmView): ArmStance {
   const arms = armsFigure(fig);
@@ -390,24 +540,11 @@ export function armStance(fig: Figure, view: ArmView): ArmStance {
   // their eyes `fwd` metres along the view and `up` metres up from the camera (stood further forward below if their
   // hands fall short of their spot)
   const at: Vec3 = [eye[0] * scale, -eye[1] * scale + mix('up'), eye[2] * scale - mix('fwd')];
-  // figure space to the camera's: scaled, turned half round (the figure faces +z, the camera looks down -z), moved
-  const toCamera = (p: Vec3): Vec3 => [-p[0] * scale + at[0], p[1] * scale + at[1], -p[2] * scale + at[2]];
+  const rig = armRig(arms, scale, at);
   const tanY = Math.tan((view.fov * Math.PI) / 360);
   const tanX = tanY * view.aspect;
   const byName = new Map(arms.parts.map((p) => [p.name, p]));
-  // an arm's turns: forward `a` degrees from hanging, in `z`, and the elbow bent `b`, in the figure's own space
-  const armTurn = (side: 'L' | 'R', a: number, z: number): Vec3 => [-a, 0, (side === 'R' ? 1 : -1) * (z - HANG_Z)];
-  const foreTurn = (side: 'L' | 'R', b: number, roll = 0): Vec3 => [-b, (side === 'R' ? 1 : -1) * roll, 0];
-  // the middle of a hand, in the camera's space, with its arm so
-  const handAt = (side: 'L' | 'R', [a, z, b]: number[]): Vec3 => {
-    const arm = byName.get(`arm${side}`)!;
-    const fore = byName.get(`fore${side}`)!;
-    const hand = byName.get(`hand${side}`)!;
-    const Ra = euler(armTurn(side, a, z));
-    const Rf = mul(Ra, euler(foreTurn(side, b)));
-    const Rh = mul(Rf, euler(hand.rot));
-    return toCamera(add(add(add(arm.at, apply(Ra, fore.at)), apply(Rf, hand.at)), apply(Rh, hand.off ?? [0, 0, 0])));
-  };
+  const toCamera = rig.toCamera;
   // each arm reaches for its hand's spot (the right hand to the right of the middle of the view: the figure is
   // turned half round, so its right is the camera's right), moved `step` steps toward the lower outer corner
   const deg = Math.PI / 180;
@@ -422,7 +559,7 @@ export function armStance(fig: Figure, view: ArmView): ArmStance {
     const down = Math.min(STEEPEST, mix('down') + (corner[1] - mix('down')) * f);
     const target: Vec3 = [(side === 'R' ? 1 : -1) * depth * Math.tan(across * deg), -depth * Math.tan(down * deg), -depth];
     const start = step ? reached(side, step - 1) : [mix('arm'), mix('in'), mix('elbow')];
-    return (reaches[side][step] = reachFor((q) => handAt(side, q), target, start, REACH_LO, REACH_HI));
+    return (reaches[side][step] = rig.solve(side, target, start));
   };
   // a person whose arms go out straight for their spot is stood forward until they reach it with the elbows bent
   // (see BENT)
@@ -434,16 +571,7 @@ export function armStance(fig: Figure, view: ArmView): ArmStance {
   }
   // the turns that put an arm in its stance (its hand moved `step` steps, the forearm rolled `roll` degrees) from
   // whatever pose its figure was made in (a boxer's guard, a waiter's tray): the arm's own rest turn is taken back off
-  const turns = (side: 'L' | 'R', step: number, roll: number): Record<string, PartPose> => {
-    const [a, z, b] = reached(side, step);
-    const want: Record<string, Vec3> = { [`arm${side}`]: armTurn(side, a, z), [`fore${side}`]: foreTurn(side, b, roll) };
-    const out: Record<string, PartPose> = {};
-    for (const [name, w] of Object.entries(want)) {
-      const rest = byName.get(name)?.rot ?? [0, 0, 0];
-      out[name] = { r: [w[0] - rest[0], w[1] - rest[1], w[2] - rest[2]] };
-    }
-    return out;
-  };
+  const turns = (side: 'L' | 'R', step: number, roll: number): Record<string, PartPose> => rig.turns(side, reached(side, step), roll);
   const midX = (MID_X * Math.min(view.aspect, WIDEST)) / view.aspect;
   const solids = new Map<FigPart, Vec3[]>();
   const solid = (p: FigPart): Vec3[] => {
@@ -520,6 +648,7 @@ export function armStance(fig: Figure, view: ArmView): ArmStance {
   const lowered = { L: 0, R: 0 };
   const rolled = { L: 0, R: 0 };
   const stuck = { L: false, R: false };
+  const q = { L: [0, 0, 0], R: [0, 0, 0] };
   for (const side of ['L', 'R'] as const) {
     const { solids, held } = sideOf(arms, side);
     // the first step and roll that clear it or, failing that, the least in the way of all those tried (the last
@@ -535,8 +664,9 @@ export function armStance(fig: Figure, view: ArmView): ArmStance {
     rolled[side] = best.roll;
     stuck[side] = best.cost > most;
     Object.assign(pose, turns(side, best.step, best.roll));
+    q[side] = reached(side, best.step);
   }
-  return { fig: arms, pose, scale, at, lowered, rolled, stuck };
+  return { fig: arms, pose, scale, at, lowered, rolled, stuck, q };
 }
 
 /** A thing held in the stance taller than this (metres, as big as it is in the world) without a handle is carried

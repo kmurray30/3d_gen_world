@@ -60,6 +60,8 @@ declare global {
       queryOffers: typeof queryOffers;
       /** The dialogue chips' controller (app/talk.ts). */
       talk: TalkController;
+      /** The action buttons as pressed (for scripted checks of what the player sees). */
+      press: (slot: ActionSlot, target?: string, at?: Vec3) => string | null;
     };
   }
 }
@@ -779,7 +781,12 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   };
   requestAnimationFrame(loop);
   void sounds.mixer.load().then(refreshViewLabels);
-  window.__game = { world, engine, scene, player, store, camera: rig, ride: rideCtl, sounds, traffic, drive, sculpt: sculptStats, queryOffers, talk };
+  window.__game = { world, engine, scene, player, store, camera: rig, ride: rideCtl, sounds, traffic, drive, sculpt: sculptStats, queryOffers, talk, press: (slot, target, at) => {
+    const a = planActions(engine, target, at)[slot];
+    if (!a?.run || a.disabled) return null;
+    runAction(engine, a.run);
+    return a.label;
+  } };
 }
 
 /** Phones and tablets: coarse pointer, or touch points without hover. Touch laptops keep desktop controls. */
