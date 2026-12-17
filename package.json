@@ -20,6 +20,7 @@
     "check-anchors": "tsx scripts/gen-anchors.ts --check",
     "check-contract": "tsx scripts/check-contract.ts",
     "check-catalog": "tsx scripts/check-catalog.ts --all && tsx scripts/check-catalog.ts examples",
+    "test:fast": "FAST=1 vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
     "manifest": "python3 words_and_images/build_manifest.py"

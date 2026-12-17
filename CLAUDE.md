@@ -19,3 +19,11 @@ When the owner says "extrapolate", this is what they mean, and it is implied eve
 - Keep it agile: the smallest change that fixes the class, not an ocean-boiling rewrite.
 - Things never rotate to face the viewer.
 - Determinism: fixed 1/30 s step, replay digests stay stable, no Math.random in shared code.
+
+## Working fast
+
+- While working, run `npm run test:fast` (about 2 minutes; skips the catalog-wide sweeps) and the test files you
+  touched. Run the full `npm test` once, before handing work back. CI runs everything before a deploy.
+- Browser (Playwright) checks only for visual changes, and only the few screenshots that prove the change: the
+  browser renders without a GPU here and is slow.
+- The machine has 4 cores: at most 2 agents at once, each with a tight scope.
