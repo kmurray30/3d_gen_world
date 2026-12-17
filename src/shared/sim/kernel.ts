@@ -31,6 +31,8 @@ import { footprintRadius, renderHeight, renderWidth } from '../engine/sizing';
 import { moverOf, moverOn } from '../engine/offers';
 import { ALIVE_HEAT_K, AMBIENT_C, COOL_RATE, FLAME_C, has, heatOf, restTemp } from './materials';
 import { ROWS, contained, reactsToHeat, type Outcomes, type RowCtx } from './reactions';
+import { PLAYER_BODY } from '../engine/body';
+import { PROCESS_TABLE, beatSteps, contentClass, electronic, treatment, watery, zapSteps } from './appliances';
 
 /** Seconds per kernel tick. */
 export const KERNEL_S = 0.1;
@@ -47,6 +49,8 @@ export const PAIR_BUDGET = 4000;
 export const BUSY_BURNING = 64;
 export const TRANSITION_BUDGET = 24;
 const ROW_COOLDOWN_S = 0.5;
+/** Food and drink cool (and warm back up) this much slower than their size says, between 0 and 100 °C. */
+const WATER_HOLD = 0.1;
 /** How long a word swap may take to land before the kernel stops waiting for it. */
 const SWAP_S = 1;
 /** Water reaches this far from a spray or rain (horizontally: rain falls from a cloud above). */
@@ -61,7 +65,8 @@ const q = (v: number) => Math.round(v * Q) / Q;
 /** A source of heat, cold or water this tick. */
 interface Source {
   id: string;
-  kind: 'heat' | 'wet';
+  /** `radiate`: a microwave's waves (sim/appliances.ts), on what is inside only. */
+  kind: 'heat' | 'wet' | 'radiate';
   /** °C for heat (cold is heat toward a low temperature). */
   temp: number;
   power: number;
@@ -104,6 +109,8 @@ interface Take {
   hotHeat: number;
   /** Who threw the first water on it this tick: a fire put out is theirs. */
   wetCause: Cause | null;
+  /** A microwave's waves on it (their power). */
+  rad: number;
 }
 
 /** Timed water from effects (a spray from a bucket, rain from a cloud). */
@@ -134,6 +141,8 @@ export class Kernel {
   /** What set each burning thing alight: its fire's transitions carry it. */
   private readonly fireCause = new Map<string, Cause>();
   private readonly propsByWord = new Map<string, Props | null>();
+  /** Live-slot zaps waiting to land on their victim. */
+  private readonly zaps: Array<{ id: string; person: boolean; at: number }> = [];
   /** The last tick's cost, for the phone check: milliseconds, and how many things it touched. */
   lastMs = 0;
   lastActive = 0;
@@ -258,6 +267,7 @@ export class Kernel {
       this.episodes.clear();
       this.cooldown.clear();
       this.water.length = 0;
+      this.zaps.length = 0;
     }
     for (let i = this.water.length - 1; i >= 0; i--) if (this.water[i].until < now) this.water.splice(i, 1);
     for (const [id, sw] of this.swapping) {
@@ -284,6 +294,7 @@ export class Kernel {
       else kids.set(e.parent, [e]);
     }
     const childrenOf = (id: string) => kids.get(id) ?? NONE;
+    this.liveSlots(all);
     const sources: Source[] = [];
     const active = new Set<string>();
     const spread = world.rules.fireSpread !== false;
@@ -292,16 +303,21 @@ export class Kernel {
     for (const e of all) {
       const p = this.props(e);
       const m = e.sim;
-      if (m && (m.temp !== undefined || m.wet !== undefined)) active.add(e.id);
+      if (m && (m.temp !== undefined || m.wet !== undefined || m.dose !== undefined)) active.add(e.id);
       if (e.state.on_fire === true) {
         active.add(e.id);
         burning++;
       }
       if (p?.emits)
         for (const em of p.emits) {
-          if (em.event !== 'heat' && em.event !== 'cold' && em.event !== 'wet') continue;
+          if (em.event !== 'heat' && em.event !== 'cold' && em.event !== 'wet' && em.event !== 'radiate') continue;
           if (!this.holds(e, em.when)) continue;
           const anchors = this.anchorsAt(e, em.at);
+          if (em.event === 'radiate') {
+            // waves reach only what is inside
+            sources.push({ id: e.id, kind: 'radiate', temp: AMBIENT_C, power: em.power ?? 1, contact: this.at(childrenOf(e.id), anchors), reach: 0, at: { ...this.geo(e), r: 0 }, flat: false, directed: false, cause: this.fireCause.get(e.id) ?? { actor: e.id, verb: 'radiate' } });
+            continue;
+          }
           const wet = em.event === 'wet';
           sources.push({
             id: e.id,
@@ -339,9 +355,13 @@ export class Kernel {
     }
     for (const rec of engine.emitters) {
       const e = world.get(rec.id);
-      if (!e || rec.until < now || (rec.event !== 'heat' && rec.event !== 'cold' && rec.event !== 'wet')) continue;
+      if (!e || rec.until < now || (rec.event !== 'heat' && rec.event !== 'cold' && rec.event !== 'wet' && rec.event !== 'radiate')) continue;
       const fig = rec.at ? figureOfEntity(e) : null;
       const one = fig ? anchorsOf(fig).list.find((x) => x.name === rec.at) : undefined;
+      if (rec.event === 'radiate') {
+        sources.push({ id: e.id, kind: 'radiate', temp: AMBIENT_C, power: rec.power ?? 1, contact: this.at(childrenOf(e.id), one ? [one] : this.anchorsAt(e, '@inside')), reach: 0, at: { ...this.geo(e), r: 0 }, flat: false, directed: false, cause: rec.cause });
+        continue;
+      }
       sources.push({
         id: e.id,
         kind: rec.event === 'wet' ? 'wet' : 'heat',
@@ -368,7 +388,7 @@ export class Kernel {
     const take = (id: string): Take => {
       let t = takes.get(id);
       if (!t) {
-        t = { rate: 0, rateT: 0, contact: null, wet: 0, cause: null, directed: null, hot: null, hotHeat: 0, wetCause: null };
+        t = { rate: 0, rateT: 0, contact: null, wet: 0, cause: null, directed: null, hot: null, hotHeat: 0, wetCause: null, rad: 0 };
         takes.set(id, t);
       }
       return t;
@@ -424,8 +444,17 @@ export class Kernel {
         if (s.kind === 'wet') {
           t.wet += s.power;
           t.wetCause ??= s.cause;
-        }
-        else {
+        } else if (s.kind === 'radiate') {
+          // the waves work on it by what it is (appliances.ts); what holds water heats through
+          t.rad += s.power;
+          t.cause ??= s.cause;
+          const heat = treatment('radiate', this.props(c))?.heat;
+          if (heat !== undefined) {
+            t.rate += CONTACT_RATE * s.power;
+            t.rateT += CONTACT_RATE * s.power * heat;
+            if (t.contact === null || heat > t.contact) t.contact = heat;
+          }
+        } else {
           t.rate += CONTACT_RATE * s.power;
           t.rateT += CONTACT_RATE * s.power * s.temp;
           if (t.contact === null || s.temp > t.contact) {
@@ -513,8 +542,11 @@ export class Kernel {
         temp += k * (t.rateT / t.rate - temp);
       } else {
         const size = p?.size ?? 'medium';
-        // (a body out of the heat sheds it at its size's rate: only taking heat in is slowed)
-        temp += Math.min(1, COOL_RATE[size] * this.dt) * (rest - temp);
+        // (a body out of the heat sheds it at its size's rate: only taking heat in is slowed; food and drink between
+        // freezing and the boil hold their heat, so a microwaved mug stays hot and a drink from the fridge cold for a
+        // while)
+        const hold = temp > 0 && temp <= 100 && watery(p) ? WATER_HOLD : 1;
+        temp += Math.min(1, COOL_RATE[size] * hold * this.dt) * (rest - temp);
       }
       m.temp = temp;
       if (t && t.wet > 0) m.wet = Math.min(1, (m.wet ?? 0) + t.wet * this.dt);
@@ -524,9 +556,17 @@ export class Kernel {
         const key = `${id}|${t.directed.id}`;
         live.add(key);
         if (!this.episodes.has(key)) {
-          const reacts = reactsToHeat(p, t.directed.temp);
+          // a living thing never stays in to be cooked: it climbs straight back out (appliances.ts)
+          const alive = contentClass(p) === 'alive';
+          const reacts = !alive && reactsToHeat(p, t.directed.temp);
           this.episodes.set(key, reacts);
-          if (!reacts && e.state.stuck !== true) engine.withCause(t.directed.cause, () => this.hopOut(e, t.directed!.id));
+          if (alive) {
+            const b = PROCESS_TABLE.heat.alive?.onset;
+            engine.withCause(t.directed.cause, () => {
+              engine.run(beatSteps(e.id, b) as unknown as Parameters<Engine['run']>[0], `rule_beat_${engine.nextKey()}`, engine.cause());
+              this.hopOut(e, t.directed!.id);
+            });
+          } else if (!reacts && e.state.stuck !== true) engine.withCause(t.directed.cause, () => this.hopOut(e, t.directed!.id));
         }
       }
 
@@ -545,6 +585,7 @@ export class Kernel {
           const by = engine.scheduler.claimant(id, 'xz');
           return by !== undefined && !by.startsWith('idle_');
         },
+        rad: t?.rad ?? 0,
       };
       const cause = (e.state.on_fire === true ? this.fireCause.get(id) : undefined) ?? t?.cause ?? { actor: id, verb: 'heat' };
       for (const row of ROWS) {
@@ -612,6 +653,12 @@ export class Kernel {
         engine.run([{ op: 'set', id: e.id, word, res }], `rule_become_${engine.nextKey()}`, engine.cause());
       },
       effect: (e, name, dur) => engine.emit({ type: 'effect', key: `${name}:${e.id}:${engine.nextKey()}`, name, id: e.id, dur }),
+      run: (e, steps) => {
+        if (steps.length) engine.run(steps as unknown as Parameters<Engine['run']>[0], `rule_beat_${engine.nextKey()}`, engine.cause());
+      },
+      hopOut: (e) => {
+        if (e.parent) this.hopOut(e, e.parent);
+      },
       call: (e, verb) => {
         const prog = engine.programs.choose(engine, verb, { self: e.id });
         if (prog) engine.runProgram(prog, { self: e.id }, { cause: engine.cause() });
@@ -662,6 +709,75 @@ export class Kernel {
       `rule_burnout_${engine.nextKey()}`,
       engine.cause(),
     );
+  }
+
+  /**
+   * A live slot (process `shock`, appliances.ts): metal pushed into an electric thing's slot (a fork in a toaster)
+   * zaps whoever is nearest, once per time it goes in: the person jolts, yelps and their hair stands on end, the
+   * slot sparks and the metal comes out scorched. Out of the slot again, it can zap again.
+   */
+  private liveSlots(all: readonly Entity[]): void {
+    const world = this.engine.world;
+    for (let i = 0; i < this.zaps.length; i++) {
+      const z = this.zaps[i];
+      if (z.at > this.engine.time) continue;
+      this.zaps.splice(i--, 1);
+      const engine = this.engine;
+      engine.withCause({ actor: z.id, verb: 'shock' }, () => {
+        // the player has no body to jolt: they yelp (the narration line)
+        if (z.id === 'player') engine.emit({ type: 'say', text: 'BZZZT! Yeowch!', dur: 1.8 });
+        else if (world.has(z.id)) engine.run(zapSteps(z.id, z.person) as unknown as Parameters<Engine['run']>[0], `rule_zap_${engine.nextKey()}`, engine.cause());
+      });
+    }
+    for (const e of all) {
+      const zapped = e.state.zapped === true;
+      if (!e.parent && !zapped) continue;
+      const host = e.parent ? world.get(e.parent) : undefined;
+      const t = host && electronic(this.props(host)) && contentClass(this.props(e)) === 'metal' && e.anchor && host.state.broken !== true ? PROCESS_TABLE.shock.metal : undefined;
+      const live = !!t && this.anchorsAt(host!, '@slot').some((a) => `@${a.name}` === e.anchor);
+      if (live === zapped) continue;
+      this.setState(e, 'zapped', live);
+      if (!live || !t || !host) continue;
+      const engine = this.engine;
+      const victim = this.nearestBody(host, 1.6);
+      // (the victim's jolt waits a tick: whoever pushed it in is still finishing doing so)
+      if (victim) this.zaps.push({ ...victim, at: engine.time + KERNEL_S });
+      engine.withCause({ actor: host.id, verb: 'shock' }, () => {
+        engine.run(beatSteps(host.id, t.onset) as unknown as Parameters<Engine['run']>[0], `rule_zap_${engine.nextKey()}`, engine.cause());
+        for (const [k, v] of Object.entries(t.result?.states ?? {})) this.setState(e, k, v);
+        if (t.result?.char) (e.sim ??= {}).char = Math.max(e.sim?.char ?? 0, t.result.char);
+        engine.run(beatSteps(e.id, t.result?.beat) as unknown as Parameters<Engine['run']>[0], `rule_zap_${engine.nextKey()}`, engine.cause());
+      });
+    }
+  }
+
+  /** The nearest person or animal (or the player) within `r` metres of a thing, and whether it has a face to pull. */
+  private nearestBody(of: Entity, r: number): { id: string; person: boolean } | null {
+    const world = this.engine.world;
+    const at = world.worldPos(of);
+    let best: { id: string; person: boolean } | null = null;
+    let bd = r;
+    const body = world.get(PLAYER_BODY);
+    if (!body) {
+      const p = world.player.pos;
+      const d = Math.hypot(p[0] - at[0], p[2] - at[2]);
+      if (d <= bd) {
+        bd = d;
+        best = { id: 'player', person: false };
+      }
+    }
+    const list = world.list().filter((x) => !x.local && !x.hidden && x.id !== of.id && x.state.dead !== true && (x.kind === 'human' || x.kind === 'humanoid' || x.kind === 'animal' || x.id === PLAYER_BODY));
+    list.sort((a, b) => (a.id < b.id ? -1 : 1));
+    for (const x of list) {
+      const q = world.worldPos(x);
+      const d = Math.hypot(q[0] - at[0], q[2] - at[2]);
+      if (d < bd) {
+        bd = d;
+        // (the player's body, while a command gives them one, is the player)
+        best = x.id === PLAYER_BODY ? { id: 'player', person: false } : { id: x.id, person: true };
+      }
+    }
+    return best;
   }
 
   /** The burning building a thing stands inside, if any: within its footprint and below its roof. */

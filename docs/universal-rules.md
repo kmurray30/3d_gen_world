@@ -19,5 +19,5 @@ the rule is known but no sweep checks it yet. Add a row for every new piece of f
 | 12 | Solid things are solid: closed things and buildings have defined interiors, never hollow shells. | microwave is hollow | tests/unit/solid.test.ts (audit: tests/unit/solid-audit.ts) |
 | 13 | Fire is physical: a flame held close enough, long enough, lights what burns; heat spreads, but not so readily that the world goes up by accident. | candle should light things | not yet (in progress) |
 | 14 | Liquids are physical: containers fill at a source, carry it, pour it out; water puts fires out. | watering can | not yet (in progress) |
-| 15 | Things react to what is done to them by what they are made of, and the result lasts: a phone in a microwave sparks, chars and stops working. | phone in the microwave | not yet (in progress) |
+| 15 | Things react to what is done to them by what they are made of, and the result lasts: a phone in a microwave sparks, chars and stops working. | phone in the microwave | tests/unit/appliances.test.ts (every demo thing through every appliance, against the table in sim/appliances.ts), tests/unit/kernel.test.ts |
 | 16 | First-person arms are always sane: attached, in view only when doing something, no flailing, stretching or snapping. | "my arms still do crazy things in 1st person" | not yet (in progress) |

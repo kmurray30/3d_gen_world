@@ -35,6 +35,7 @@ import { partKinds } from '../figure/kinds';
 import { anchorSetOf, pointOf, resolveRef } from './rel';
 import { renderHeight } from '../engine/sizing';
 import { containedFlame } from '../sim/reactions';
+import { outOfService } from '../sim/appliances';
 import type { Props } from '../props/schema';
 
 /* ----- the data format ----- */
@@ -1588,8 +1589,11 @@ export function mischiefFor(engine: Engine, held: Entity | undefined, target: En
     const c = classOf(engine, v);
     return !!c && fits(d.victim, c) && (!d.ignite || canBurn(engine, v));
   };
+  // a thing in no state to do what it is for (a broken camcorder, a soggy page: sim/appliances.ts) has none of its
+  // own pranks
+  const own = (e: Entity): MischiefDef[] => (outOfService(e, engine.props(e)) ? [] : mischiefDefsFor(e));
   if (held) {
-    const defs = mischiefDefsFor(held).filter((d) => d.from !== 'near');
+    const defs = own(held).filter((d) => d.from !== 'near');
     tries.push({
       item: held,
       defs,
@@ -1602,7 +1606,7 @@ export function mischiefFor(engine: Engine, held: Entity | undefined, target: En
   }
   const looked = target && target.id !== held?.id && !target.hidden && !target.local ? target : undefined;
   if (looked) {
-    const defs = mischiefDefsFor(looked).filter((d) => d.from !== 'held');
+    const defs = own(looked).filter((d) => d.from !== 'held');
     tries.push({
       item: looked,
       defs,
