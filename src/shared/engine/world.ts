@@ -4,6 +4,7 @@ import { MAX_ENTITIES, WORLD_RADIUS, worldRadius } from '../types';
 import { figureOfEntity, parentAnchor, worldPos } from './transform';
 import { lerpAngle } from './facing';
 import { authorSocket } from '../figure/anchors';
+import { heldPlacement, releasedFeet } from '../figure/hold';
 import { openingRot } from '../props/units';
 import { bindPoseHost, restFacing, type ClipState, type IkHold, type PoseHost } from '../figure/pose';
 import type { Figure } from '../figure/types';
@@ -33,6 +34,9 @@ export interface Transient {
   /** A held thing whirled round (`anim whirl`): degrees turned about the hand that holds it, which views add to
    *  the way it faces and turn it round its grip by. */
   whirl?: number;
+  /** A thing thrown, in flight: the way it is going (world axes). A view points a swung or aimed thing along it
+   *  (figure/hold.ts flightTurn: a sword flies point first). */
+  flight?: Vec3;
 }
 
 /**
@@ -333,6 +337,14 @@ export class WorldModel implements PoseHost {
       e.yaw = fig.view === 'side' ? facing - (e.flip ? 90 : -90) : facing;
     }
     e.pos = this.worldPos(e);
+    // a thing held turned by its handle (a sword pointing up out of the fist) is let go where its grip was, standing
+    // as it stands, not at its turned feet (figure/hold.ts)
+    const held = parent && hit && fig ? heldPlacement(parent, hit.fig, hit.a, e, fig) : null;
+    if (parent && held) {
+      const pp = this.worldPos(parent);
+      const f = releasedFeet(held, e, fig!);
+      e.pos = [pp[0] + f[0], pp[1] + f[1], pp[2] + f[2]];
+    }
     delete e.parent;
     delete e.anchor;
     delete e.rot;

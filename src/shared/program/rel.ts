@@ -17,7 +17,7 @@ import { anchorWorld, framesOf, restFacing, toWorldAxes } from '../figure/pose';
 import { boxCentre, boxSize, restGeometry, type Box } from '../figure/kinds';
 import { apply } from '../figure/math';
 import { crownHeight, renderHeight } from '../engine/sizing';
-import { figureOfEntity } from '../engine/transform';
+import { figureOfEntity, thingAnchorWorld } from '../engine/transform';
 import { structureAnchors, structureAnchorLocal } from '../structure/anchors';
 import { findMovers, findPieceName } from '../structure/joints';
 import type { Structure } from '../structure/types';
@@ -228,7 +228,7 @@ export function pointOf(engine: Engine, t: Target): { at: Vec3; n?: Vec3 } | nul
     }
     const fig = figureOfEntity(e);
     if (!fig) return { at: base };
-    const aw = anchorWorld(e, fig, t.a);
+    const aw = thingAnchorWorld(e, fig, t.a, (id) => w.get(id));
     return { at: add(aw.at), ...(aw.n ? { n: aw.n } : {}) };
   }
   const fig = figureOfEntity(e);

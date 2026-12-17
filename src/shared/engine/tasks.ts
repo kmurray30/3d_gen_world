@@ -471,6 +471,8 @@ export class FallTask extends BaseTask {
       return false;
     }
     this.vy -= GRAVITY * dt;
+    // thrown: in flight the way it is going (views point a blade along it)
+    if (this.launch) tr.flight = [this.vx, this.vy, this.vz];
     const exclude = new Set([e.id, ...this.engine.descendants(e.id)]);
     if (this.popFrom) exclude.add(this.popFrom);
     const was = e.pos[1];
@@ -504,6 +506,7 @@ export class FallTask extends BaseTask {
       e.pos[1] = support.y;
       this.vy = this.vx = this.vz = 0;
       this.landing = 0;
+      delete tr.flight;
       if (support.id) {
         // it lands where it fell, as an occupant of the top: its offset is kept from the top's point
         const parent = w.get(support.id)!;
@@ -521,7 +524,11 @@ export class FallTask extends BaseTask {
     return false;
   }
   cancel(): void {
-    if (this.e) this.engine.world.trans(this.e.id).sq = 1;
+    if (this.e) {
+      const tr = this.engine.world.trans(this.e.id);
+      tr.sq = 1;
+      delete tr.flight;
+    }
   }
 }
 
@@ -1528,6 +1535,8 @@ class Move2Task extends BaseTask {
     const p: Vec3 = [this.from[0] + (this.dest[0] - this.from[0]) * k, this.from[1] + (this.dest[1] - this.from[1]) * k, this.from[2] + (this.dest[2] - this.from[2]) * k];
     if (this.style === 'arc') p[1] += 4 * this.peak * k * (1 - k);
     const dx = this.dest[0] - this.from[0], dz = this.dest[2] - this.from[2];
+    // a throw flies the way it is going (views point a blade along it)
+    if (this.style === 'arc') w.trans(e.id).flight = k < 1 ? [dx, this.dest[1] - this.from[1] + 4 * this.peak * (1 - 2 * k), dz] : undefined;
     const flat = Math.hypot(dx, dz);
     if (flat > 0.02 && !this.keepYaw && isSolidFigure(e)) {
       const fig = figureOfEntity(e)!;

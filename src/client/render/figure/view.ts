@@ -30,6 +30,7 @@ const SHADOW = new THREE.CircleGeometry(0.5, 28).rotateX(-Math.PI / 2);
 const UP = new THREE.Vector3(0, 1, 0);
 const TURN = new THREE.Euler();
 const QTURN = new THREE.Quaternion();
+const HELD_M = new THREE.Matrix4();
 /** No clip at all: the rest pose. */
 const STILL: Pose = { j: {}, root: [0, 0, 0], rootRot: [0, 0, 0] };
 
@@ -107,6 +108,12 @@ export class FigureView {
   heldFacing: number | null = null;
   /** Face `heldFacing` at once rather than turning to it (a thing whirled round in a hand). */
   snapFacing = false;
+  /**
+   * Set by the scene for a thing held by its handle (figure/hold.ts): its turn from figure space to world axes
+   * (row-major 3x3) and the figure-space point (its grip) that goes on the position it is drawn at. It overrides
+   * the facing, the tilt and the lift; null for everything else.
+   */
+  held: { R: number[]; pivot: Vec3 } | null = null;
   /** In a seat socket: it does not walk (the engine poses it sitting, figure/seated.ts). */
   seated = false;
   /** The engine is walking it: 'face' turns the model to where it goes, 'keep' holds its facing (a step aside). */
@@ -237,6 +244,12 @@ export class FigureView {
     return e.rot ? rotPlacement(this.fig, e.rot) : null;
   }
 
+  /** Turn `inner` by a held thing's turn (figure space to world axes, row-major). */
+  private heldTurn(R: number[]): void {
+    HELD_M.set(R[0], R[1], R[2], 0, R[3], R[4], R[5], 0, R[6], R[7], R[8], 0, 0, 0, 0, 1);
+    this.inner.quaternion.setFromRotationMatrix(HELD_M);
+  }
+
   /** Apply Entity.rot inside the tilt already on `inner` (yaw is the pivot's). */
   private turnInner(rot: Vec3 | undefined): void {
     if (!rot) return;
@@ -324,7 +337,14 @@ export class FigureView {
       this.inner.rotation.set(0, 0, (e.tilt * Math.PI) / 180, 'YXZ');
       this.turnInner(e.rot);
       this.inner.position.set(0, 0, 0);
-      if (turn) {
+      if (this.held) {
+        const c = this.held.pivot;
+        this.pivot.rotation.set(0, 0, 0);
+        this.pivot.position.y = 0;
+        this.heldTurn(this.held.R);
+        this.paper.group.position.set(-c[0], -c[1], -c[2]);
+        this.paper2?.group.position.set(-c[2], -c[1], c[0]);
+      } else if (turn) {
         const c = turn.centre;
         this.paper.group.position.set(-c[0], -c[1], -c[2]);
         // the cross cutout is turned a quarter about y: its own frame's centre
@@ -380,7 +400,16 @@ export class FigureView {
       this.inner.rotation.set(0, 0, ((e.tilt + this.bank) * Math.PI) / 180);
       this.turnInner(e.rot);
       this.inner.scale.set(s, s * sq, s);
-      if (turn) {
+      if (this.held) {
+        // held by its handle: turned as it is held, its grip on the point it is drawn at
+        const c = this.held.pivot;
+        this.pivot.rotation.set(0, 0, 0);
+        this.inner.position.set(0, 0, 0);
+        this.heldTurn(this.held.R);
+        this.toon.group.position.x -= c[0];
+        this.toon.group.position.y -= c[1];
+        this.toon.group.position.z -= c[2];
+      } else if (turn) {
         const c = turn.centre;
         this.toon.group.position.x -= c[0];
         this.toon.group.position.y -= c[1];

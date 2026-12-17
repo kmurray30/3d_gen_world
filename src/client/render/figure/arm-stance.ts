@@ -8,11 +8,15 @@
  * to scale and place them in the camera's space; first-person.ts draws them so, playing no animation, so what is
  * drawn is exactly what is checked here.
  */
-import type { PartPose, Vec3 } from '../../../shared/types';
+import type { Entity, PartPose, Vec3 } from '../../../shared/types';
 import { PLAYER_EYE_HEIGHT } from '../../../shared/types';
 import type { FigPart, Figure } from '../../../shared/figure/types';
 import { add, apply, euler, measure, mul, shapePoints, solve } from '../../../shared/figure/math';
-import { partOverrides } from '../../../shared/figure/pose';
+import { anchorWorld, partOverrides } from '../../../shared/figure/pose';
+import { anchorByName } from '../../../shared/figure/anchors';
+import { heldPlacement, type HeldPlacement } from '../../../shared/figure/hold';
+import { anchorOffset } from '../../../shared/engine/transform';
+import { restGeometry } from '../../../shared/figure/kinds';
 
 /** A person's head (where their eyes are) and both arms down to the hands. */
 const NEEDS = ['head', 'armR', 'armL', 'foreR', 'foreL', 'handR', 'handL'];
@@ -533,4 +537,39 @@ export function armStance(fig: Figure, view: ArmView): ArmStance {
     Object.assign(pose, turns(side, best.step, best.roll));
   }
   return { fig: arms, pose, scale, at, lowered, rolled, stuck };
+}
+
+/** A thing held in the stance taller than this (metres, as big as it is in the world) without a handle is carried
+ *  low, by its top: held up by its middle it would stand in the middle of the view. */
+export const LOW_FROM = 0.2;
+/** How much of such a thing shows above the hands holding it (metres, at most). */
+const ABOVE_HANDS = 0.05;
+
+/**
+ * Where the stance's hands hold a thing (in the arms figure's space, the thing's `scale` its size in that space):
+ * in the right hand by its handle, pointing the way it is held (figure/hold.ts: a blade up out of the fist, a cup
+ * upright); else resting against the right hand as it stands, or between both hands when it is carried in both
+ * arms. One carried in both arms, or a tall one with no handle, is carried low the way a box is, its top just over
+ * the hands and its near side at them, turned to lie across the arms when it is longer than it is wide, so it does
+ * not fill the view. `held` is the handle's placement (its `at` the grip's point); else `at` is the thing's feet and
+ * `facing` the way it faces (degrees). `unit`: metres to a unit of the arms figure (the stance's scale).
+ */
+export function stanceHold(arms: Entity, armsFig: Figure, item: Entity, ifig: Figure, both: boolean, unit: number): { at: Vec3; held: HeldPlacement | null; facing: number } {
+  const hand = anchorByName(armsFig, 'handR');
+  const held = hand && !both ? heldPlacement(arms, armsFig, hand, item, ifig, true) : null;
+  if (held) return { at: held.at, held, facing: 0 };
+  const k = item.scale;
+  const h = ifig.heightM * k;
+  if (!both && h * unit <= LOW_FROM) return { at: anchorOffset(arms, '@handR', undefined, item), held: null, facing: 0 };
+  const hands = ['handR', ...(both ? ['handL'] : [])].map((n) => anchorByName(armsFig, n)).filter((a) => !!a).map((a) => anchorWorld(arms, armsFig, a!).at);
+  const mid: Vec3 = [0, 0, 0];
+  for (const p of hands) for (let i = 0; i < 3; i++) mid[i] += p[i] / hands.length;
+  const box = restGeometry(ifig).all;
+  const across = box.max[2] - box.min[2] > box.max[0] - box.min[0];
+  // the box's middle over the hands, its near side at them (turned a quarter, its x is the arms' depth)
+  const cx = (box.min[0] + box.max[0]) / 2, cz = (box.min[2] + box.max[2]) / 2;
+  const near = across ? -box.max[0] : box.min[2];
+  const at: Vec3 = across ? [mid[0] - cz * k, 0, mid[2] - near * k] : [mid[0] - cx * k, 0, mid[2] - near * k];
+  at[1] = Math.min(...hands.map((p) => p[1])) + Math.min(0.15 * h, ABOVE_HANDS / unit) - h;
+  return { at, held: null, facing: across ? 90 : 0 };
 }

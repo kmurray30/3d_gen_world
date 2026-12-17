@@ -28,6 +28,8 @@ import { sculptFor, sculptFrame, sculptPending } from './figure/cel';
 import { Interiors } from './interiors';
 import { FirstPersonArms } from './first-person';
 import { figureFor } from '../../shared/figure/items';
+import { flightTurn, heldPlacement, holdSpec, yawM } from '../../shared/figure/hold';
+import { apply, mul } from '../../shared/figure/math';
 import { PLAYER_BODY, bodyEye } from '../../shared/engine/body';
 
 /** How things with a code-drawn figure are shown: the original sprite, layered paper, folded origami, or 3D. */
@@ -425,6 +427,7 @@ export class SceneView {
         // in another thing's socket (bread in a toaster): turn with the owner
         fv.heldFacing = null;
         fv.snapFacing = false;
+        fv.held = null;
         fv.seated = false;
         fv.walk = model.transient.get(e.id)?.walk;
         let shownPos = pos;
@@ -446,9 +449,20 @@ export class SceneView {
             }
             // (a thing on its top keeps its own facing, as it did on the plain top)
             if (held?.type !== 'top') fv.heldFacing = shown + (sock?.yaw ?? 0);
-            // whirled round in a hand (`anim whirl`): turned about the hand by the whirl's angle, at once
             const whirl = model.transient.get(e.id)?.whirl;
-            if (whirl && held && fv.heldFacing !== null) {
+            // held by its handle: pointing the way it is held (a blade out of the top of the fist, a cup upright),
+            // its grip on the hand, turned round the owner as the owner is drawn turned, and whirled about the hand
+            const efig = held ? figureFor(e.word) : null;
+            const hp = held && efig ? heldPlacement(owner, of, held, e, efig) : null;
+            if (hp) {
+              const o = model.renderPos(owner);
+              const turn = yawM((shown - rest) + (whirl ?? 0));
+              const at = apply(yawM(shown - rest), hp.at);
+              shownPos = [o[0] + at[0], o[1] + at[1], o[2] + at[2]];
+              fv.held = { R: mul(turn, hp.R), pivot: hp.grip };
+            }
+            // whirled round in a hand (`anim whirl`): turned about the hand by the whirl's angle, at once
+            if (whirl && held && fv.heldFacing !== null && !hp) {
               const o = model.renderPos(owner);
               const at = anchorWorld(owner, of, held).at;
               let hx = o[0] + at[0], hz = o[2] + at[2];
@@ -466,6 +480,14 @@ export class SceneView {
           }
           // a person in a seat (a chair, a saddle, a car's driving seat) sits in it
           fv.seated = held?.type === 'seat';
+        }
+        // thrown: a blade or a tool flies business end first, turned about its middle
+        const flight = !e.parent ? model.transient.get(e.id)?.flight : undefined;
+        const flying = flight ? flightTurn(fig, flight) : null;
+        if (flying) {
+          const c = apply(yawM(restFacing(e, fig)), flying.pivot);
+          shownPos = [pos[0] + c[0] * e.scale, pos[1] + c[1] * e.scale, pos[2] + c[2] * e.scale];
+          fv.held = flying;
         }
         fv.update(e, shownPos, cam.yaw, cam.pitch, solidView ? e.flip : this.resolveFlip(e, pos, byId, camState), model.transient.get(e.id)?.sq ?? 1, dt, lookAt, this.groundView);
         if (this.hideBody && e.id === PLAYER_BODY) fv.root.visible = false;
@@ -611,7 +633,11 @@ export class SceneView {
     if (h && h.id === id && h.word === item.word) return h;
     const [w, , d] = itemExtents(item);
     const k = (this.avatarEntity?.heightM ?? fig.heightM) / fig.heightM;
-    const c = carryPose(fig, Math.max(w, d) / k, Math.min(w, d) / k, item.massClass === 'heavy');
+    // a thing with a handle is held by it in one hand however wide or heavy it is (a sword: its guard, its weight),
+    // as a picker-up holds it; else as wide as it is, in both arms when heavy
+    const ifig = figureFor(item.word);
+    const byHandle = !!ifig && (holdSpec(ifig)?.style ?? 'up') !== 'up';
+    const c = carryPose(fig, byHandle ? 0 : Math.max(w, d) / k, byHandle ? 0 : Math.min(w, d) / k, !byHandle && item.massClass === 'heavy');
     this.avatarHold = c ? { id, word: item.word, hold: { pose: c.pose, w: 1 }, both: c.both } : null;
     return this.avatarHold;
   }
@@ -626,9 +652,14 @@ export class SceneView {
     bindPoseHost(posed, { get: () => undefined, transient: { get: (id) => (id === 'player' ? { ik: h.hold } : undefined) }, figureOf: () => figureFor(posed.word) });
     const ifig = figureOfEntity(item);
     const turned: Entity = { ...item, parent: undefined, yaw: ifig?.view === 'side' ? facing + 90 : facing };
-    const o = anchorOffset(posed, h.both ? '@chest' : '@handR', undefined, turned);
+    const pfig = figureFor(posed.word);
+    const where = pfig ? anchorByName(pfig, h.both ? 'chest' : 'handR') : undefined;
+    // by its handle, pointing the way it is held (figure/hold.ts); else against the hand or the chest as it stands
+    const hp = pfig && where && ifig ? heldPlacement(posed, pfig, where, turned, ifig) : null;
+    const o = hp ? hp.at : anchorOffset(posed, h.both ? '@chest' : '@handR', undefined, turned);
     fv.heldFacing = facing;
     fv.snapFacing = true;
+    fv.held = hp ? { R: hp.R, pivot: hp.grip } : null;
     fv.update(turned, [player.pos[0] + o[0], player.pos[1] + o[1], player.pos[2] + o[2]], cam.yaw, cam.pitch, item.flip, 1, 0, null, this.groundView);
   }
 
@@ -716,7 +747,15 @@ export class SceneView {
       at[1] += cam.pos[1] - eye[1];
       at[2] += cam.pos[2] - eye[2] - Math.cos(cam.yaw) * ARMS_AHEAD;
     }
-    this.arms.update(body ?? this.avatarEntity, this.look, show, moving, cam, dt, body && at ? { at, facing } : null);
+    // what the player carries is drawn in the arms' right hand (as it is held), not floating where the engine
+    // carries it before the eyes; in a body, the body's hands hold it in the world
+    const id = this.labelModel?.player.held;
+    const item = id && !body ? this.labelModel?.get(id) : undefined;
+    const person = this.avatarEntity ? figureFor(this.avatarEntity.word) : null;
+    const carried = item && person && show ? this.holdPose(person, this.labelModel!.player) : null;
+    this.arms.update(body ?? this.avatarEntity, this.look, show, moving, cam, dt, body && at ? { at, facing } : null, item && carried ? { item, both: carried.both } : null);
+    const fv = id ? this.figures.get(id) : undefined;
+    if (fv && item && carried && this.arms.holding) fv.root.visible = false;
   }
 
   /**
