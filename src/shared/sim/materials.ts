@@ -57,6 +57,33 @@ export const OIL_FUEL_S = 600;
 /** How much of its height a candle has lost when its wax is all burnt: a stub is left. */
 export const SHRINK_SPENT = 0.85;
 
+/**
+ * Flame heat (owner: "holding a candle to something close enough can also light it on fire"). A heat source at
+ * least FLAME_MIN_C hot is a flame: it heats from the flame itself (its emit anchor, wherever the thing is: on a
+ * table, in a hand, carried in front of the player), by distance d from the flame to the nearest surface of the
+ * heated thing, through f(d) = 1 / (1 + (d / d0)²), where d0 is the flame's own size (FLAME_D0_MIN..FLAME_D0_MAX,
+ * half the flame part's largest extent). The thing is pulled toward 20 + (T − 20)·f at FLAME_RATE[its size] × f per
+ * second, so with a 600 °C candle flame (d0 3 cm):
+ *
+ *   paper held in the flame (f ≈ 1): 230 °C in about 0.8 s;  2 cm off: about 1.5 s;  5 cm off: never (≈ 170 °C)
+ *   a sofa (large) against it: about 4 s;  a plank house wall (huge): about 20 s
+ *   anything 10 cm off or more: f < 0.09, under 75 °C, never catches; 30 cm: f ≈ 0.01, a heat too weak to count
+ *
+ * Heat below FLAME_WEAK of the flame's does not count at all (the thing cools at its own rate), so a candle on a
+ * table 30 cm from a book, a lit fireplace walked past or a candle carried through a room light nothing. Burning
+ * things spread by the burning-thing rule (kernel.ts), which reaches about half their size.
+ */
+export const FLAME_MIN_C = 300;
+export const FLAME_RATE: Record<SizeClass, number> = { tiny: 0.6, small: 0.45, medium: 0.2, large: 0.1, huge: 0.03 };
+export const FLAME_D0_MIN = 0.03;
+export const FLAME_D0_MAX = 0.5;
+/** How far out a flame is looked for, in flame sizes (f below 0.01 there). */
+export const FLAME_SEARCH = 10;
+/** A flame's heat weaker than this share of it is not counted. */
+export const FLAME_WEAK = 0.05;
+/** The falloff of flame heat with distance `d` from a flame of size `d0`. */
+export const flameFalloff = (d: number, d0: number): number => 1 / (1 + (d / d0) * (d / d0));
+
 /** How fast a thing of each size cools toward its resting temperature, per second (§2.3): a slice cools in a
  *  second or two, a house over half a minute. */
 export const COOL_RATE: Record<SizeClass, number> = { tiny: 1, small: 1, medium: 0.3, large: 0.1, huge: 0.03 };

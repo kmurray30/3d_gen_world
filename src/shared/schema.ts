@@ -19,7 +19,7 @@ export const STYLE = ['walk', 'hop', 'slide', 'fly'] as const;
  *  swung over the head). */
 export const ANIM = ['hop', 'wobble', 'shake', 'spin', 'bounce', 'fall_over', 'pulse', 'whirl', ...(GESTURES as [Gesture, ...Gesture[]])] as const;
 export const REMOVE_HOW = ['pop', 'fade', 'sink', 'fly_away', 'explode'] as const;
-export const EFFECTS = ['fire', 'smoke', 'steam', 'rain', 'water_spray', 'sparkle', 'explosion', 'snow', 'hearts', 'dust', 'sparks', 'drip', 'arcs', 'splat', 'popcorn'] as const;
+export const EFFECTS = ['fire', 'smoke', 'steam', 'rain', 'water_spray', 'sparkle', 'explosion', 'snow', 'hearts', 'dust', 'sparks', 'drip', 'arcs', 'splat', 'popcorn', 'pour'] as const;
 
 export const MAX_STEPS = 40;
 export const MAX_PAR = 10;

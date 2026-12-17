@@ -143,6 +143,11 @@ export class Watch {
         case 'reach':
           this.note(id, 'reaches');
           break;
+        // a thing carried to another by a move (into a lidless can): seen travelling, even when it was already
+        // moving on its own before the button (a held magnet tugging at metal is left out of 'moves')
+        case 'arrive':
+          if (ev.target && ev.target !== 'player') this.note(id, `goes to ${this.word(ev.target)}`);
+          break;
         case 'pose':
           this.note(id, `${ev.part} moves`);
           break;

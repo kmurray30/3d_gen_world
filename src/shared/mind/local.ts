@@ -20,6 +20,8 @@
  * Every decision draws only from the mind's own seeded stream and reads the world in id order, so replays decide
  * the same.
  */
+import { ablaze } from '../sim/flame';
+import { entityProps } from '../props/figureProps';
 import type { Engine } from '../engine/index';
 import type { Step2 } from '../program/schema';
 import type { Entity, Vec3 } from '../types';
@@ -50,7 +52,7 @@ function flags(engine: Engine, e: Entity): readonly string[] {
 }
 
 function burning(e: Entity): boolean {
-  return e.state.on_fire === true || e.effects.includes('fire');
+  return ablaze(e, entityProps(e));
 }
 
 /** The nearest of `list` to `self`, ties by id (the list is in id order). */
