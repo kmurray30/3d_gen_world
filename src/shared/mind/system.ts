@@ -21,6 +21,7 @@ import type { Entity, Vec3 } from '../types';
 import { hash32, makeRng } from '../engine/math';
 import { PLAYER_BODY } from '../engine/body';
 import { mountedOn, standing } from '../engine/hands';
+import { isDown } from '../engine/death';
 import { LocalMind } from './local';
 import { NEED_KEYS, PERCEPT_M, type Intent, type Mind, type MindSelf, type MindState, type Needs, type Traits } from './types';
 
@@ -90,7 +91,7 @@ export class MindSystem {
   eligible(e: Entity): boolean {
     const engine = this.engine;
     if (!LIVING.has(e.kind) || e.local || e.hidden || e.id === PLAYER_BODY) return false;
-    if (e.state.knocked_out === true || e.state.asleep === true || e.state.frozen === true) return false;
+    if (isDown(e) || e.state.asleep === true || e.state.frozen === true) return false;
     if (engine.idle.filter && !engine.idle.filter(e)) return false;
     // one the player rides goes where they steer it
     if (engine.world.get(PLAYER_BODY)?.parent === e.id) return false;

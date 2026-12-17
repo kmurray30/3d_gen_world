@@ -87,7 +87,7 @@ const NOT_ON_FEET = new Set(['seat', 'inside', 'slot', 'hand', 'chest', 'mouth',
 /** Whether a body is on its own feet: not knocked out, not riding, not sitting or held. */
 export function standing(engine: Engine, id: string): boolean {
   const e = engine.world.get(id);
-  if (!e || e.state.knocked_out === true) return false;
+  if (!e || e.state.knocked_out === true || e.state.dead === true) return false;
   if (!e.parent) return true;
   if (mountedOn(engine, id)) return false;
   const p = engine.world.get(e.parent);

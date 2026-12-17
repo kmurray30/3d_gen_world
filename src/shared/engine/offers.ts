@@ -1001,7 +1001,7 @@ export function queryOffers(engine: Engine, actor: string, o: OfferQuery = {}): 
     acts: !!o.acts,
     hands: ainfo.caps.types.has('hand'),
     cur: { id: '', lift: NaN, holder: undefined },
-    busy: !!a && (!!holderOf(engine, a) || a.state.knocked_out === true),
+    busy: !!a && (!!holderOf(engine, a) || a.state.knocked_out === true || a.state.dead === true),
     mass: a ? massOf(engine, a) : PLAYER_KG,
     carried: ainfo.caps.rig === 'biped' && ainfo.caps.flags.has('holdable') && ainfo.caps.flags.has('alive'),
     kids,

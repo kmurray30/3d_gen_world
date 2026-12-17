@@ -48,7 +48,8 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
     return [
       { op: 'call', verb: 'strike', roles: tool ? { self: who, target: victim, tool } : { self: who, target: victim } },
       { op: 'detach', id: victim, part: `${victim}%${kind}`, ref: part },
-      { op: 'say', id: victim, text: 'Oops!', dur: 1.2 },
+      // a head off is death: the world has the one who did it and those near react (engine/death.ts)
+      ...(part === 'head' ? [] : [{ op: 'say' as const, id: victim, text: 'Oops!', dur: 1.2 }]),
     ];
   }
   // a held thing swung round over the head (a snake, a lasso, a flag)

@@ -257,7 +257,7 @@ export const ROWS: readonly Row[] = [
   {
     // a living thing that feels the heat gets out of it, unless it is busy (putting the fire out) or cannot move
     id: 'flee',
-    requires: (c) => has(c.p, 'alive') && !isOn(c.e, 'knocked_out') && !isOn(c.e, 'asleep') && !isOn(c.e, 'frozen'),
+    requires: (c) => has(c.p, 'alive') && !isOn(c.e, 'knocked_out') && !isOn(c.e, 'dead') && !isOn(c.e, 'asleep') && !isOn(c.e, 'frozen'),
     crossed: (c) => c.temp >= FLEE_C && c.hotFrom !== null && !c.busy(),
     fire: (c, o) => {
       o.face(c.e, 'scared');
@@ -273,7 +273,7 @@ export const ROWS: readonly Row[] = [
       if (c.inside !== null) add(c, 'smoke', 0.05 * c.dt);
       else c.m.smoke = Math.max(0, (c.m.smoke ?? 0) - 0.1 * c.dt);
     },
-    crossed: (c) => (c.m.smoke ?? 0) >= 1 && !isOn(c.e, 'knocked_out'),
+    crossed: (c) => (c.m.smoke ?? 0) >= 1 && !isOn(c.e, 'knocked_out') && !isOn(c.e, 'dead'),
     fire: (c, o) => {
       o.state(c.e, 'knocked_out', true);
       o.anim(c.e, 'fall_over');
@@ -286,7 +286,7 @@ export const ROWS: readonly Row[] = [
     accrue: (c) => {
       if (c.temp > HURT_C) add(c, 'dmg', 0.1 * c.dt);
     },
-    crossed: (c) => (c.m.dmg ?? 0) >= 1 && !isOn(c.e, has(c.p, 'alive') ? 'burned' : 'broken'),
+    crossed: (c) => (c.m.dmg ?? 0) >= 1 && !isOn(c.e, has(c.p, 'alive') ? 'burned' : 'broken') && !isOn(c.e, 'dead'),
     fire: (c, o) => {
       if (has(c.p, 'alive')) {
         o.state(c.e, 'burned', true);

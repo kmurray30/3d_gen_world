@@ -31,6 +31,7 @@ import { structureEntity } from '../structure/entity';
 import type { Structure } from '../structure/types';
 import type { AnyAction, Channel, Script, Task } from './scheduler';
 import type { Engine } from './index';
+import { canDie, deadSkips, isDead, missingVital, onDeath, refuseDead, vitalLoss } from './death';
 
 const SPEED_M: Record<NonNullable<MoveAction['speed']>, number> = { slow: 0.7, walk: 1.4, run: 4, fly: 3, instant: Infinity };
 const CHASE_CAP_S = 12;
@@ -658,11 +659,15 @@ function setTasks(action: ResolvedSet, engine: Engine): Task[] {
             if (prev !== e.state.expression) engine.emit({ type: 'stateChange', id: e.id, key: 'expression', value: action.expression });
           }
           if (action.state) {
+            const wasDead = isDead(e);
             for (const [key, value] of Object.entries(action.state)) {
+              // dead is dead: brought back to life only when nothing vital is off (reattach the head first)
+              if (key === 'dead' && value !== true && wasDead && missingVital(e)) continue;
               const prev = e.state[key];
               e.state[key] = value;
               if (prev !== value) engine.emit({ type: 'stateChange', id: e.id, key, value });
             }
+            if (!wasDead && isDead(e) && canDie(engine, e)) onDeath(engine, e, engine.scheduler.current);
           }
           return true;
         },
@@ -697,12 +702,15 @@ function setTasks(action: ResolvedSet, engine: Engine): Task[] {
       ),
     );
   }
-  // knocked out, a body falls over where it stands (and stays down); coming round, it gets up again
+  // knocked out or dead, a body falls over where it stands (and stays down); coming round, it gets up again, unless
+  // it is dead (the state above is set first: these read what it came to)
   const ko = action.state?.knocked_out;
-  const tiltTo = action.tilt ?? (typeof ko === 'boolean' ? (ko ? KNOCKED_TILT : 0) : undefined);
-  if (tiltTo !== undefined) {
+  const dead = action.state?.dead;
+  if (action.tilt !== undefined || typeof ko === 'boolean' || typeof dead === 'boolean') {
     let from = 0;
-    const to = tiltTo;
+    let to = 0;
+    /** Dying: it drops like a sack and bounces once where it lands. */
+    let drops = false;
     tasks.push(
       new Tween(
         action.id,
@@ -710,12 +718,17 @@ function setTasks(action: ResolvedSet, engine: Engine): Task[] {
         dur,
         (k) => {
           const e = w.get(action.id);
-          if (e) e.tilt = lerp(from, to, easeInOut(k));
+          if (!e) return;
+          if (!drops) e.tilt = lerp(from, to, easeInOut(k));
+          else e.tilt = k < 0.75 ? lerp(from, to, easeIn(k / 0.75)) : to - 7 * Math.sin((Math.PI * (k - 0.75)) / 0.25);
         },
         () => {
           const e = w.get(action.id);
           if (!e) return false;
           from = e.tilt;
+          const down = (isDead(e) && canDie(engine, e)) || e.state.knocked_out === true;
+          to = action.tilt ?? (down ? KNOCKED_TILT : 0);
+          drops = dead === true && action.tilt === undefined && isDead(e) && Math.abs(to - from) > 30;
           return true;
         },
         undefined,
@@ -897,8 +910,8 @@ function removeTasks(action: RemoveAction, engine: Engine): Task[] {
 }
 
 /** A piece comes off its owner, becomes its own thing at the same spot, and falls to the ground. A living thing
- *  that loses its head (a paper cutout's pops off) is knocked out: it falls over and lies there, and the head
- *  bounces once where it lands. */
+ *  that loses its head (a paper cutout's pops off) or is cut in half is dead: it falls over and lies there for good,
+ *  and the head bounces once where it lands. */
 function detachTasks(action: ResolvedDetach, engine: Engine): Task[] {
   return [
     new Tween(
@@ -910,8 +923,9 @@ function detachTasks(action: ResolvedDetach, engine: Engine): Task[] {
         const got = engine.detachPiece(action.id, action.part, action.newId);
         if (got === null) return false;
         const owner = engine.world.get(action.id);
-        if (owner && lostHead(engine, owner, got)) {
-          engine.run([{ op: 'set', id: owner.id, state: { knocked_out: true }, dur: 0.6, delay: 0.2 }, { op: 'anim', id: got, name: 'bounce', delay: 1 }], `rule_ko_${engine.nextKey()}`);
+        // a living thing that loses its head (or is cut in half) is dead, for good (death.ts)
+        if (owner && vitalLoss(engine, owner, got)) {
+          engine.run([{ op: 'set', id: owner.id, state: { dead: true }, dur: 0.7, delay: 0.2 }, { op: 'anim', id: got, name: 'bounce', delay: 1 }], `rule_dead_${engine.nextKey()}`);
         }
         return true;
       },
@@ -920,15 +934,6 @@ function detachTasks(action: ResolvedDetach, engine: Engine): Task[] {
     ),
     new FallTask(action.newId, engine, (action.delay ?? 0) + 0.01, action.id),
   ];
-}
-
-/** Whether the piece `pieceId` that just came off `owner` was a living thing's head (or the neck it is on). */
-export function lostHead(engine: Engine, owner: Entity, pieceId: string): boolean {
-  const piece = engine.world.get(pieceId);
-  const fig = figureOfEntity(owner);
-  if (!piece || !fig || owner.state.knocked_out === true || !(engine.props(owner)?.flags ?? []).includes('alive')) return false;
-  const k = kindOf(fig, String(piece.state.piece));
-  return k === 'head' || k === 'neck';
 }
 
 function reattachTask(action: ReattachAction, engine: Engine): Task {
@@ -2429,9 +2434,12 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
   // a command's own step that acts on what a verb of it failed to act on (the arm that was not cut off, the man who
   // was not hit) is skipped: it depends on that verb (engine/plan.ts)
   const dependent = script.callDepth === 0 && CONSEQUENCES.has(step.op);
+  // a dead thing does nothing by itself (death.ts): a command's step that would have it act is passed over, a
+  // bystander saying so
   const each = (ref: string, op: string, fn: (id: string) => Task | Task[] | null): Task[] =>
     idsOf(engine, script, ref, op)
       .filter((id) => !script.isLost(id) && !(dependent && dependsOnFailure(script, id)))
+      .filter((id) => !deadSkips(engine, step, id) || (root.streamed && script.callDepth === 0 && refuseDead(engine, script, id), false))
       .flatMap((id) => fn(id) ?? []);
   // a move inside a click's act, or by an offset of its own, keeps the way it faces (as v1's do)
   const actKeep = root.id.startsWith('act_');
@@ -2590,6 +2598,10 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
             const who = ent(step.id);
             if (!who) {
               engine.warn('STEP_SKIPPED', `goal for ${step.id}: there is no ${step.id}`);
+              return true;
+            }
+            if (isDead(engine.world.get(who))) {
+              refuseDead(engine, script, who);
               return true;
             }
             const after = step.after !== undefined ? ent(step.after) : undefined;

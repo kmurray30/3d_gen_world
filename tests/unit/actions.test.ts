@@ -59,7 +59,7 @@ async function served(e: Engine, text: string): Promise<{ steps: Step2[]; errors
 }
 
 describe('a body part comes off', () => {
-  it("knocks a head off: the head is a thing of its own, the body is knocked out and lies there, and it's picked up", () => {
+  it("knocks a head off: the head is a thing of its own, the body is dead and lies there, and it's picked up", () => {
     const e = cast(thing('man_1', 'man', [0, 0, 0]), thing('woman_1', 'woman', [1.5, 0, 1]));
     const w = warnings(e);
     command(e, [{ op: 'detach', id: 'man_1', part: 'man_1%head', ref: 'head' }], 2);
@@ -68,7 +68,8 @@ describe('a body part comes off', () => {
     expect(head).toBeTruthy();
     expect(head.word).toBe('man#head');
     expect(man.state.off_head).toBe(true);
-    expect(man.state.knocked_out).toBe(true);
+    expect(man.state.dead).toBe(true);
+    expect(man.state.knocked_out).toBeUndefined();
     expect(man.tilt).toBeCloseTo(KNOCKED_TILT, 5);
     // it fell to the ground, and it is no longer alive: a thing a woman can pick up
     expect(head.parent).toBeUndefined();
@@ -78,7 +79,7 @@ describe('a body part comes off', () => {
     expect(canLift(e, e.world.get('woman_1')!, head)).toBe(true);
     command(e, [{ op: 'call', verb: 'pick_up', roles: { self: 'woman_1', item: head.id } }]);
     expect(head.parent).toBe('woman_1');
-    // idle life leaves a knocked-out body where it lies
+    // idle life leaves a dead body where it lies
     e.idle.enabled = true;
     const at = [...man.pos];
     for (let i = 0; i < 30 * 30; i++) e.step();
@@ -112,19 +113,25 @@ describe('a body part comes off', () => {
     expect(restLift({ ...man, parent: 'woman_1' }, 1.78, 0.25)).toBeCloseTo(0.89, 5);
   });
 
-  it('puts the head back on: the body comes round and gets up', () => {
+  it('puts the head back on: the body stays dead until it is brought back to life', () => {
     const e = cast(thing('man_1', 'man', [0, 0, 0]));
     command(e, [{ op: 'detach', id: 'man_1', part: 'man_1%head', ref: 'head' }], 1);
     const head = e.world.list().find((x) => x.state.piece_of === 'man_1')!;
+    // not without its head
+    command(e, [{ op: 'set', id: 'man_1', state: { dead: false } }], 1);
+    expect(e.world.get('man_1')!.state.dead).toBe(true);
     command(e, [{ op: 'reattach', id: head.id }], 1);
     const man = e.world.get('man_1')!;
     expect(e.world.has(head.id)).toBe(false);
-    expect(man.state.knocked_out).toBe(false);
     expect(man.state.off_head).toBeUndefined();
+    expect(man.state.dead).toBe(true);
+    expect(man.tilt).toBeCloseTo(KNOCKED_TILT, 5);
+    command(e, [{ op: 'set', id: 'man_1', state: { dead: false } }], 1);
+    expect(man.state.dead).toBe(false);
     expect(man.tilt).toBeCloseTo(0, 5);
   });
 
-  it('takes off an arm, a dog its tail and a car a wheel the same way; only a head knocks out', () => {
+  it('takes off an arm, a dog its tail and a car a wheel the same way; only a head kills', () => {
     const e = cast(thing('robot_1', 'robot', [0, 0, 0]), thing('dog_1', 'dog', [2, 0, 0]), thing('car_1', 'car', [-4, 0, 0]));
     command(e, [
       { op: 'detach', id: 'robot_1', part: 'robot_1%upper_arm:r', ref: 'arm' },
@@ -135,6 +142,7 @@ describe('a body part comes off', () => {
       const piece = e.world.list().find((x) => x.state.piece_of === id);
       expect(piece, id).toBeTruthy();
       expect(e.world.get(id)!.state.knocked_out).toBeUndefined();
+      expect(e.world.get(id)!.state.dead).toBeUndefined();
     }
   });
 
@@ -244,9 +252,9 @@ describe('typed commands (the mock LLM, validated as the server does)', () => {
     e.world.player.pos = [0, 0, 2];
     const { steps, errors } = await served(e, "the knight cuts off the man's head with the sword");
     expect(errors).toEqual([]);
-    expect(steps.map((s) => s.op)).toEqual(['call', 'detach', 'say']);
+    expect(steps.map((s) => s.op)).toEqual(['call', 'detach']);
     command(e, steps, 2);
-    expect(e.world.get('man_1')!.state.knocked_out).toBe(true);
+    expect(e.world.get('man_1')!.state.dead).toBe(true);
     expect(e.world.get('man_1_head')?.word).toBe('man#head');
   });
 
@@ -278,7 +286,7 @@ describe('typed commands (the mock LLM, validated as the server does)', () => {
       createdAt: 0,
       seed: 5,
     };
-    // as the game runs it: idle life on (a knocked-out man stays down)
+    // as the game runs it: idle life on (a dead man stays down)
     const live = new Engine(structuredClone(world));
     live.fixedStep = true;
     live.startLog(new CommandLog());
@@ -292,7 +300,7 @@ describe('typed commands (the mock LLM, validated as the server does)', () => {
     const want = digest(live.world);
     const again = replay(structuredClone(world), live.log!);
     expect(digest(again.world)).toBe(want);
-    expect(again.world.get('man_1')!.state.knocked_out).toBe(true);
+    expect(again.world.get('man_1')!.state.dead).toBe(true);
     expect(again.world.get('snake_1')!.parent).toBe('woman_1');
   });
 });
@@ -329,6 +337,7 @@ describe('the validator and the prompt', () => {
     expect(p).toContain('strike {self:');
     expect(p).toContain('"man_1%head"');
     expect(p).toContain('knocked_out');
+    expect(p).toContain('dead true');
     expect(p).toMatch(/slapstick/i);
   });
 });

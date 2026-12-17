@@ -108,7 +108,7 @@ describe('item interactions on the action buttons', () => {
     expect(e.world.get('ball')!.parent).toBeUndefined();
   });
 
-  it('hits a man with a sword (cartoon: knocked out or his head pops off), and wakes him up', () => {
+  it('hits a man with a sword (cartoon: knocked out, or his head pops off and he is dead), and wakes him up if he can be', () => {
     const e = world(thing('s', 'sword', [0.4, 0, 5]), thing('m', 'man', [0, 0, 2.5]));
     e.world.player.pos = [0, 0, 5];
     hold(e, 's');
@@ -116,14 +116,29 @@ describe('item interactions on the action buttons', () => {
     press(e, 'm', 'use', 'Hit man with sword');
     run(e, 2);
     const m = e.world.get('m')!;
-    expect(m.state.knocked_out).toBe(true);
-    // no more hitting a man who is down; empty-handed, he is woken up (his head back on, if it came off)
+    const dead = m.state.dead === true;
+    expect(dead || m.state.knocked_out === true).toBe(true);
+    expect(e.world.list().some((x) => x.state.piece_of === 'm')).toBe(dead);
+    // no more hitting a man who is down; empty-handed, one knocked out is woken up, a dead one is not (dead is dead)
     if (e.world.player.held) e.release('drop');
     run(e, 1);
     expect(all(planActions(e, 'm'))).not.toContain('Hit man with sword');
-    press(e, 'm', 'use', 'Wake man up');
-    expect(e.world.get('m')!.state.knocked_out).toBe(false);
-    expect(e.world.list().some((x) => x.state.piece_of === 'm')).toBe(false);
+    if (dead) {
+      expect(all(planActions(e, 'm'))).not.toContain('Wake man up');
+      run(e, 10);
+      expect(e.world.get('m')!.state.dead).toBe(true);
+      expect(e.world.list().some((x) => x.state.piece_of === 'm')).toBe(true);
+    } else {
+      press(e, 'm', 'use', 'Wake man up');
+      expect(e.world.get('m')!.state.knocked_out).toBe(false);
+    }
+    // a man knocked out comes round
+    const k = world(thing('k', 'man', [0, 0, 2.5]));
+    k.world.player.pos = [0, 0, 5];
+    k.run([{ op: 'set', id: 'k', state: { knocked_out: true } }]);
+    run(k, 1);
+    press(k, 'k', 'use', 'Wake man up');
+    expect(k.world.get('k')!.state.knocked_out).toBe(false);
   });
 
   it('calls someone on the phone: their phone rings, they answer and come over', () => {

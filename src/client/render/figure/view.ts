@@ -286,7 +286,10 @@ export class FigureView {
     // the engine's terms on top of the clip (design §7.3): the seated pose, the entity's own part poses (a door
     // left open, a spinning propeller, a piece taken off) and a pose a reach holds
     this.animator.held = e.pose ? Object.keys(e.pose) : null;
-    const clip = this.still ? STILL : this.animator.pose();
+    // the dead, and a piece taken off something, lie still: no idle loop, no breathing, no blinking (death.ts)
+    const piece = typeof e.state.piece_of === 'string';
+    const lifeless = e.state.dead === true || piece;
+    const clip = this.still || lifeless ? STILL : this.animator.pose();
     const pose = { ...clip, j: { ...clip.j }, t: clip.t ? { ...clip.t } : undefined, sc: clip.sc ? { ...clip.sc } : undefined };
     applyEngineTerms(pose, e, this.fig, this.clock);
     addWheelTurns(this.fig, tr?.wheels, pose.j);
@@ -295,7 +298,8 @@ export class FigureView {
       const st = e.state[`op_${name}`];
       look.setLit(name, typeof st === 'boolean' ? st : !!this.fig.parts.find((p) => p.name === name)?.mover?.on);
     }
-    const expr = this.animator.expression();
+    // a head taken off keeps the look it had then; a dead body's eyes are shut
+    const expr: Expr = lifeless ? (piece ? 'surprised' : 'sleepy') : this.animator.expression();
     const s = this.scaleOf(e);
     this.looks.update(e, pos, this.fig.heightM * s, dt);
     const alpha = e.alpha ?? 1;
