@@ -24,7 +24,7 @@
  * interact, nothing walks the player over, and what does not have the player do it themselves (a thing's own verb,
  * a held magnet or phone) runs beside a gesture of their arm at the thing (`at`).
  */
-import type { Entity } from '../types';
+import type { Entity, Vec3 } from '../types';
 import { isDead, isDown } from './death';
 import { throwSeconds, type Engine, type ReleaseHow } from './index';
 import type { Step2 } from '../program/schema';
@@ -318,8 +318,9 @@ export function getOffAction(engine: Engine): PlannedAction | null {
   return { label: `Get off ${name}`, run: { kind: 'steps', text: `i get off the ${name}`, steps: [{ op: 'call', verb: 'dismount', roles: { self: 'player', target: m.id } }] } };
 }
 
-/** The four buttons for the player looking at `target` (an entity id, or none). */
-export function planActions(engine: Engine, target?: string | null): ActionPlan {
+/** The four buttons for the player looking at `target` (an entity id, or none), at the point `at` on it where the
+ *  crosshair meets it, when the client has one (it picks out someone's behind for the evil button). */
+export function planActions(engine: Engine, target?: string | null, at?: Vec3 | null): ActionPlan {
   // riding, the pad steers and the one button gets off
   const off = getOffAction(engine);
   if (off) return { use: off };
@@ -495,7 +496,7 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
   const throwAt = held && thing ? throwAtAction(engine, held, thing) : null;
   if (throwAt) plan.interact = throwAt;
   // the mean-but-funny one (program/mischief.ts), on a button of its own
-  const evil = mischiefFor(engine, held, thing);
+  const evil = mischiefFor(engine, held, thing, at);
   if (evil) plan.evil = { label: evil.label, run: { kind: 'steps', text: evil.text, steps: evil.steps } };
   // the player's arm gestures at the thing when the steps do not have them do it themselves
   if (thing) for (const a of Object.values(plan)) if (a?.run?.kind === 'steps' && !namesPlayer(a.run.steps)) a.run = { ...a.run, at: thing.id };

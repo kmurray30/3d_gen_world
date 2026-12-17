@@ -140,6 +140,9 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   }
   const slug = world.slug;
   let targetId: string | undefined;
+  /** Where on the target the player clicked or tapped (world coords), when they did: the evil button reads
+   *  someone's behind from it (program/mischief.ts `lookZone`). */
+  let targetAt: Vec3 | undefined;
   let busy = false;
   // seeded by the world (its seed, else its slug), so every client of a world draws the same random numbers
   const engine = new Engine(world);
@@ -426,6 +429,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     if (hit) engine.poke(hit.id, hit.piece);
     // with the mouse free, the action buttons act on what was last clicked
     targetId = hit?.id;
+    targetAt = hit?.point;
     hud.setTarget(hit ? (engine.world.get(hit.id)?.label ?? null) : null);
     return false;
   };
@@ -435,9 +439,18 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   /** A thing tapped on a phone stays the target a while, until you walk off from it. */
   let tapped: { id: string; at: number } | null = null;
   let planAt = 0;
+  /** Where the player looks on the target: the crosshair's ray when it is on it (the middle of the view), else
+   *  where they clicked or tapped it. Only what the buttons offer depends on it; what a button does is logged as
+   *  steps, so replays never read it. */
+  const aimPoint = (): Vec3 | undefined => {
+    if (!targetId) return undefined;
+    const mid = scene.pickPart(0, 0);
+    if (mid && mid.id === targetId) return mid.point;
+    return targetAt;
+  };
   const pressAction = (slot: ActionSlot) => {
     if (drive?.active) return;
-    const a = planActions(engine, targetId)[slot];
+    const a = planActions(engine, targetId, aimPoint())[slot];
     if (!a?.run || a.disabled) return;
     click();
     runAction(engine, a.run, () => store.pushUndo());
@@ -539,6 +552,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       if (hit) engine.poke(hit.id, hit.piece);
       const e = id ? engine.world.get(id) : undefined;
       targetId = e?.id;
+      targetAt = e ? hit?.point : undefined;
       tapped = e ? { id: e.id, at: performance.now() } : null;
       hud.setTarget(e ? e.label : null);
       planAt = 0;
@@ -567,7 +581,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     let ahead: { id: string; d: number } | null = null;
     for (const t of w.entities.values()) {
       // a thing inside another (the slice in the toaster's slot) is the other's: aim at the toaster
-      if (t.hidden || t.local || t.id === p.held || t.structure || insideOther(t) || t.id === PLAYER_BODY || t.parent === PLAYER_BODY) continue;
+      if (t.hidden || t.local || t.id === p.held || t.structure || insideOther(t) || t.id === PLAYER_BODY || t.parent === PLAYER_BODY || t.id.startsWith('mischief_')) continue;
       const q = w.worldPos(t);
       const dx = q[0] - p.pos[0], dz = q[2] - p.pos[2];
       const d = Math.hypot(dx, dz);
@@ -705,13 +719,14 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       const id = tapped?.id ?? lookTarget();
       if (id !== targetId) {
         targetId = id;
+        targetAt = undefined;
         hud.setTarget(id ? (engine.world.get(id)?.label ?? null) : null);
       }
       hud.setCrosshair(rig.mode === 'first', !!id);
     }
     if (now - planAt > 120) {
       planAt = now;
-      actionBar.set(driving ? {} : planActions(engine, targetId));
+      actionBar.set(driving ? {} : planActions(engine, targetId, aimPoint()));
       // (not to what they ride: that one is under them)
       talk.update(driving || targetId === engine.mount?.id ? undefined : targetId);
     }

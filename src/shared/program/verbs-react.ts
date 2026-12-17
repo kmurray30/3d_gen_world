@@ -9,13 +9,18 @@
  *  - avoid: get well away from `target` at a run and glare back from there. A command's touch keeps idle life off
  *    a thing for a while (idle.ts), so they stay away that long, deterministically;
  *  - recoil: anything alive jumps back from `target` its own way: hop on feet, fly on wings, else a shudder;
- *  - slap_back: march up to `target`, furious, and slap them across the head (getting someone back for a prank).
+ *  - slap_back: march up to `target`, furious, and slap them across the head (getting someone back for a prank);
+ *  - the pranks (smack_butt, wedgie, wet_willy, fart_at, moon, flip_off, ...): one verb per direct mischief, `self`
+ *    doing it to `target`. A typed command calls them; what they do is the evil button's own steps
+ *    (program/mischief.ts `prankSteps`, which the call runs in place of the stand-in steps here), so a typed "smack
+ *    her ass" plays exactly what the button does, children never included.
  *
  * What they say is the caller's (a line picked for the joke); these are the body. `avoid` and `recoil` take an
  * entity as `target`; mischief.ts writes the same moves with the player named directly, since the player is no
  * entity unless a body stands in for them.
  */
 import type { Program } from './schema';
+import { DIRECT_MISCHIEF } from './mischief';
 
 const PERSON = { rig: ['biped' as const] };
 
@@ -112,4 +117,16 @@ export const SLAP_BACK: Program = {
   ],
 };
 
-export const REACT_VERBS: readonly Program[] = [GAG, COWER, HANDS_UP, AVOID, RECOIL, SLAP_BACK];
+/** One verb per direct mischief (`call smack_butt {self, target}`). The steps here only stand in: a call runs the
+ *  mischief's own (engine/subscript.ts asks `prankSteps`). */
+export const PRANK_VERBS: readonly Program[] = DIRECT_MISCHIEF.map(
+  (d): Program => ({
+    v: 2,
+    class: 'shared',
+    verb: d.verb,
+    roles: { self: {}, target: { flags: ['alive'] } },
+    steps: [{ op: 'anim', id: 'self', name: 'point' }],
+  }),
+);
+
+export const REACT_VERBS: readonly Program[] = [GAG, COWER, HANDS_UP, AVOID, RECOIL, SLAP_BACK, ...PRANK_VERBS];

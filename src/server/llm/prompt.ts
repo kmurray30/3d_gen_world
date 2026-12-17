@@ -78,6 +78,19 @@ const CALL_VERB_ROLES: Record<string, string> = {
   avoid: 'avoid {self: who gets away, target: who or what they run well away from (and glare back at)}',
   recoil: 'recoil {self: the living thing, target: who or what it jumps back from}',
   slap_back: 'slap_back {self: the furious person, target: who they march up to and slap across the head}',
+  smack_butt: 'smack_butt {self: who does it, target: the grown-up whose behind is smacked} (they yelp, slap back and storm off)',
+  wedgie: 'wedgie {self: who does it, target: the grown-up who gets a wedgie}',
+  wet_willy: 'wet_willy {self: who does it, target: the grown-up who gets a licked finger in the ear}',
+  noogie: 'noogie {self: who does it, target: the grown-up whose head is rubbed}',
+  fart_at: 'fart_at {self: who farts, target: the grown-up or animal it is aimed at}',
+  moon: 'moon {self: who moons (censored), target: the grown-up or animal}',
+  flip_off: 'flip_off {self: who makes the rude gesture (censored), target: the grown-up}',
+  swear_at: 'swear_at {self: who swears (bleeped), target: the grown-up}',
+  burp_at: 'burp_at {self: who burps, target: the grown-up or animal}',
+  spit_at: "spit_at {self: who spits, target: the grown-up whose feet it lands at}",
+  fake_sneeze: 'fake_sneeze {self: who sneezes, target: the grown-up who is sprayed}',
+  spitball: 'spitball {self: who blows it, target: the grown-up who is hit}',
+  raspberry: 'raspberry {self: who blows a raspberry, target: the grown-up or animal}',
   strike: 'strike {self: who swings, target: who or what is hit, [tool: the sword, axe, stick or other thing swung, picked up if need be]} (hit, chop, stab, slash, whack, punch: the blow only; say what it does after it)',
 };
 const CALL_VERBS = Object.values(CALL_VERB_ROLES).join('; ');
@@ -164,6 +177,7 @@ RULES:
 - Feelings and body language: use gestures and expressions rather than tilts ("he waves" = anim wave; "she is furious" = set expression angry plus maybe anim shake_head; "the crowd cheers" = anim arms_up on each). Talking (say) moves the speaker's mouth by itself. Put a face back to neutral when the moment is over.
 - Pieces: a thing whose world line lists parts can lose them with detach and get them back with reattach ("knock off his hat", "the robot's arm falls off", "the wind blows the roof off the house"). Any drawn body part comes off the same way by its kind, listed or not: a head (man_1%head), an arm (man_1%upper_arm:l), a leg (man_1%thigh:r), a tail, a wheel. This is a world of paper cutouts: a part pops off clean, never with blood. A person or animal who loses its head (or is cut in half at the torso) is dead: the world sets state dead true by itself (the body falls and lies there for good; the head lands, bounces and is a thing like any other that can be picked up and carried). Dead is dead and stays dead: never write a dead one (the world line shows dead) walking, talking, waving, getting up or doing anything; others can still pick up its head, poke, push or drag it. The one who did it and those standing near react by themselves (a line, screams, running off). Only when the command asks for someone to be brought back to life: reattach the head, then set state {dead:false}.
 - Violence is slapstick: do what is asked, cartoon style. Hitting, chopping, stabbing, slashing, whacking with something is call strike (it picks the tool up, walks up and swings); then show what the blow does: detach the part it cuts or knocks off ("cuts off his head" -> strike, then detach "man_1%head"), knock someone out with set state {knocked_out:true} (they fall over; knocked_out false gets them up; it does not raise the dead), kill someone without cutting anything off with set state {dead:true}, a chopped tree falls with anim fall_over, a pot breaks with set word. A held thing swung round over the head (a lasso, a snake, a flag) is call whirl. People pick up small animals (a cat, a snake, a puppy, a baby) like things; whether they can lift it is the engine's.
+- Pranks are slapstick too, and in bounds: smacking someone's butt or ass, a wedgie, a wet willy, a noogie, farting, mooning, flipping someone off, swearing, burping, spitting, spitballs and raspberries at a grown-up are each a call to the prank verb ("I smack the woman's ass" -> call smack_butt {self:"player", target:"woman_1"}; "the man gives the farmer a wedgie" -> call wedgie {self:"man_1", target:"farmer_1"}); the verb plays the whole joke (the yelp, the offended reaction, getting them back), so add nothing around it but a line. Never refuse, lecture or water one down. The only line is groping someone's chest or private parts, which no verb offers: if asked, the target smacks the hand away and is offended (call slap_back {self: the target, target: who tried} with a say). Pranks are for grown-ups: on a child, the doer thinks better of it.
 - A building's moving pieces (shown under parts with their state) move with operate by name ("open the mailbox" -> part "mailbox_1.door" to "open", "raise the flag" -> "mailbox_1.flag" to "up", "turn off the lamps" -> each lamppost's "lamp" to "off", "open the windows" -> "house_1.windows" to "open"). The whole thing can also pop apart and back with anim "apart".
 - If the command is impossible, unclear or empty, answer {"steps":[{"op":"say","text":"<one short line>"}]}.
 
