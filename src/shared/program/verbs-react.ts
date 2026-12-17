@@ -8,7 +8,8 @@
  *  - hands_up: both arms up, scared;
  *  - avoid: get well away from `target` at a run and glare back from there. A command's touch keeps idle life off
  *    a thing for a while (idle.ts), so they stay away that long, deterministically;
- *  - recoil: anything alive jumps back from `target` its own way: hop on feet, fly on wings, else a shudder.
+ *  - recoil: anything alive jumps back from `target` its own way: hop on feet, fly on wings, else a shudder;
+ *  - slap_back: march up to `target`, furious, and slap them across the head (getting someone back for a prank).
  *
  * What they say is the caller's (a line picked for the joke); these are the body. `avoid` and `recoil` take an
  * entity as `target`; mischief.ts writes the same moves with the player named directly, since the player is no
@@ -97,4 +98,18 @@ export const RECOIL: Program = {
   ],
 };
 
-export const REACT_VERBS: readonly Program[] = [GAG, COWER, HANDS_UP, AVOID, RECOIL];
+/** Furious, march up to `target` and slap them across the head, and the hand back down. */
+export const SLAP_BACK: Program = {
+  v: 2,
+  class: 'shared',
+  verb: 'slap_back',
+  roles: { self: { rig: ['biped'], anchors: ['foot'] }, target: {} },
+  steps: [
+    { op: 'set', id: 'self', face: 'target', expression: 'angry' },
+    { op: 'move', id: 'self', to: { rel: 'near', of: 'target', dist: 'close' }, speed: 'run', style: 'walk' },
+    { op: 'reach', id: 'self', limb: 'handR', to: 'target@head', alt: ['target'], dur: 0.18, hold: 0.25 },
+    { op: 'par', do: [{ op: 'reach', id: 'self', limb: 'handR', back: true, dur: 0.3 }, { op: 'anim', id: 'target', name: 'shake' }] },
+  ],
+};
+
+export const REACT_VERBS: readonly Program[] = [GAG, COWER, HANDS_UP, AVOID, RECOIL, SLAP_BACK];
