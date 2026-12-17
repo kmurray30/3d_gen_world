@@ -6,7 +6,7 @@ import { framesOf } from '../../shared/figure/pose';
 import { apply, mul, toEuler, transpose } from '../../shared/figure/math';
 import type { CameraPose } from '../app/camera';
 import { FigureView } from './figure/view';
-import { ARM_SWAY, armStance, armsFigure, hasArms } from './figure/arm-stance';
+import { ARM_SWAY, armStance, armsFigure, hasArms, stanceHold } from './figure/arm-stance';
 
 /** Their outlines a fifth as thick as the figure's own: about 3 pixels a hand's breadth from the eye. */
 const INK = 0.2;
@@ -37,6 +37,13 @@ export class FirstPersonArms {
   private readonly ray = new THREE.Raycaster();
   private readonly ahead = new THREE.Vector3();
   private view: FigureView | null = null;
+  /** What the hands hold, drawn in the right hand as it is held (figure/hold.ts), riding the arms. */
+  private item: FigureView | null = null;
+  /** Whether the arms are drawing what the hands hold (the world then leaves it out). */
+  get holding(): boolean {
+    return !!this.item && this.holder.visible;
+  }
+  private stanceScale = 1;
   /** The screen shape and field of view the stance was worked out for ('' none yet). */
   private stanceFor = '';
   /** The screen shape and field of view at the last update, and how long (seconds) the screen has kept them. */
@@ -69,7 +76,7 @@ export class FirstPersonArms {
    * Show the arms of `avatar` (when `show`, and it has a person's arms) in the look of the world (the paper and the
    * sprites looks use folded paper), swaying with the walk while `moving`.
    */
-  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, dt: number, body: { at: Vec3; facing: number } | null = null): void {
+  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, dt: number, body: { at: Vec3; facing: number } | null = null, held: { item: Entity; both: boolean } | null = null): void {
     // the screen's shape is watched while the arms are hidden too, so they come back in the stance for it
     const shape = `${this.camera.aspect}|${this.camera.fov}`;
     this.steady = shape === this.shape ? this.steady + dt : 0;
@@ -78,6 +85,7 @@ export class FirstPersonArms {
     if (!avatar || !person || !hasArms(person)) {
       this.holder.visible = false;
       this.lastYaw = null;
+      this.hold(null, '', 0);
       return;
     }
     this.clock += dt;
@@ -115,6 +123,8 @@ export class FirstPersonArms {
       this.view.update(e, [0, 0, 0], cam.yaw, cam.pitch, false, 1, dt, null);
       this.lastYaw = null;
       this.holder.visible = true;
+      // what the body holds is in the world, in its hand
+      this.hold(null, style, dt);
       return;
     }
     this.inBody = false;
@@ -125,6 +135,7 @@ export class FirstPersonArms {
       const stance = armStance(person, { aspect: this.camera.aspect, fov: this.camera.fov, near: this.camera.near });
       this.stancePose = stance.pose;
       this.rig.scale.setScalar(stance.scale);
+      this.stanceScale = stance.scale;
       this.rig.rotation.set(0, Math.PI, 0);
       this.rig.position.set(...stance.at);
     }
@@ -135,6 +146,7 @@ export class FirstPersonArms {
     this.view.camDistance = 0;
     this.view.priority = 0;
     this.view.update(e, [0, 0, 0], cam.yaw, cam.pitch, false, 1, dt, null);
+    this.hold(held && { ...held, arms: e, fig }, style, dt);
     // walking: the arms bob down and side to side with each step; turning: they lag a little behind the view
     this.walk += ((moving ? 1 : 0) - this.walk) * Math.min(1, dt * 8);
     if (moving) this.phase += dt;
@@ -148,6 +160,36 @@ export class FirstPersonArms {
       0,
     );
     this.holder.visible = true;
+  }
+
+  /**
+   * Draw what the hands hold (or nothing): in the right hand, by its handle and pointing the way it is held (a blade
+   * up out of the fist, a cup upright), else resting against the hand as it stands; a thing carried in both arms
+   * between the hands. It rides the rig, so it is the arms' size and sways with them; its own size is its size in
+   * the world (the rig is scaled to the eye height, so it is scaled back).
+   */
+  private hold(h: { item: Entity; both: boolean; arms: Entity; fig: Figure } | null, style: string, dt: number): void {
+    const fig = h ? figureFor(h.item.word) : null;
+    if (this.item && (!h || !fig || this.item.fig !== fig || this.item.style !== style)) {
+      this.rig.remove(this.item.root);
+      this.item.dispose();
+      this.item = null;
+    }
+    if (!h || !fig || (style !== 'origami' && style !== 'toon' && style !== 'cel')) return;
+    if (!this.item) {
+      this.item = new FigureView('player-held', fig, style, this.shadowTex, 0, 1, INK, false);
+      this.item.noShadow = true;
+      this.rig.add(this.item.root);
+    }
+    const k = (h.item.scale || 1) / Math.max(1e-6, this.stanceScale);
+    const item: Entity = { ...h.item, id: 'player-held', parent: undefined, anchor: undefined, yaw: 0, flip: false, scale: k, hidden: false, alpha: 1, tilt: 0, rot: undefined };
+    const { at, held: hp, facing } = stanceHold(h.arms, h.fig, item, fig, h.both, this.stanceScale);
+    this.item.held = hp ? { R: hp.R, pivot: hp.grip } : null;
+    this.item.heldFacing = facing;
+    this.item.snapFacing = true;
+    this.item.camDistance = 0;
+    this.item.priority = 0;
+    this.item.update(item, at, 0, 0, false, 1, dt, null);
   }
 
   /**

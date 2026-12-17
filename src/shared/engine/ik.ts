@@ -18,7 +18,7 @@ import type { Channel, Script, Task } from './scheduler';
 import type { Engine } from './index';
 import type { AnimAction } from '../schema';
 import { ANIM } from '../schema';
-import { figureOfEntity } from './transform';
+import { figureOfEntity, thingAnchorWorld } from './transform';
 import { renderHeight } from './sizing';
 import { anchorWorld, applyBodyTerms, framesOf, restFacing, toWorldAxes, type IkHold } from '../figure/pose';
 import { anchorByName, anchorLocal, anchorRest, anchorsOf, parseAnchorRef, partsOfKind, resolveAnchor, type FigAnchor } from '../figure/anchors';
@@ -272,7 +272,7 @@ function resolveGoal(engine: Engine, actor: Entity, ref: string | Vec3, off: Vec
         const t = w.get(plain.id);
         if (!t) return null;
         const base = w.worldPos(t);
-        const p = tf && grip ? v3add(base, anchorWorld(t, tf, grip).at) : v3add(base, [0, renderHeight(t) / 2, 0]);
+        const p = tf && grip ? v3add(base, thingAnchorWorld(t, tf, grip, (id) => w.get(id)).at) : v3add(base, [0, renderHeight(t) / 2, 0]);
         return v3add(p, offW());
       },
     };
@@ -307,7 +307,7 @@ function resolveGoal(engine: Engine, actor: Entity, ref: string | Vec3, off: Vec
       const t = w.get(te.id);
       if (!t) return null;
       const base = w.worldPos(t);
-      const p = a ? anchorWorld(t, tf, a).at : partCentreWorld(t, tf, parts!);
+      const p = a ? thingAnchorWorld(t, tf, a, (id) => w.get(id)).at : partCentreWorld(t, tf, parts!);
       return v3add(v3add(base, p), offW());
     },
   };

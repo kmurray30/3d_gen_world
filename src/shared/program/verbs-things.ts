@@ -746,7 +746,7 @@ export const WHIRL: Program = {
  *  thing's), else across in front at chest height (a tree, a door); the target jolts. */
 const SWING_AT: Step2[] = [
   { op: 'set', id: 'self', face: 'target' },
-  { op: 'reach', id: 'self', limb: 'handR', to: 'self@head', off: [reach(-0.2), reach(0.5), reach(-0.1)], dur: 0.35 },
+  { op: 'reach', id: 'self', limb: 'handR', to: 'self@head', off: [reach(-0.45), reach(0.45), reach(-0.1)], dur: 0.35 },
   {
     op: 'par',
     do: [
