@@ -12,6 +12,8 @@ export type Material = (typeof MATERIALS)[number];
 export const FLAGS = [
   'flammable', 'meltable', 'toastable', 'edible', 'drinkable', 'conductive', 'magnetic', 'breakable', 'liquid', 'alive', 'container', 'openable', 'sittable', 'holdable',
   'wearable', 'rideable', 'rollable', 'floats', 'electric', 'magnet', 'sharp', 'soft', 'throwable', 'climbable', 'pourable', 'hot', 'cold',
+  // sealed food that bursts when heated through (an egg), kernels that pop (popcorn), things that swell (a marshmallow)
+  'bursts', 'pops', 'puffs',
 ] as const;
 export type Flag = (typeof FLAGS)[number];
 
@@ -22,7 +24,8 @@ export function sizeClass(largest: number): SizeClass {
   return largest < 0.1 ? 'tiny' : largest < 0.5 ? 'small' : largest < 1.5 ? 'medium' : largest < 5 ? 'large' : 'huge';
 }
 
-export const EVENTS = ['heat', 'cold', 'wet', 'impact', 'shock', 'cut', 'magnet', 'noise', 'scare'] as const;
+/** `radiate`: a microwave's waves, which heat what holds water and spark on metal and electronics (sim/appliances.ts). */
+export const EVENTS = ['heat', 'cold', 'wet', 'impact', 'shock', 'cut', 'magnet', 'noise', 'scare', 'radiate'] as const;
 export type SimEventType = (typeof EVENTS)[number];
 
 /** The `becomes` keys: the reaction-table rows that can swap a thing's word (§2.4). */

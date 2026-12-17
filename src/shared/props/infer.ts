@@ -42,7 +42,7 @@ mat('ice', 'ice snow snowball icicle snowman');
 mat('foam', 'foam sponge');
 mat('electronic', 'electronic phone smartphone laptop computer camcorder camera tv television radio keypad circuit chip battery console');
 mat('plastic', 'plastic hoverboard switch toy');
-mat('food', 'food toast bread cheese watermelon melon apple banana orange cake cookie pizza chocolate chocolates candy sandwich egg carrot pie donut muffin bagel waffle meat sausage');
+mat('food', 'food toast bread cheese watermelon melon apple banana orange cake cookie pizza chocolate chocolates candy sandwich egg carrot pie donut muffin bagel waffle meat sausage marshmallow popcorn potato tomato corn hamburger burger hotdog fries noodle noodles rice soup pancake grape');
 
 /** Name stems that say what a part is made of: materials and things that are only ever one material (a plank, a
  *  pane, a cushion). Object nouns (door, gate, cap) say nothing about a part: a steel gate's leaf is no wood. */
@@ -177,6 +177,10 @@ const SOFT = new Set(['pillow', 'cushion', 'plush', 'teddy', 'sofa', 'couch', 'm
 const MAGNETIC = new Set(['iron', 'steel', 'nail', 'screw', 'bolt', 'anvil', 'paperclip', 'horseshoe', 'magnet']);
 const CLIMBABLE = new Set(['tree', 'ladder', 'bunk', 'rope', 'climbing', 'wall', 'fence', 'rock']);
 const THROWABLE = new Set(['ball', 'snowball', 'frisbee', 'boomerang', 'dart', 'pebble', 'football']);
+/** Heated through, these burst (an egg), pop (popcorn) or swell (a marshmallow): sim/appliances.ts. */
+const BURSTS = new Set(['egg', 'sausage', 'hotdog', 'potato', 'tomato', 'grape', 'yolk']);
+const POPS = new Set(['popcorn', 'kernel', 'corn']);
+const PUFFS = new Set(['marshmallow']);
 const DRINKS = new Set(['water', 'milk', 'juice', 'coffee', 'tea', 'soda', 'lemonade', 'cocoa', 'potion']);
 const BUILDINGS = new Set(['house', 'store', 'shop', 'barn', 'cabin', 'cottage', 'castle', 'tower', 'church', 'school', 'hut', 'shed', 'garage', 'booth', 'kiosk', 'tent', 'igloo', 'palace', 'temple', 'station', 'hospital', 'library', 'bakery', 'cafe', 'restaurant', 'hotel', 'museum', 'well']);
 
@@ -311,6 +315,9 @@ function infer(fig: Figure): RuleFacts {
   if (any(CLIMBABLE) && !small) flags.add('climbable');
   if (has('flame')) flags.add('hot');
   if (main === 'ice') flags.add('cold');
+  if (main === 'food' && any(BURSTS)) flags.add('bursts');
+  if (main === 'food' && any(POPS)) flags.add('pops');
+  if (main === 'food' && any(PUFFS)) flags.add('puffs');
 
   /* ----- unit, emits ----- */
   let unit: string | undefined;

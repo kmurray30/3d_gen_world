@@ -47,6 +47,7 @@ import type { Structure } from '../structure/types';
 import type { Cause, WarnCode } from './codes';
 import { BODY_WORD, PLAYER_BODY, REACH_M, TRAVEL_VERBS, bodyEntity, bodyRefs, castPlayer, gestureSteps, isPersonWord, type BodySpec } from './body';
 import { mountOf, rideStep, type RideState, type SteerInput } from './ride';
+import { eatAfter, fizzleSteps, outOfOrder } from '../sim/appliances';
 
 /** What an event says, before the engine stamps it with its cause. */
 export type EngineEventBody =
@@ -279,6 +280,14 @@ export class Engine {
     }
     if (owner || isDead(e)) {
       this.run([{ op: 'anim', id, name: 'wobble', times: 1 }], sid);
+      this.emit({ type: 'poke', id });
+      return true;
+    }
+    // a broken gadget, a charred page: its act fizzles (sim/appliances.ts)
+    const ooo = outOfOrder(e, this.props(e), 'poke');
+    if (ooo) {
+      this.run(fizzleSteps(id, ooo) as unknown as ResolvedStep[], sid);
+      this.emit({ type: 'say', text: ooo.sigh, dur: 1.6 });
       this.emit({ type: 'poke', id });
       return true;
     }
@@ -1700,7 +1709,8 @@ export class Engine {
     const e = w.get(id);
     if (!e) return null;
     if (how === 'eat' && (this.props(e)?.flags ?? []).includes('edible')) {
-      this.emit({ type: 'say', text: `Mmm, ${e.label || e.word}!`, dur: 1.6 });
+      // burnt food makes them cough, hot food is hot (sim/appliances.ts)
+      this.emit({ type: 'say', text: eatAfter(e)?.line ?? `Mmm, ${e.label || e.word}!`, dur: 1.6 });
       this.removeEntity(id, 'fade');
       return id;
     }
