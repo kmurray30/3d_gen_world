@@ -75,6 +75,18 @@ describe('who works things, and what', () => {
     expect(at('man', 'operate', 'trapdoor')).toBe(true);
   });
 
+  it('works a door, a lever or a switch, but leaves a car door or a box lid to open and pull', () => {
+    for (const t of ['dump truck', 'box of chocolates', 'bucket']) {
+      expect(at('man', 'operate', t), `operate ${t}`).toBe(false);
+      expect(at('man', 'open', t) || at('man', 'pull', t), `open or pull ${t}`).toBe(true);
+    }
+    for (const t of ['door', 'trapdoor', 'light switch', 'lamp']) expect(at('man', 'operate', t), `operate ${t}`).toBe(true);
+    // a car is worked by its lights, not its door
+    const car = play('man', 'operate', 'car').trace.join(' / ');
+    expect(car).toContain("the car's lamp lights up");
+    expect(car).not.toContain('door');
+  });
+
   it('nobody works a person or an animal, or a coat but to open it', () => {
     for (const v of ['operate', 'switch', 'toggle', 'press']) expect(at('farmer', v, 'blacksmith'), v).toBe(false);
     for (const v of ['operate', 'turn']) expect(at('boy', v, 'leather jacket'), v).toBe(false);

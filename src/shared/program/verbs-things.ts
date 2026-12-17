@@ -13,7 +13,7 @@
  * Distances are measures of the bodies involved (§3.1), never metres, so a fairy rides a horse the same way a man
  * does and a giant pushes a car farther than a boy.
  */
-import type { Cond, Len, Program, Step2 } from './schema';
+import type { Cond, Len, Need, Program, Step2 } from './schema';
 
 /* ----- small builders ----- */
 
@@ -165,6 +165,13 @@ function swingOpen(step: number): Step2 {
 
 type Mover = 'hinge' | 'slider' | 'spinner' | 'light';
 
+/** What a mover must belong to for a verb to work it. Working a switch is not getting into a thing: the hinge of a
+ *  vehicle or a container (a car's door, a box's lid, a bucket's handle) is left to open and pull. A door's own hinge,
+ *  a lever's and a switch's are worked. */
+function worked(verb: string, type: Mover): Pick<Need, 'not'> {
+  return type === 'hinge' && verb !== 'pull' ? { not: ['rideable', 'container'] } : {};
+}
+
 /**
  * A person works a thing's mover of one type: the one nearest them, walked up to and reached, the hand going with
  * it while it moves (`follow`), then back. `to` is a state word or a fraction (§3.5); a list is worked in turn
@@ -175,7 +182,7 @@ function work(verb: string, type: Mover, to: Array<string | number>, dur = 0.5):
     v: 2,
     class: 'shared',
     verb,
-    roles: { self: { anchors: ['hand:r'] }, target: { anchors: [type] } },
+    roles: { self: { anchors: ['hand:r'] }, target: { anchors: [type], ...worked(verb, type) } },
     steps: [
       { op: 'pick', as: 'ctl', from: `target@${type}`, by: 'nearest', to: 'self' },
       {
