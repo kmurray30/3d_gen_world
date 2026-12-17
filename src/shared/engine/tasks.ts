@@ -22,6 +22,7 @@ import { bodyHeight, footprintRadius, renderHeight, massClassFor } from './sizin
 import { DIST_M, resolveOverlap, resolvePlace, stopAtEdge, supportAt, walkSurfaceAt } from './place';
 import { moverBody, pushOut, type MoverBody } from './collide';
 import { DETOUR, DETOUR_S, Steer } from './steer';
+import { standSpot } from './approach';
 import { PLAYER_BODY } from './body';
 import { faceViewer, flipFor, lerpAngle, visibleYaw, yawAlong } from './facing';
 import { structureEntity } from '../structure/entity';
@@ -1488,7 +1489,19 @@ class Move2Task extends BaseTask {
       // what an act moves is not stopped by the one acting (the man pushing the car is right behind it)
       const actor = this.script.lookup('self');
       if (this.style === 'slide' && actor?.k === 'ent') skip.push(...actor.ids.filter((x) => x !== e.id));
-      if (this.flat0 > 1e-3) this.steer = new Steer(w, e, moverBody(e, { skip, turns: !this.keepYaw }), this.style === 'slide' ? 'stop' : 'steer');
+      if (this.flat0 > 1e-3) {
+        const body = moverBody(e, { skip, turns: !this.keepYaw });
+        // a walker never goes into something solid to stand there: the nearest free spot round it instead
+        // (approach.ts); what it goes to (a seat, a bed) it may go into
+        if (living && this.style !== 'slide') {
+          const free = standSpot(w, e, body, this.dest, this.dest);
+          if (free && (free[0] !== this.dest[0] || free[2] !== this.dest[2])) {
+            this.dest = [free[0], this.dest[1], free[2]];
+            this.flat0 = Math.hypot(this.dest[0] - this.from[0], this.dest[2] - this.from[2]);
+          }
+        }
+        if (this.flat0 > 1e-3) this.steer = new Steer(w, e, body, this.style === 'slide' ? 'stop' : 'steer');
+      }
     }
     if (this.dur <= 1e-6) {
       e.pos = [...this.dest];

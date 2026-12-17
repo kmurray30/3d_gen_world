@@ -6,7 +6,7 @@
  * counts commands only. Cancelling the task cancels the child's running tasks, then runs the task's `fin` (a
  * `use` lets go of its place), in a `finally`.
  */
-import type { Vec3 } from '../types';
+import type { Entity, Vec3 } from '../types';
 import type { Engine } from './index';
 import type { Bound, Channel, Script, ScriptOwner, Task } from './scheduler';
 import type { StepOf } from '../program/schema';
@@ -17,6 +17,7 @@ import { figureOfEntity, isSolidFigure } from './transform';
 import { footprintRadius } from './sizing';
 import { moverBody } from './collide';
 import { DETOUR, DETOUR_S, Steer } from './steer';
+import { clearWay, standSpot } from './approach';
 import { slotsOf } from './occupancy';
 import { lerpAngle } from './facing';
 import { easeInOut } from './math';
@@ -247,11 +248,19 @@ export class UseTask extends SubScriptTask {
   }
 }
 
+/** Places on things a hand works (a handle, a button, a slot, a thing's top), which it may work from its own side of
+ *  what they are on; anything else (a seat, a stand, inside, another's body) is approached the way it faces. */
+const HANDLED = new Set(['grip', 'top', 'base', 'slot', 'hinge', 'slider', 'spinner', 'light', 'tip', 'emit', 'hook', 'pocket', 'wheel']);
+
 /**
  * A `use`'s approach and align (§3.5): walk to 0.75 × the actor's reach out along the anchor's normal (from the
  * nearest edge of its host's footprint when it has no normal or one within 45° of vertical), then turn to face it.
- * It claims the actor's ground and facing channels, so another command's walk takes the actor (and the use lets
- * go).
+ * Where that spot is in something solid (the table under a laptop), it walks to the nearest free spot round the
+ * place instead (approach.ts `standSpot`), and it never walks through anything to get there: stopped close by, or
+ * stuck within a reach and a bit, it stays where it is and turns to the place; a handle or a thing to take within
+ * a reach from its own side it works from there; stuck further off, it tries another
+ * side, twice at most. It claims the actor's ground and facing channels, so another command's walk takes the actor
+ * (and the use lets go).
  */
 class ApproachTask implements Task {
   entity: string;
@@ -265,10 +274,14 @@ class ApproachTask implements Task {
   private turn = -1;
   private yaw0 = 0;
   private yaw1 = 0;
+  /** The place, and how far from it is close enough when the way is shut or it is stuck. */
+  private at: Vec3 = [0, 0, 0];
+  private loose = 1;
   /** It walks round what is in the way, all but what it goes to. */
   private steer?: Steer;
   private t = 0;
   private cap = 0;
+  private tried: Array<[number, number]> = [];
   constructor(
     private readonly engine: Engine,
     private readonly actor: string,
@@ -302,24 +315,42 @@ class ApproachTask implements Task {
       x = c[0] + dx * r;
       z = c[2] + dz * r;
     }
+    this.at = [...p.at];
     this.dest = [x, w.ground(x, z), z];
     this.speed = e.kind === 'animal' ? 2.2 : 1.4;
-    const heading = (Math.atan2(p.at[0] - x, p.at[2] - z) * 180) / Math.PI;
-    const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
-    this.yaw1 = fig?.view === 'side' ? heading + 90 : heading;
-    if (Math.hypot(at[0] - x, at[2] - z) < 0.05) this.beginTurn(e.yaw ?? 0);
-    else {
-      w.detach(e.id);
-      if (w.onGround(e, 0.1)) {
-        this.steer = new Steer(w, e, moverBody(e, { skip: [host.id], turns: true }));
-        this.cap = (DETOUR * Math.hypot(at[0] - x, at[2] - z)) / this.speed + DETOUR_S;
+    if (!e.parent && w.onGround(e, 0.1)) {
+      const body = moverBody(e, { skip: [host.id], turns: true });
+      // close enough: within a reach and a bit of the place, more for a bigger body
+      this.loose = Math.max(0.7, reach + 0.35, body.r + 0.5);
+      const spot = standSpot(w, e, body, this.dest, this.at);
+      if (spot) this.dest = spot;
+      // a handle, a button or a thing to take within a reach from its own side when the way to the front is shut
+      // (across the table from the laptop's front): it does it from there rather than walk round
+      if (this.target.k === 'anchor' && HANDLED.has(this.target.a.type) && !clearWay(w, e, body, this.dest[0], this.dest[2])) {
+        const dx = at[0] - this.at[0], dz = at[2] - this.at[2];
+        const l = Math.hypot(dx, dz);
+        if (l > 1e-6) {
+          const own: Vec3 = [this.at[0] + (dx / l) * 0.75 * reach, at[1], this.at[2] + (dz / l) * 0.75 * reach];
+          const b = standSpot(w, e, body, own, this.at);
+          if (b && Math.hypot(b[0] - this.at[0], b[2] - this.at[2]) <= reach + 0.15 && Math.hypot(at[0] - b[0], at[2] - b[2]) + 0.5 < Math.hypot(at[0] - this.dest[0], at[2] - this.dest[2])) this.dest = b;
+        }
       }
-    }
+      if (Math.hypot(at[0] - this.dest[0], at[2] - this.dest[2]) >= 0.05) {
+        this.steer = new Steer(w, e, body);
+        this.cap = (DETOUR * Math.hypot(at[0] - this.dest[0], at[2] - this.dest[2])) / this.speed + DETOUR_S;
+      }
+    } else if (Math.hypot(at[0] - x, at[2] - z) >= 0.05) w.detach(e.id);
+    if (!this.steer && Math.hypot(at[0] - this.dest[0], at[2] - this.dest[2]) < 0.05) this.beginTurn(e);
     return true;
   }
-  private beginTurn(yaw: number): void {
+  /** Turn to face the place from wherever it stands. */
+  private beginTurn(e: Entity): void {
     this.turn = 0;
-    this.yaw0 = yaw;
+    this.yaw0 = e.yaw ?? 0;
+    const p = this.engine.world.worldPos(e);
+    const heading = Math.hypot(this.at[0] - p[0], this.at[2] - p[2]) > 1e-3 ? (Math.atan2(this.at[0] - p[0], this.at[2] - p[2]) * 180) / Math.PI : this.yaw0;
+    const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
+    this.yaw1 = fig?.view === 'side' ? heading + 90 : heading;
   }
   update(dt: number): boolean {
     const w = this.engine.world;
@@ -342,9 +373,21 @@ class ApproachTask implements Task {
       const [mx, mz] = steer.advance(this.dest[0], this.dest[2], step, dt);
       e.pos[1] = w.ground(e.pos[0], e.pos[2]);
       const left = Math.hypot(this.dest[0] - e.pos[0], this.dest[2] - e.pos[2]);
+      const off = Math.hypot(this.at[0] - e.pos[0], this.at[2] - e.pos[2]);
       if (left < 1e-3) e.pos = [...this.dest];
-      if (left < 1e-3 || this.t > this.cap || steer.stuck || (steer.blocked && left < steer.body.r + steer.body.len + 0.75)) {
-        this.beginTurn(e.yaw ?? 0);
+      const near = left < steer.body.r + steer.body.len + 0.75 || off < this.loose;
+      if (steer.stuck && !near && this.tried.length < 2 && this.t < this.cap) {
+        // stuck far off: another side
+        this.tried.push([this.dest[0], this.dest[2]]);
+        const spot = standSpot(w, e, steer.body, this.dest, this.at, this.tried);
+        if (spot) {
+          this.dest = spot;
+          this.steer = new Steer(w, e, steer.body);
+          return false;
+        }
+      }
+      if (left < 1e-3 || this.t > this.cap || steer.stuck || (steer.blocked && near)) {
+        this.beginTurn(e);
         return false;
       }
       const fig = isSolidFigure(e) ? figureOfEntity(e) : null;
@@ -356,7 +399,7 @@ class ApproachTask implements Task {
     }
     if (d <= step) {
       e.pos = [...this.dest];
-      this.beginTurn(e.yaw ?? 0);
+      this.beginTurn(e);
       return false;
     }
     e.pos[0] += (dx / d) * step;
