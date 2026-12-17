@@ -44,6 +44,9 @@ export function tower(params: Partial<TowerParams>, ctx: GenContext, decals: Par
       if (!b.sticker('window', x, y, z, 0.9, facing(a))) b.box(x, y, z, 0.6, 0.9, 0.06, 'glass', '#bfe9ff', { rot: facing(a), ghost: true, noInk: true });
     }
   }
+  // a ceiling under the cap: once a door is cut the tower is hollow, and its room's top is plaster, not the
+  // underside of the roof (inside the solid tower it is never seen)
+  b.prism(0, p.h - 0.12, 0, p.sides, p.r - 0.05, 0.06, 'plaster', '#f3eee4', { noInk: true, ghost: true });
   if (p.cap === 'cone') {
     b.prism(0, p.h - 0.05, 0, p.sides, p.r + 0.45, (p.r + 0.45) * 1.5, 'shingle', p.capColor, { rTop: 0, name: 'roof' });
     if (p.flag) flag(b, 0, p.h - 0.05 + (p.r + 0.45) * 1.5 - 0.1, 0, ctx);

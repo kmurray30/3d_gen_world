@@ -93,6 +93,9 @@ export const FLAG_HELP: Record<Flag, string> = {
   pourable: 'can be poured',
   hot: 'is hot by itself (a flame, a stove that is lit)',
   cold: 'is cold by itself (ice, snow)',
+  bursts: 'sealed food that explodes when heated through, as in a microwave (an egg, a sausage, a potato)',
+  pops: 'kernels that pop when heated (popcorn)',
+  puffs: 'swells up when heated (a marshmallow)',
 };
 
 /** The system prompt: the schema, what each field means, two worked answers. */

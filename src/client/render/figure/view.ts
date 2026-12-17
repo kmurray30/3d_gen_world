@@ -23,6 +23,7 @@ import { rotPlacement } from '../../../shared/props/units';
 import type { Transient } from '../../../shared/engine/world';
 import { addWheelTurns } from '../../../shared/engine/wheels';
 import { StateLook } from '../looks';
+import { partKinds } from '../../../shared/figure/kinds';
 
 export type FigureStyle = 'paper' | 'origami' | 'toon' | 'cel';
 const DEG = Math.PI / 180;
@@ -306,6 +307,11 @@ export class FigureView {
     const pose = { ...clip, j: { ...clip.j }, t: clip.t ? { ...clip.t } : undefined, sc: clip.sc ? { ...clip.sc } : undefined };
     applyEngineTerms(pose, e, this.fig, this.clock);
     addWheelTurns(this.fig, tr?.wheels, pose.j);
+    // zapped (a fork in a live toaster, sim/appliances.ts): the hair stands on end and fizzes
+    if (e.state.frazzled === true) {
+      const sc = (pose.sc ??= {});
+      for (const name of hairParts(this.fig)) sc[name] = (sc[name] ?? 1) * (1.45 + 0.12 * Math.sin(this.clock * 47 + name.length));
+    }
     // switchable lights, in every look
     for (const look of [this.toon, this.paper, this.paper2]) if (look) for (const name of look.lightParts) {
       const st = e.state[`op_${name}`];
@@ -451,4 +457,16 @@ export class FigureView {
     this.toon?.dispose();
     this.shadow.material.dispose();
   }
+}
+
+/** A figure's hair parts (memoised per figure). */
+const HAIR = new WeakMap<Figure, string[]>();
+function hairParts(fig: Figure): string[] {
+  let list = HAIR.get(fig);
+  if (!list) {
+    const kinds = partKinds(fig);
+    list = fig.parts.filter((p) => kinds.get(p.name)?.kind === 'hair').map((p) => p.name);
+    HAIR.set(fig, list);
+  }
+  return list;
 }

@@ -65,6 +65,12 @@ const SPECS: Record<string, Spec> = {
   dust: { shape: 'dust', colors: ['#d8c39a', '#bfa97a'], rate: 0, burst: 10, life: [0.4, 0.7], size: [0.2, 0.4], speed: [0.8, 1.6], dir: 'out', spread: 0.2, gravity: 3, grow: 0.8, drift: 0, origin: 'base', areaR: 0, floor: true },
   // a short crackle of hot bits (a shock, an electric thing breaking): quick, falling, flickering
   sparks: { shape: 'spark', colors: ['#fff6b0', '#ffd23f', '#ffffff'], end: ['#ff8a1f'], rate: 40, life: [0.3, 0.6], size: [0.06, 0.14], speed: [1.5, 3.2], dir: 'out', spread: 1.2, gravity: 7, drag: 0.8, grow: -0.4, drift: 0, origin: 'mid', areaR: 0, twinkle: true, scaleWithEntity: true, floor: true, min: 6 },
+  // a microwave's arcs on metal: quick blue-white flashes crackling all round the thing
+  arcs: { shape: 'flash', colors: ['#bfe6ff', '#ffffff', '#8fd0ff'], end: ['#6fa8ff'], rate: 30, life: [0.08, 0.2], size: [0.08, 0.2], speed: [0.2, 0.8], dir: 'out', spread: 1.5, gravity: 0, grow: 0.6, drift: 0, origin: 'mid', areaR: 0, twinkle: true, scaleWithEntity: true, min: 10 },
+  // a burst egg: yolk and white thrown about
+  splat: { shape: 'drop', colors: ['#ffd23f', '#fff4c2', '#ffffff'], rate: 0, burst: 28, life: [0.4, 0.8], size: [0.05, 0.12], speed: [1.2, 2.8], dir: 'out', spread: 1, gravity: 6, drag: 0.4, grow: 0.3, drift: 0, origin: 'mid', areaR: 0, scaleWithEntity: true, floor: true },
+  // popping corn: white puffs jumping
+  popcorn: { shape: 'puff', colors: ['#fffdf2', '#fff2c4', '#ffffff'], rate: 14, life: [0.4, 0.7], size: [0.05, 0.1], speed: [1, 2], dir: 'up', spread: 0.9, gravity: 6, grow: 0.2, drift: 0, origin: 'mid', areaR: 0, scaleWithEntity: true, floor: true, min: 4 },
   // a melting thing's drops: from its lower half, falling to the ground
   // water poured onto a thing (a watering can, a bucket): a stream of drops falling onto its top
   pour: { shape: 'drop', colors: ['#5fb7ff', '#9ad8ff', '#cfe9ff'], rate: 48, life: [0.35, 0.55], size: [0.07, 0.13], speed: [1.2, 2], dir: 'down', spread: 0.12, gravity: 6, grow: 0, drift: 0, origin: 'top', areaR: 0, floor: true, min: 10 },

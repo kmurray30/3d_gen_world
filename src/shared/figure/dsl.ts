@@ -204,7 +204,9 @@ export class M {
   }
   private between(shape: Shape, a: Vec3, b: Vec3, thick: number, color?: string, o: PartOpts = {}): this {
     const d: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    const len = Math.hypot(d[0], d[1], d[2]) || 1e-3;
+    // a rod between two points that (all but) coincide is a stub, never a solid with no length (a flat disc
+    // vanishes edge-on: solid things are solid)
+    const len = Math.max(Math.hypot(d[0], d[1], d[2]), 1e-3);
     const mid: Vec3 = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
     // rotate y onto d: about z by -atan2(dx, dy') then about x... use yaw/pitch: tilt from y toward d
     const ux = d[0] / len, uy = d[1] / len, uz = d[2] / len;

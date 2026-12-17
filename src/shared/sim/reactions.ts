@@ -11,6 +11,8 @@
 import type { Entity, Meter } from '../types';
 import type { Expression } from '../gestures';
 import type { Props } from '../props/schema';
+import type { Step2 } from '../program/schema';
+import { PROCESS_TABLE, beatSteps, contentClass, watery, type Effect, type Treatment } from './appliances';
 import { ELECTRONIC_BREAK_C, FLAME_C, FLEE_C, HURT_C, OIL_FUEL_S, SHRINK_SPENT, TOAST_C, WAX_FUEL_S, has, heatOf } from './materials';
 
 /** What a row sees of one thing this tick. */
@@ -37,6 +39,8 @@ export interface RowCtx {
   flame: 'lit' | 'out' | null;
   /** Whether a command or verb is moving it now (a living thing doing something does not flee). */
   busy: () => boolean;
+  /** A microwave's waves on it this tick (their power; 0 for none): sim/appliances.ts. */
+  rad: number;
 }
 
 /** What a row may do when it fires. */
@@ -44,7 +48,11 @@ export interface Outcomes {
   state(e: Entity, key: string, value: boolean): void;
   /** Swap the thing's word (`becomes`): meters and states carry over. */
   become(e: Entity, word: string): void;
-  effect(e: Entity, name: 'smoke' | 'steam' | 'sparks' | 'drip', dur: number): void;
+  effect(e: Entity, name: Effect, dur: number): void;
+  /** Steps on the thing (an appliance's beat: a clip, a line, an effect, a swell). */
+  run(e: Entity, steps: Step2[]): void;
+  /** Out of the thing it is in, landing in front of it. */
+  hopOut(e: Entity): void;
   /** Call a shared verb with the thing as `self` (the melt row calls `melt`). */
   call(e: Entity, verb: string): void;
   /** Play a whole-body clip (fall_over). */
@@ -77,6 +85,11 @@ const add = (c: RowCtx, k: Meter, v: number) => {
   c.m[k] = Math.min(1, (c.m[k] ?? 0) + v);
 };
 const isOn = (e: Entity, k: string) => e.state[k] === true;
+/** A thing is hot (as a state) from this, and cold to this (°C). */
+export const HOT_C = 50;
+export const COLD_C = 6;
+/** Something one carries about (not a creature, not a building): what keeps being hot or cold as a state. */
+const portable = (c: RowCtx) => has(c.p, 'holdable') && !has(c.p, 'alive') && !c.e.structure;
 
 /** A meltable thing's melting point: its material's (wax 60, plastic 160, ice 0), else 60 °C (cheese, chocolate,
  *  butter). Only `meltable` things melt: bread is food but never melts. */
@@ -111,7 +124,74 @@ export function ignitePoint(p: Props, char: number): number {
   return heatOf(p).ignite * (1 - 0.5 * Math.min(1, char));
 }
 
+/**
+ * The microwave's rows, built from the process table (appliances.ts): its waves accumulate a `dose` on what is
+ * inside; the thing's class says what shows when they start, what repeats while they work, and what it ends as.
+ * (Heating what holds water is the kernel's exchange: it pulls the thing toward the row's `heat`.)
+ */
+const radiating = (c: RowCtx): Treatment | null => (c.rad > 0 || (c.m.dose ?? 0) > 0 ? (PROCESS_TABLE.radiate[contentClass(c.p)] ?? null) : null);
+const DOSE_DECAY = 2;
+const resultDone = (c: RowCtx, t: Treatment): boolean => {
+  const r = t.result;
+  if (!r) return true;
+  if (r.states) return Object.keys(r.states).every((k) => c.e.state[k] === true);
+  if (r.ignite) return isOn(c.e, 'on_fire') || isOn(c.e, 'burnt');
+  return false;
+};
+export const RADIATE_ROWS: readonly Row[] = [
+  {
+    id: 'radiate',
+    requires: (c) => c.rad > 0 || (c.m.dose ?? 0) > 0,
+    accrue: (c) => {
+      if (c.rad > 0) c.m.dose = (c.m.dose ?? 0) + c.dt;
+      else c.m.dose = Math.max(0, (c.m.dose ?? 0) - DOSE_DECAY * c.dt);
+    },
+    // the moment the waves start on it: its first tick
+    crossed: (c) => c.rad > 0 && (c.m.dose ?? 0) <= c.dt + 1e-6 && !!radiating(c)?.onset,
+    fire: (c, o) => o.run(c.e, beatSteps(c.e.id, radiating(c)!.onset)),
+  },
+  {
+    id: 'radiate_during',
+    requires: (c) => c.rad > 0 && !!radiating(c)?.during,
+    crossed: () => true,
+    fire: (c, o) => {
+      const d = radiating(c)!.during!;
+      if (d.fx) o.effect(c.e, d.fx, d.fxDur ?? 0.6);
+    },
+  },
+  {
+    id: 'radiate_result',
+    requires: (c) => c.rad > 0 && !!radiating(c)?.result,
+    crossed: (c) => {
+      const t = radiating(c)!;
+      if (resultDone(c, t)) return false;
+      const a = t.result!.after;
+      // (after no dose at all: the moment the waves start, once)
+      if ('dose' in a) return a.dose === 0 ? (c.m.dose ?? 0) <= c.dt + 1e-6 : (c.m.dose ?? 0) >= a.dose;
+      return c.temp >= a.temp;
+    },
+    fire: (c, o) => {
+      const r = radiating(c)!.result!;
+      for (const [k, v] of Object.entries(r.states ?? {})) o.state(c.e, k, v);
+      if (c.host) for (const [k, v] of Object.entries(r.host ?? {})) o.state(c.host, k, v);
+      if (r.char) c.m.char = Math.max(c.m.char ?? 0, r.char);
+      if (r.lightsOff) o.lightsOff(c.e);
+      // past its ignition point: the ignite row below lights it this same tick
+      // (a candle or a lantern is lit instead: its flame is its fire)
+      if (r.ignite && c.p) {
+        if (containedFlame(c.p)) o.state(c.e, 'on_fire', true);
+        else c.m.temp = Math.max(c.temp, ignitePoint(c.p, c.m.char ?? 0) + 1);
+      }
+      const steps = beatSteps(c.e.id, r.beat);
+      if (r.scale) steps.push({ op: 'set', id: c.e.id, scale: Math.min(5, Math.round(c.e.scale * r.scale * 1000) / 1000), dur: 0.6 });
+      if (steps.length) o.run(c.e, steps);
+      if (r.hopOut) o.hopOut(c.e);
+    },
+  },
+];
+
 export const ROWS: readonly Row[] = [
+  ...RADIATE_ROWS,
   {
     // water puts a fire out (before ignition, so a soaked thing never relights in the same tick)
     id: 'douse',
@@ -257,6 +337,55 @@ export const ROWS: readonly Row[] = [
       o.state(c.e, 'sparking', true);
       o.effect(c.e, 'sparks', 1.5);
       o.lightsOff(c.e);
+      // cooked, it pops and chars (and smokes a while); drowned, it only fizzles out
+      if (c.temp >= ELECTRONIC_BREAK_C) {
+        o.state(c.e, 'charred', true);
+        c.m.char = Math.max(c.m.char ?? 0, 0.55);
+        o.effect(c.e, 'smoke', 6);
+        o.run(c.e, [{ op: 'say', id: c.e.id, text: 'POP! *fizzle*', dur: 1.6 }]);
+      } else o.run(c.e, [{ op: 'say', id: c.e.id, text: 'Bzzt... fzzt.', dur: 1.6 }]);
+    },
+  },
+  {
+    // portable things carry how hot or cold they are as a state for a while (steam off hot food, frost on a cold
+    // drink), which fades as they come back to the air's temperature
+    id: 'warm',
+    requires: (c) => portable(c) && !isOn(c.e, 'on_fire'),
+    crossed: (c) => (!isOn(c.e, 'hot') && c.temp >= HOT_C) || (isOn(c.e, 'hot') && c.temp < HOT_C - 10),
+    fire: (c, o) => {
+      const on = !isOn(c.e, 'hot');
+      o.state(c.e, 'hot', on);
+      if (on && watery(c.p)) o.effect(c.e, 'steam', 3);
+    },
+  },
+  {
+    id: 'chill',
+    requires: portable,
+    crossed: (c) => (!isOn(c.e, 'cold') && c.temp <= COLD_C) || (isOn(c.e, 'cold') && c.temp > COLD_C + 4),
+    fire: (c, o) => o.state(c.e, 'cold', !isOn(c.e, 'cold')),
+  },
+  {
+    // something the kernel froze thaws again once it is above freezing
+    id: 'thaw',
+    requires: (c) => isOn(c.e, 'frozen') && c.m.frost !== undefined,
+    accrue: (c) => {
+      if (c.temp > 0) c.m.frost = Math.max(0, (c.m.frost ?? 0) - 0.1 * c.dt);
+    },
+    crossed: (c) => (c.m.frost ?? 0) <= 0,
+    fire: (c, o) => {
+      o.state(c.e, 'frozen', false);
+      o.effect(c.e, 'drip', 2);
+    },
+  },
+  {
+    // paper soaks through: soggy (it cannot be read) until it has dried out
+    id: 'soggy',
+    requires: (c) => c.p?.mat === 'paper' && !c.e.structure,
+    crossed: (c) => (!isOn(c.e, 'soggy') && (c.m.wet ?? 0) >= 0.5) || (isOn(c.e, 'soggy') && (c.m.wet ?? 0) < 0.05),
+    fire: (c, o) => {
+      const on = !isOn(c.e, 'soggy');
+      o.state(c.e, 'soggy', on);
+      if (on) o.effect(c.e, 'drip', 2);
     },
   },
   {
