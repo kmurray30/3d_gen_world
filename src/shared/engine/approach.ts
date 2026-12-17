@@ -78,3 +78,37 @@ export function clearWay(world: WorldModel, e: Entity, body: MoverBody, x: numbe
   for (let i = 1; i <= n; i++) if (!freeAt(world, e, body, p[0] + ((x - p[0]) * i) / n, p[2] + ((z - p[2]) * i) / n)) return false;
   return true;
 }
+
+/**
+ * How far apart two bodies stand for a two-person act, feet to feet, as a share of their arms' mean reach (design:
+ * "As built (two-person acts with the player)"): a hug close, a handshake or a high five with the hands meeting
+ * halfway, elbows bent, anything handed across (give, feed) a little nearer.
+ */
+export const SOCIAL_GAP: Readonly<Record<string, number>> = { hug: 0.95, handshake: 1.6, high_five: 1.6, give: 1.5, feed: 1.3, pet: 1.3 };
+export const SOCIAL_GAP_ELSE = 1.4;
+/** The acts the player does with someone that bring them over to the player (who does things from where they
+ *  stand): what is done together, or handed over. Anything else (a blow, a push) is done from where the player
+ *  stands, the other staying put. */
+export const COMES_OVER: ReadonlySet<string> = new Set(['handshake', 'hug', 'high_five', 'give', 'feed', 'pet']);
+/** The player's eye is never nearer another body than this (metres): in first person a face no closer than a
+ *  little over an arm away fills no more of the view than a person does. */
+export const EYE_CLEAR_M = 0.6;
+/** Bearings tried round straight ahead of the one come to (degrees), in order: never round to their side. */
+const CONE = [0, 12, -12, 24, -24, 36, -36];
+
+/**
+ * Where `mover` stands to do something with `partner` that stays where it stands (the player's rooted body): in
+ * front of the partner, within its view, `dist` metres off (a little further if that is not free, never more than
+ * 36° round from straight ahead), the nearer side to where the mover is now. Null when no such spot is free.
+ */
+export function socialSpot(world: WorldModel, mover: Entity, body: MoverBody, partnerAt: Vec3, facingDeg: number, dist: number): Vec3 | null {
+  const side = Math.sign(((((Math.atan2(mover.pos[0] - partnerAt[0], mover.pos[2] - partnerAt[2]) * 180) / Math.PI - facingDeg) % 360) + 540) % 360 - 180) || 1;
+  for (const extra of [0, 0.25, 0.5]) {
+    for (const b of CONE) {
+      const a = ((facingDeg + side * b) * Math.PI) / 180;
+      const x = partnerAt[0] + Math.sin(a) * (dist + extra), z = partnerAt[2] + Math.cos(a) * (dist + extra);
+      if (freeAt(world, mover, body, x, z)) return [x, world.ground(x, z), z];
+    }
+  }
+  return null;
+}

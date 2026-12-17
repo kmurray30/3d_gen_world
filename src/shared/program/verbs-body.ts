@@ -248,8 +248,8 @@ export const HANDSHAKE: Program = {
         {
           op: 'if',
           cond: { cmp: [{ v: 1, u: 'h', of: 'self' }, '>', { v: 1, u: 'h', of: 'other' }] },
-          then: [{ op: 'reach', id: 'self', limb: 'handR', to: 'other@chest', off: [0, { v: -0.12, u: 'h', of: 'other' }, { v: -0.6, u: 'reach', of: 'other' }], lean: true, dur: 0.4 }],
-          else: [{ op: 'reach', id: 'self', limb: 'handR', to: 'self@chest', off: [{ v: -0.15, u: 'reach', of: 'self' }, { v: -0.12, u: 'h', of: 'self' }, { v: 0.6, u: 'reach', of: 'self' }], dur: 0.4 }],
+          then: [{ op: 'reach', id: 'self', limb: 'handR', to: 'other@chest', off: [0, { v: 0.03, u: 'h', of: 'other' }, { v: -0.55, u: 'reach', of: 'other' }], lean: true, dur: 0.4 }],
+          else: [{ op: 'reach', id: 'self', limb: 'handR', to: 'self@chest', off: [{ v: -0.15, u: 'reach', of: 'self' }, { v: 0.03, u: 'h', of: 'self' }, { v: 0.65, u: 'reach', of: 'self' }], dur: 0.4 }],
         },
         { op: 'reach', id: 'other', limb: 'handR', to: 'self@hand:r', lean: true, dur: 0.4, hold: 0.8 },
         {

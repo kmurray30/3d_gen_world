@@ -105,6 +105,12 @@ export interface ReachPlan {
   bow?: number;
   /** The pose held, once worked out (after any walk). */
   pose?: BodyPose;
+  /** The hand that reaches, when it is not the one asked for (the other one gets there without the body moving). */
+  hand?: 'L' | 'R';
+  /** Out of reach from where it stands, and staying there (close enough is close enough): `arms` (toward the
+   *  player's rooted body, or what it holds) the arms out as far as they go, the face kept out of the player's
+   *  view; `lean` (the player's rooted body itself, whose eye does not go with it) the arms and a lean. */
+  stretch?: 'arms' | 'lean';
 }
 
 /* ----- the body a reach works with ----- */
@@ -220,6 +226,8 @@ interface Goal {
   width?: number;
   /** On the actor's own body: the offset in its figure units. */
   offF?: Vec3;
+  /** Another's hand (a handshake): the reach keeps the hand it was asked for, crossing the body if it must. */
+  hand?: boolean;
 }
 
 /** The parts a part reference moves as one: a hat group, else the part with its numbered siblings (`hat_bow_0`,
@@ -293,6 +301,7 @@ function resolveGoal(engine: Engine, actor: Entity, ref: string | Vec3, off: Vec
   return {
     label: ref,
     entity: te.id,
+    ...(a?.type === 'hand' ? { hand: true } : {}),
     width: acrossOf(te, tf, a?.on ?? parts?.[0], stand),
     at: () => {
       const t = w.get(te.id);
@@ -363,11 +372,66 @@ function goalHost(goal: Goal): string | undefined {
 
 /* ----- solving limbs ----- */
 
-/** Elbows down and back, out to the side as the hand rises past the shoulder. */
+/** How far a point (figure space) lies across the body's midline from a limb's own side, as a share of the
+ *  shoulders' width: 0 on its own side, 1 as far across as the other shoulder (more past it). */
+export function acrossMidline(limb: Limb, S: Vec3, T: Vec3): number {
+  return Math.max(0, -limb.side * T[0]) / Math.max(1e-6, 2 * Math.abs(S[0]));
+}
+
+/** Elbows down and back, out to the side as the hand rises past the shoulder. A hand reaching across the body (a
+ *  right hand to a point left of the chest) turns the upper arm in at the shoulder instead: the elbow comes forward
+ *  and down, a little out to its own side, so the forearm crosses in front of the chest and never through it. */
 function elbowPole(limb: Limb, S: Vec3, T: Vec3): Vec3 {
   const d = v3sub(T, S);
   const up = Math.max(0, Math.min(1, d[1] / Math.max(1e-9, v3len(d))));
-  return v3unit([limb.side * (0.35 + 0.9 * up), -1 + 0.6 * up, -0.7 + 0.3 * up]);
+  const plain: Vec3 = [limb.side * (0.35 + 0.9 * up), -1 + 0.6 * up, -0.7 + 0.3 * up];
+  const c = Math.min(1, acrossMidline(limb, S, T));
+  if (c <= 0) return v3unit(plain);
+  const cross: Vec3 = [limb.side * 0.45, -1, 0.35];
+  return v3unit([plain[0] + (cross[0] - plain[0]) * c, plain[1] + (cross[1] - plain[1]) * c, plain[2] + (cross[2] - plain[2]) * c]);
+}
+
+/** The torso's box under a pose: its joint frame and its box in that frame, else null. */
+function torsoBox(body: Body, pose: BodyPose): { R: M3; T: Vec3; min: Vec3; max: Vec3 } | null {
+  if (!body.torso) return null;
+  const box = restGeometry(body.fig).local.get(body.torso);
+  if (!box) return null;
+  const f = frameOf(body.fig, pose, body.torso);
+  return { R: f.R, T: f.T, min: box.min, max: box.max };
+}
+
+/** A hand's point kept out of the chest: one inside the torso's box, or in front of it closer than a hand's
+ *  breadth (a cross-body reach to a point by the other shoulder), goes out in front of it, so the arm bends round
+ *  the chest rather than through it. */
+function clearOfTorso(body: Body, pose: BodyPose, T: Vec3): Vec3 {
+  const tb = torsoBox(body, pose);
+  if (!tb) return T;
+  const m = 0.03 * body.fig.heightM;
+  const q = apply(transpose(tb.R), v3sub(T, tb.T));
+  if (q[0] < tb.min[0] - m || q[0] > tb.max[0] + m || q[1] < tb.min[1] || q[1] > tb.max[1] + m) return T;
+  if (q[2] < (tb.min[2] + tb.max[2]) / 2 || q[2] >= tb.max[2] + m) return T;
+  return v3add(tb.T, apply(tb.R, [q[0], q[1], tb.max[2] + m]));
+}
+
+/** Whether an arm goes through the chest under a pose: a point along its upper arm (past the shoulder) or forearm
+ *  inside the torso's box, shrunk by `inset` (figure units). */
+export function armThroughTorso(fig: Figure, pose: BodyPose, side: 'L' | 'R', inset = 0.01): boolean {
+  const body = bodyOf(fig);
+  const limb = body.arms[side];
+  const tb = torsoBox(body, pose);
+  if (!limb || !tb) return false;
+  const S = upperJoint(fig, limb, pose);
+  const E = frameOf(fig, pose, limb.mid).T;
+  const W = frameOf(fig, pose, limb.end).T;
+  const H = pointOf(fig, pose, limb.end, limb.tip);
+  const pts: Vec3[] = [];
+  for (const k of [0.4, 0.7, 1]) pts.push(v3add(S, v3mul(v3sub(E, S), k)));
+  for (const k of [0.33, 0.66, 1]) pts.push(v3add(E, v3mul(v3sub(W, E), k)));
+  pts.push(H);
+  return pts.some((p) => {
+    const q = apply(transpose(tb.R), v3sub(p, tb.T));
+    return [0, 1, 2].every((i) => q[i] > tb.min[i] + inset && q[i] < tb.max[i] - inset);
+  });
 }
 
 interface ArmGoal {
@@ -400,7 +464,12 @@ function solveArms(body: Body, pose: BodyPose, goals: ArmGoal[]): { pose: BodyPo
       ok &&= sol.ok;
       worst = Math.max(worst, sol.dist / Math.max(1e-9, sol.reach));
     } else {
-      const sol = twoBone(body.fig, limb, out, g.at, elbowPole(limb, S, g.at));
+      let sol = twoBone(body.fig, limb, out, g.at, elbowPole(limb, S, g.at));
+      // through the chest all the same (a point right by the other shoulder): the elbow out wide instead
+      if (armThroughTorso(body.fig, { ...out, j: { ...out.j, ...sol.j } }, g.side)) {
+        const wide = twoBone(body.fig, limb, out, g.at, v3unit([limb.side, -0.6, 0.4]));
+        if (!armThroughTorso(body.fig, { ...out, j: { ...out.j, ...wide.j } }, g.side)) sol = wide;
+      }
       Object.assign(out.j, sol.j);
       ok &&= sol.ok;
       worst = Math.max(worst, sol.dist / Math.max(1e-9, sol.reach));
@@ -415,9 +484,10 @@ function palmAt(body: Body, side: 'L' | 'R', pose: BodyPose): Vec3 | null {
   return limb ? pointOf(body.fig, pose, limb.end, limb.tip) : null;
 }
 
-/** The arm goals a reach makes for a target point (figure space). */
-function armGoals(hand: ReachHand, T: Vec3, goal: Goal, stand: Stand): ArmGoal[] {
-  if (hand === 'L' || hand === 'R') return [{ side: hand, at: T }];
+/** The arm goals a reach makes for a target point (figure space): a hand's own point kept out of its chest when
+ *  it is on something else (`body` and `pose` given). */
+function armGoals(hand: ReachHand, T: Vec3, goal: Goal, stand: Stand, body?: Body, pose?: BodyPose): ArmGoal[] {
+  if (hand === 'L' || hand === 'R') return [{ side: hand, at: body && pose && !goal.self ? clearOfTorso(body, pose, T) : T }];
   if (hand !== 'both') return [];
   // both palms on one point, facing each other; on another thing, one each side of it, half its width out
   const half = goal.self || !goal.width ? 0 : goal.width / 2 / stand.scale;
@@ -451,7 +521,7 @@ function reachFrom(body: Body, pose: BodyPose, hand: ReachHand, goal: Goal, stan
     const m = mouthAt(body, pose);
     return m ? { pose, ok: v3len(v3sub(m, T)) <= mouthTol(body) } : null;
   }
-  const r = solveArms(body, pose, armGoals(hand, T, goal, stand));
+  const r = solveArms(body, pose, armGoals(hand, T, goal, stand, body, pose));
   return { pose: r.pose, ok: r.ok };
 }
 
@@ -846,8 +916,9 @@ function lowerFor(wk: Working, gi: number): ReachPlan | null {
 }
 
 /** Point at a goal out of reach from where the actor stands (the player's rooted body): it turns to face it there,
- *  and the arm goes out toward it as far as it goes (finalPose solves it once it faces the goal). */
-function pointFor(wk: Working, gi: number): ReachPlan | null {
+ *  and the arm goes out toward it as far as it goes (finalPose solves it once it faces the goal). A goal already
+ *  within KEEP_FACING_DEG of where it faces is reached without turning (the player's view stays put). */
+function pointFor(wk: Working, gi: number, stretch: 'arms' | 'lean' = 'lean'): ReachPlan | null {
   const { engine, actor, body, args, base } = wk;
   const goal = wk.goals[gi];
   if (!goal?.at || goal.self || args.hand === 'mouth') return null;
@@ -855,8 +926,47 @@ function pointFor(wk: Working, gi: number): ReachPlan | null {
   if (!T) return null;
   const feet = engine.world.worldPos(actor);
   const dx = T[0] - feet[0], dz = T[2] - feet[2];
-  const facing = Math.hypot(dx, dz) > 1e-3 ? Math.atan2(dx, dz) / DEG : restFacing(actor, body.fig);
-  return { kind: 'direct', goal: gi, spot: { pos: [feet[0], feet[1], feet[2]], yaw: body.fig.view === 'side' ? facing + 90 : facing, at: [T[0], T[1], T[2]] }, pose: base };
+  const now = restFacing(actor, body.fig);
+  let facing = Math.hypot(dx, dz) > 1e-3 ? Math.atan2(dx, dz) / DEG : now;
+  const off = Math.abs(((((facing - now) % 360) + 540) % 360) - 180);
+  if (off <= KEEP_FACING_DEG) facing = now;
+  const yaw = facing === now ? (actor.yaw ?? 0) : body.fig.view === 'side' ? facing + 90 : facing;
+  return { kind: 'direct', goal: gi, spot: { pos: [feet[0], feet[1], feet[2]], yaw, at: [T[0], T[1], T[2]] }, pose: base, stretch };
+}
+
+/** A reach toward a goal this near where the body faces is made without turning to it (degrees). */
+const KEEP_FACING_DEG = 40;
+
+/** Whether a reach's target is the player's rooted body, or something it holds (a thing held out to be taken). */
+function onRootedBody(engine: Engine, goal: Goal | null): boolean {
+  const w = engine.world;
+  for (let e = goal?.entity ? w.get(goal.entity) : undefined, n = 0; e && n < 8; e = e.parent ? w.get(e.parent) : undefined, n++) if (engine.bodyRooted(e.id)) return true;
+  return false;
+}
+
+/**
+ * Which hand reaches (design: "As built (two-person acts with the player)"). The hand asked for, unless it is a
+ * plain one-hand reach (not taking hold of the thing, not to another's hand, the other hand free) that it cannot
+ * make from where the body stands and the other hand can: that one, the body not moving. A handshake keeps the
+ * right hand and crosses the body to the other's right when it must. `near` (for a stretch, where neither reaches)
+ * takes the hand whose shoulder is nearer the target.
+ */
+function pickHand(wk: Working, gi: number, near = false): 'L' | 'R' | null {
+  const { engine, actor, body, args, base, stand } = wk;
+  const goal = wk.goals[gi];
+  if ((args.hand !== 'L' && args.hand !== 'R') || args.grip || !goal || goal.self || goal.hand) return null;
+  const other = args.hand === 'L' ? 'R' : 'L';
+  const held = handsOf(engine, actor.id);
+  if (held.both !== undefined || (other === 'L' ? held.l : held.r) !== undefined) return null;
+  const mine = body.arms[args.hand], theirs = body.arms[other];
+  if (!mine || !theirs) return null;
+  const T = goalPoint(body, goal, base, stand);
+  if (!T) return null;
+  if (near) {
+    const d = (l: Limb) => v3len(v3sub(T, upperJoint(body.fig, l, base))) / Math.max(1e-6, limbReach(body.fig, l, base));
+    return d(theirs) < d(mine) - 0.1 ? other : null;
+  }
+  return reachFrom(body, base, other, goal, stand)?.ok ? other : null;
 }
 
 /**
@@ -937,6 +1047,13 @@ export function planReach(engine: Engine, args: ReachArgs): ReachPlan {
       const r = reachFrom(body, base, args.hand, g, stand);
       if (r?.ok) return { kind: i ? 'alt' : 'direct', goal: i, pose: r.pose };
     }
+    // the other hand, where it gets there and the one asked for does not
+    for (let i = 0; i < goals.length; i++) {
+      const g = goals[i];
+      const h = g ? pickHand(wk, i) : null;
+      const r = h ? reachFrom(body, base, h, g!, stand) : null;
+      if (h && r?.ok) return { kind: i ? 'alt' : 'direct', goal: i, pose: r.pose, hand: h };
+    }
     if (args.lean) {
       for (let i = 0; i < goals.length; i++) {
         const g = goals[i];
@@ -950,8 +1067,21 @@ export function planReach(engine: Engine, args: ReachArgs): ReachPlan {
     // the player's body does things from where it stands (engine/body.ts): it turns to the target and points at it
     if (engine.bodyRooted(actor.id)) {
       for (let i = 0; i < goals.length; i++) {
-        const p = pointFor(wk, i);
+        // a lean into what is just out of the arm's reach (a hand held out to shake); only the arm at what is further
+        const T = goals[i]?.at?.();
+        const near = !!T && v3len(v3sub(T, engine.world.worldPos(actor))) < renderHeight(actor);
+        const p = pointFor(wk, i, near ? 'lean' : 'arms');
         if (p) return p;
+      }
+    }
+    // toward the player's rooted body, or what it holds: from where it stands (it came to stand in front of them),
+    // as far as the arms go; it never walks on into them
+    else if (goals.some((g) => onRootedBody(engine, g))) {
+      for (let i = 0; i < goals.length; i++) {
+        const p = pointFor(wk, i, 'arms');
+        if (!p) continue;
+        const h = pickHand(wk, i, true);
+        return h ? { ...p, hand: h } : p;
       }
     }
     // walking and lowering the body: things elsewhere, for a body that stands on its own feet
@@ -982,7 +1112,7 @@ function finalPose(engine: Engine, args: ReachArgs, plan: ReachPlan): BodyPose |
   if (args.hand === 'mouth') return plan.pose;
   const T = goalPoint(body, goal, plan.pose, stand);
   if (!T) return plan.pose;
-  return solveArms(body, plan.pose, armGoals(args.hand, T, goal, stand)).pose;
+  return solveArms(body, plan.pose, armGoals(args.hand, T, goal, stand, body, plan.pose)).pose;
 }
 
 /**
@@ -990,7 +1120,7 @@ function finalPose(engine: Engine, args: ReachArgs, plan: ReachPlan): BodyPose |
  * body lowered as planned or from a lean or a little crouch toward the target, whichever puts the hand nearest. The act goes on either
  * way; the hand just falls a little short.
  */
-function shortPose(engine: Engine, args: ReachArgs, plan: ReachPlan): BodyPose | null {
+function shortPose(engine: Engine, args: ReachArgs, plan: ReachPlan, steps: readonly number[] = [0.5, 1, 1.25, 1.5]): BodyPose | null {
   const actor = engine.world.get(args.actor);
   const fig = actor ? figureOfEntity(actor) : null;
   if (!actor || !fig || !plan.pose) return null;
@@ -1002,15 +1132,15 @@ function shortPose(engine: Engine, args: ReachArgs, plan: ReachPlan): BodyPose |
   if (!goal) return plan.pose;
   const T = goalPoint(body, goal, plan.pose, stand);
   if (!T) return plan.pose;
-  let best = solveArms(body, plan.pose, armGoals(args.hand, T, goal, stand));
+  let best = solveArms(body, plan.pose, armGoals(args.hand, T, goal, stand, body, plan.pose));
   if (best.ok || !body.torso || body.quad) return best.pose;
   // along the body's own path from standing: the lean, then the start of the crouch
   const base = bodyPose(actor, fig);
-  for (const k of [0.5, 1, 1.25, 1.5]) {
+  for (const k of steps) {
     const pose = personPath(body, base, k).pose;
     const Tk = goalPoint(body, goal, pose, stand);
     if (!Tk) continue;
-    const r = solveArms(body, pose, armGoals(args.hand, Tk, goal, stand));
+    const r = solveArms(body, pose, armGoals(args.hand, Tk, goal, stand, body, pose));
     if (r.worst < best.worst - 1e-6) best = r;
   }
   return best.pose;
@@ -1067,7 +1197,7 @@ export class ReachTask implements Task {
   constructor(
     private readonly engine: Engine,
     private readonly script: Script,
-    readonly args: ReachArgs,
+    public args: ReachArgs,
   ) {
     this.entity = args.actor;
     if (!args.back) this.claims = [{ entity: args.actor, channel: 'xz' }];
@@ -1095,6 +1225,8 @@ export class ReachTask implements Task {
         if (!takeSearch(this.engine)) return false;
         const plan = planReach(this.engine, this.args);
         this.plan = plan;
+        // the other hand gets there: it reaches instead
+        if (plan.hand && plan.hand !== this.args.hand) this.args = { ...this.args, hand: plan.hand };
         if (plan.kind === 'unreachable') {
           const where = typeof this.args.target === 'string' ? this.args.target : 'a point';
           if (plan.goal === -2) this.engine.warn('ANCHOR_MISSING', `${e.word}: nothing to reach at ${where}`);
@@ -1268,7 +1400,10 @@ export class ReachTask implements Task {
       }
       e.flip = false;
     }
-    plan.pose = (exact ? finalPose(this.engine, this.args, plan) : shortPose(this.engine, this.args, plan)) ?? plan.pose;
+    // a stretch toward the player's body: the arms only (her face stays out of their view); the player's own body
+    // may lean into it too (their eye does not go with it)
+    const pose = plan.stretch ? shortPose(this.engine, this.args, plan, plan.stretch === 'lean' ? [0.5, 1] : []) : exact ? finalPose(this.engine, this.args, plan) : shortPose(this.engine, this.args, plan);
+    plan.pose = pose ?? plan.pose;
   }
 
   private beginBlend(): void {
