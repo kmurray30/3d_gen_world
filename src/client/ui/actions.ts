@@ -8,7 +8,8 @@
  *  - hold (Q): pick it up, or put down what you carry;
  *  - use (G): what you carry with what you look at (put the cheese in the toaster, on the table, feed it to the
  *    dog), else the thing's best verb of its own (toast);
- *  - extra (X): eat or throw what you carry, else call a creature over.
+ *  - extra (X): eat or throw what you carry, else call a creature over;
+ *  - evil (Z): something mean but funny with what you carry or look at (program/mischief.ts), when there is one.
  */
 import type { ActionSlot } from '../../shared/engine/player-actions';
 
@@ -21,6 +22,7 @@ export interface ActionButton {
 export type ActionSet = Partial<Record<ActionSlot, ActionButton>>;
 
 const SLOTS: Array<{ slot: ActionSlot; key: string; icon: string }> = [
+  { slot: 'evil', key: 'Z', icon: '&#9760;' },
   { slot: 'use', key: 'G', icon: '&#10022;' },
   { slot: 'extra', key: 'X', icon: '&#10148;' },
   { slot: 'interact', key: 'F', icon: '&#9758;' },

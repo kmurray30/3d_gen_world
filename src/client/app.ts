@@ -507,6 +507,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       else if (code === 'KeyQ') pressAction('hold');
       else if (code === 'KeyG') pressAction('use');
       else if (code === 'KeyX') pressAction('extra');
+      else if (code === 'KeyZ') pressAction('evil');
       else if (/^(Digit|Numpad)[123]$/.test(code)) pickLine(Number(code.slice(-1)) - 1);
     };
   } else {

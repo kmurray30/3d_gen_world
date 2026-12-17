@@ -33,8 +33,9 @@ import { footprintRadius } from './sizing';
 import { anchorSetOf, itemExtents } from '../program/rel';
 import { partKinds, familyOf } from '../figure/kinds';
 import { PLAYER_BODY, REACH_M } from './body';
+import { mischiefFor } from '../program/mischief';
 
-export type ActionSlot = 'interact' | 'hold' | 'use' | 'extra';
+export type ActionSlot = 'interact' | 'hold' | 'use' | 'extra' | 'evil';
 
 export type ActionRun =
   | { kind: 'poke'; id: string }
@@ -491,6 +492,9 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
   // carrying something at a thing: throw it at it, in the interact slot (tapping the thing still pokes it)
   const throwAt = held && thing ? throwAtAction(engine, held, thing) : null;
   if (throwAt) plan.interact = throwAt;
+  // the mean-but-funny one (program/mischief.ts), on a button of its own
+  const evil = mischiefFor(engine, held, thing);
+  if (evil) plan.evil = { label: evil.label, run: { kind: 'steps', text: evil.text, steps: evil.steps } };
   // the player's arm gestures at the thing when the steps do not have them do it themselves
   if (thing) for (const a of Object.values(plan)) if (a?.run?.kind === 'steps' && !namesPlayer(a.run.steps)) a.run = { ...a.run, at: thing.id };
   return plan;
