@@ -841,6 +841,49 @@ function lowerFor(wk: Working, gi: number): ReachPlan | null {
   };
 }
 
+/** Point at a goal out of reach from where the actor stands (the player's rooted body): it turns to face it there,
+ *  and the arm goes out toward it as far as it goes (finalPose solves it once it faces the goal). */
+function pointFor(wk: Working, gi: number): ReachPlan | null {
+  const { engine, actor, body, args, base } = wk;
+  const goal = wk.goals[gi];
+  if (!goal?.at || goal.self || args.hand === 'mouth') return null;
+  const T = goal.at();
+  if (!T) return null;
+  const feet = engine.world.worldPos(actor);
+  const dx = T[0] - feet[0], dz = T[2] - feet[2];
+  const facing = Math.hypot(dx, dz) > 1e-3 ? Math.atan2(dx, dz) / DEG : restFacing(actor, body.fig);
+  return { kind: 'direct', goal: gi, spot: { pos: [feet[0], feet[1], feet[2]], yaw: body.fig.view === 'side' ? facing + 90 : facing }, pose: base };
+}
+
+/**
+ * The arms of a person carrying a thing in front of them, as the library's pick up leaves a carrier's (the player's
+ * avatar in third person holds what they carry so): one wider than the chest, or `heavy`, in both arms, the hands
+ * either side of it at the chest (`width` and `depth` its size, figure units); else in the right hand, held a
+ * little forward at the waist. Null for a figure without the arms.
+ */
+export function carryPose(fig: Figure, width: number, depth: number, heavy = false): { pose: BodyPose; both: boolean } | null {
+  const body = bodyOf(fig);
+  const R = body.arms.R, L = body.arms.L;
+  if (!R || !L) return null;
+  const base: BodyPose = { j: {}, t: {}, root: [0, 0, 0], rootRot: [0, 0, 0] };
+  const reach = limbReach(fig, R, base);
+  const sR = upperJoint(fig, R, base);
+  const sL = upperJoint(fig, L, base);
+  const both = heavy || width > Math.abs(sL[0] - sR[0]);
+  if (!both) return { both, pose: solveArms(body, base, [{ side: 'R', at: v3add(sR, [0.15 * reach, -0.6 * reach, 0.55 * reach]) }]).pose };
+  const chest = anchorsOf(fig).list.find((a) => a.type === 'chest');
+  const mid = v3mul(v3add(sL, sR), 0.5);
+  const at = chest ? anchorRest(fig, chest) : v3add(mid, [0, -0.35 * reach, 0]);
+  const T = v3add(at, [0, 0, depth / 2 + 0.03]);
+  const half = Math.max(0.06, width / 2);
+  const fingers: Vec3 = [0, -0.2, 1];
+  const pose = solveArms(body, base, [
+    { side: 'L', at: v3add(T, [half, 0, 0]), palm: { n: [-1, 0, 0], fingers } },
+    { side: 'R', at: v3add(T, [-half, 0, 0]), palm: { n: [1, 0, 0], fingers } },
+  ]).pose;
+  return { both, pose };
+}
+
 /** Bring a part of the actor's own body (a hat) down to the hand that reaches up for it. */
 function bringFor(wk: Working, gi: number): ReachPlan | null {
   const { body, args, base, stand } = wk;
@@ -900,8 +943,15 @@ export function planReach(engine: Engine, args: ReachArgs): ReachPlan {
         if (r?.ok) return { kind: 'lean', goal: i, pose: r.pose };
       }
     }
+    // the player's body does things from where it stands (engine/body.ts): it turns to the target and points at it
+    if (engine.bodyRooted(actor.id)) {
+      for (let i = 0; i < goals.length; i++) {
+        const p = pointFor(wk, i);
+        if (p) return p;
+      }
+    }
     // walking and lowering the body: things elsewhere, for a body that stands on its own feet
-    if (!actor.parent) {
+    else if (!actor.parent) {
       for (let i = 0; i < goals.length; i++) {
         const p = lowerFor(wk, i);
         if (p) return p;

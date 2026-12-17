@@ -217,7 +217,8 @@ export class UseTask extends SubScriptTask {
     }
     const child = this.run(this.step.do, this.step.as ? [[this.step.as, { k: 'anchor', ent: this.place.id, name: this.place.a.name }]] : []);
     // a place on the actor itself (a catch's own hand) or one held for an arriving item: no approach, no align
-    if (!item && this.place.id !== this.actor) child.running.push(new ApproachTask(e, this.actor, { k: 'anchor', id: this.place.id, a: this.place.a }));
+    // (the player's body does it from where it stands: it only turns to it, engine/body.ts)
+    if (!item && this.place.id !== this.actor) child.running.push(e.bodyRooted(this.actor) ? e.turnToward(this.actor, { k: 'anchor', id: this.place.id, a: this.place.a }) : new ApproachTask(e, this.actor, { k: 'anchor', id: this.place.id, a: this.place.a }));
   }
   override update(dt: number): boolean {
     if (this.ended) {

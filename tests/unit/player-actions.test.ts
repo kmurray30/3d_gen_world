@@ -29,13 +29,15 @@ describe('the action buttons', () => {
     expect(labels(planActions(e, 't')).use).toBe('Make toast');
   });
 
-  it('puts a carried thing on a table, throws what is not food, and calls a dog over', () => {
+  it('puts a carried thing on a table, throws what is not food, and calls a dog over from afar', () => {
     const e = world(thing('b', 'ball', [1, 0, 5]), thing('t', 'table', [0, 0, 2]), thing('d', 'dog', [4, 0, 0]));
     e.world.player.pos = [0, 0, 5];
     runAction(e, planActions(e, 'b').hold!.run!);
     run(e, 0.1);
     const atTable = planActions(e, 't');
-    expect(labels(atTable)).toMatchObject({ use: 'Put ball on table', extra: 'Throw ball' });
+    // whatever is carried can be smacked into what is looked at; with nothing looked at it is thrown
+    expect(labels(atTable)).toMatchObject({ use: 'Put ball on table', extra: 'Hit table with ball' });
+    expect(planActions(e, null).use?.label).toBe('Throw ball');
     runAction(e, atTable.use!.run!);
     expect(e.world.get('b')!.parent).toBe('t');
     const atDog = planActions(e, 'd');

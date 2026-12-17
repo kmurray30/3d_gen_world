@@ -19,26 +19,32 @@
  *
  * A verb runs as a typed command's `call` step would (logged, undoable, the same programs), with no LLM. Picking up,
  * putting down and eating what is carried go through the engine's own hold and release, with no body.
+ *
+ * Everything is done from where the player stands (engine/body.ts): only things within REACH_M get buttons beyond
+ * interact, nothing walks the player over, and what does not have the player do it themselves (a thing's own verb,
+ * a held magnet or phone) runs beside a gesture of their arm at the thing (`at`).
  */
 import type { Entity } from '../types';
-import type { Engine, ReleaseHow } from './index';
+import { throwSeconds, type Engine, type ReleaseHow } from './index';
 import type { Step2 } from '../program/schema';
 import { queryOffers, moverOf, moverOn, type Offer } from './offers';
 import { figureOfEntity, topPoint } from './transform';
 import { footprintRadius } from './sizing';
 import { anchorSetOf, itemExtents } from '../program/rel';
 import { partKinds, familyOf } from '../figure/kinds';
-import { PLAYER_BODY } from './body';
+import { PLAYER_BODY, REACH_M } from './body';
 
 export type ActionSlot = 'interact' | 'hold' | 'use' | 'extra';
 
 export type ActionRun =
   | { kind: 'poke'; id: string }
   | { kind: 'hold'; id: string }
-  | { kind: 'release'; how: ReleaseHow; onto?: string }
+  /** `then`: what follows once a thing thrown at `onto` gets there (it is hit). */
+  | { kind: 'release'; how: ReleaseHow; onto?: string; then?: Step2[] }
   /** Pick a thing up and eat it at once (food looked at with empty hands). */
   | { kind: 'eat'; id: string }
-  | { kind: 'steps'; text: string; steps: Step2[] };
+  /** `at`: what the player's arm gestures at while it runs, when the steps do not have them do it themselves. */
+  | { kind: 'steps'; text: string; steps: Step2[]; at?: string };
 
 export interface PlannedAction {
   label: string;
@@ -320,6 +326,18 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
   let thing = target ? w.get(target) : undefined;
   if (thing && (thing.id === held?.id || thing.hidden || thing.local || thing.id === PLAYER_BODY)) thing = undefined;
   const plan: ActionPlan = {};
+  // out of reach: only its own act (a click works from anywhere); walk closer for the rest
+  if (thing) {
+    const q = w.worldPos(thing);
+    if (Math.hypot(q[0] - w.player.pos[0], q[2] - w.player.pos[2]) > REACH_M + footprintRadius(thing)) {
+      const far = planActions(engine, null);
+      far.interact = { label: `Interact: ${nameOf(thing)}`, run: { kind: 'poke', id: thing.id } };
+      if (!held) far.hold = { label: 'Too far away', disabled: true };
+      // a creature can be called over from anywhere
+      if (!held && CREATURES.has(thing.kind) && has(engine, thing, 'alive')) far.extra = callOver(thing);
+      return far;
+    }
+  }
   const offers = thing ? queryOffers(engine, 'player', { target: thing.id }) : [];
   const tName = thing ? nameOf(thing) : '';
   const creature = !!thing && CREATURES.has(thing.kind);
@@ -355,6 +373,9 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
         : [{ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 }];
       cands.push({ ...steps(`Hit ${tName} with ${hName}`, [call('strike', { self: 'player', target: t, tool: h }), ...after]), score: 0.88 });
     }
+    // anything at anything: smack it (the weapon's own swing above comes first)
+    const hit = !cands.some((c) => c.label === `Hit ${tName} with ${hName}`) && hitAction(engine, held, thing);
+    if (hit) cands.push(hit);
     // a magnet at a metal thing: it flies to the magnet and sticks
     if (has(engine, held, 'magnet') && thing.parent !== h && binds(engine, 'attract', { self: h, target: t })) cands.push({ ...steps(`Use ${hName} on ${tName}`, [call('attract', { self: h, target: t })]), score: 0.86 });
     // a hat on someone's head
@@ -444,10 +465,11 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
     }
   }
 
-  // eat or throw what is carried
+  // eat or throw what is carried (at a thing, throwing it is at it: below)
   if (held) {
     const edible = has(engine, held, 'edible');
-    cands.push(edible ? { label: `Eat ${nameOf(held)}`, run: { kind: 'release', how: 'eat' }, score: 0.4 } : { label: `Throw ${nameOf(held)}`, run: { kind: 'release', how: 'throw' }, score: 0.3 });
+    if (edible) cands.push({ label: `Eat ${nameOf(held)}`, run: { kind: 'release', how: 'eat' }, score: 0.4 });
+    else if (!thing || thing.structure) cands.push({ label: `Throw ${nameOf(held)}`, run: { kind: 'release', how: 'throw' }, score: 0.3 });
   }
 
   // best first (stable: ties keep the order they were listed in); one label once
@@ -461,14 +483,81 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
   const live = list.filter((c) => !c.disabled);
   if (live[0]) plan.use = strip(live[0]);
   else if (list[0]) plan.use = strip(list[0]);
-  if (!held && thing && creature && alive) {
-    const text = `${tName} comes here`;
-    plan.extra = { label: `Call ${tName} over`, run: { kind: 'steps', text, steps: [{ op: 'move', id: thing.id, to: { rel: 'near', of: 'player', dist: 'close' }, style: 'walk' }] } };
-  } else if (live[1]) plan.extra = strip(live[1]);
+  if (!held && thing && creature && alive) plan.extra = callOver(thing);
+  else if (live[1]) plan.extra = strip(live[1]);
   // looking at nothing with a gadget in hand: its third act
   const third = live[2];
   if (!thing && held && third && third.run?.kind === 'steps') plan.interact = strip(third);
+  // carrying something at a thing: throw it at it, in the interact slot (tapping the thing still pokes it)
+  const throwAt = held && thing ? throwAtAction(engine, held, thing) : null;
+  if (throwAt) plan.interact = throwAt;
+  // the player's arm gestures at the thing when the steps do not have them do it themselves
+  if (thing) for (const a of Object.values(plan)) if (a?.run?.kind === 'steps' && !namesPlayer(a.run.steps)) a.run = { ...a.run, at: thing.id };
   return plan;
+}
+
+/** "Call the dog over": it walks up to the player. */
+function callOver(thing: Entity): PlannedAction {
+  const tName = nameOf(thing);
+  return { label: `Call ${tName} over`, run: { kind: 'steps', text: `${tName} comes here`, steps: [{ op: 'move', id: thing.id, to: { rel: 'near', of: 'player', dist: 'close' }, style: 'walk' }] } };
+}
+
+/** Whether steps name the player anywhere (so the engine gives them a body to do them in). */
+const namesPlayer = (steps: Step2[]): boolean => JSON.stringify(steps).includes('"player');
+
+/** What things hard enough to hurt are made of. */
+const HARD = new Set(['metal', 'steel', 'iron', 'stone', 'wood', 'ceramic', 'glass', 'bone', 'brick', 'concrete']);
+/** What things that break when they hit something are made of (besides the `breakable` flag). */
+const BRITTLE = new Set(['glass', 'ceramic', 'porcelain']);
+
+/**
+ * "Hit X with Y" for whatever is held, at whatever is looked at: the library's swing (`strike`, from where the player
+ * stands: their arm swings at it), then what the blow does by what the held thing is: someone hit with something
+ * hard and heavy is knocked out, else says ouch; a thing is bumped, or knocked over when it is small and the blow is
+ * heavy; a breakable held thing breaks. Null when the swing does not bind (a structure, a thing with no place).
+ */
+function hitAction(engine: Engine, held: Entity, thing: Entity): Cand | null {
+  const h = held.id;
+  const t = thing.id;
+  if (thing.structure || thing.parent === h || !binds(engine, 'strike', { self: 'player', target: t, tool: h })) return null;
+  const after = blowSteps(engine, held, thing);
+  if (!after) return null;
+  return { ...steps(`Hit ${nameOf(thing)} with ${nameOf(held)}`, [call('strike', { self: 'player', target: t, tool: h }), ...after]), score: isCreature(engine, thing) ? 0.42 : 0.35 };
+}
+
+/** "Throw X at Y": it flies from where the player stands in an arc to the thing (engine `release('throw', onto)`),
+ *  and once it gets there the blow lands as a hit's would; then it falls by the thing. */
+function throwAtAction(engine: Engine, held: Entity, thing: Entity): PlannedAction | null {
+  if (thing.structure || thing.parent === held.id) return null;
+  const after = blowSteps(engine, held, thing);
+  if (!after) return null;
+  return { label: `Throw ${nameOf(held)} at ${nameOf(thing)}`, run: { kind: 'release', how: 'throw', onto: thing.id, then: after } };
+}
+
+const isCreature = (engine: Engine, e: Entity) => CREATURES.has(e.kind) && has(engine, e, 'alive');
+
+/** What a blow from a held thing does to a thing (a hit, or the thing thrown at it), by the held thing's mass and
+ *  what it is made of: someone hit with something hard and heavy is knocked out, else says ouch; a thing is bumped,
+ *  or knocked over when it is small and the blow heavy; a breakable held thing breaks. Null for someone already
+ *  knocked out. */
+function blowSteps(engine: Engine, held: Entity, thing: Entity): Step2[] | null {
+  const h = held.id;
+  const t = thing.id;
+  const hp = engine.props(held);
+  const mass = hp?.mass ?? (held.massClass === 'heavy' ? 20 : held.massClass === 'light' ? 0.5 : 2);
+  const hard = HARD.has(hp?.mat ?? '') && !has(engine, held, 'soft');
+  const after: Step2[] = [];
+  if (isCreature(engine, thing)) {
+    if (thing.state.knocked_out === true) return null;
+    const person = PEOPLE.has(thing.kind);
+    if (hard && mass >= 1.5) after.push({ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 });
+    else after.push({ op: 'par', do: [{ op: 'anim', id: t, name: 'shake', times: 1 }, { op: 'say', id: t, text: person ? (hard ? 'Ow! Hey!' : 'Ouch!') : 'Yelp!', dur: 1.4 }] });
+  } else {
+    const small = itemExtents(thing)[1] < 1.2 && thing.massClass !== 'heavy';
+    after.push({ op: 'anim', id: t, name: small && mass >= 1 ? 'fall_over' : 'wobble', times: 1 });
+  }
+  if (has(engine, held, 'breakable') || BRITTLE.has(hp?.mat ?? '')) after.push({ op: 'effect', name: 'dust', id: h, dur: 0.8 }, { op: 'remove', id: h, how: 'explode' });
+  return after;
 }
 
 /** Do a planned action on the engine. `before` runs first for anything that changes the world (an undo point). */
@@ -479,12 +568,27 @@ export function runAction(engine: Engine, run: ActionRun, before?: () => void): 
   }
   before?.();
   if (run.kind === 'hold') engine.hold(run.id);
-  else if (run.kind === 'release') engine.release(run.how, run.onto);
+  else if (run.kind === 'release') {
+    const at = run.how === 'throw' && run.onto ? engine.world.get(run.onto) : undefined;
+    const p = engine.world.player.pos;
+    const q = at ? engine.world.worldPos(at) : null;
+    if (!engine.release(run.how, run.onto) || !at || !q) return;
+    // the arm follows through at it, and once it gets there the blow lands
+    engine.gesture(at.id);
+    if (run.then?.length) {
+      const s = engine.open(undefined, undefined, { actor: 'player', verb: 'throw' });
+      engine.append(s, { op: 'wait', dur: throwSeconds(Math.hypot(q[0] - p[0], q[2] - p[2])) });
+      for (const st of run.then) engine.append(s, st);
+      engine.seal(s);
+    }
+  }
   else if (run.kind === 'eat') {
     if (engine.hold(run.id)) engine.release('eat');
   } else {
     const s = engine.open(undefined, run.text, { actor: 'player', verb: 'command' });
     for (const st of run.steps) engine.append(s, st);
     engine.seal(s);
+    // what does it is not the player: their arm gestures at it from where they stand
+    if (run.at) engine.gesture(run.at);
   }
 }

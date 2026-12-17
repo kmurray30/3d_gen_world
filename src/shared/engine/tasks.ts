@@ -31,7 +31,7 @@ import type { Engine } from './index';
 
 const SPEED_M: Record<NonNullable<MoveAction['speed']>, number> = { slow: 0.7, walk: 1.4, run: 4, fly: 3, instant: Infinity };
 const CHASE_CAP_S = 12;
-const GRAVITY = 14;
+export const GRAVITY = 14;
 /** What a thing in flight keeps of its speed into what it hits (bouncing back), and of the rest (rubbing along). */
 const BOUNCE = 0.35;
 const SCRUB = 0.7;

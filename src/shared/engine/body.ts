@@ -6,6 +6,12 @@
  * there the player is drawn as it and goes where it goes; when its commands end and it sits on nothing, the player
  * gets their place back where it stands, carrying what its hands hold, and it is gone.
  *
+ * The body stays where the player stands (it is "rooted"): the player does things from there, within REACH_M, and
+ * its arms gesture at what they do (a reach that cannot get there points at it), with no walking over and no
+ * camera taking them anywhere. It only goes somewhere for what takes the player there: onto a seat or a mount
+ * (it is put there at once), off it again, and a command's own walk to something out of reach ("I walk to the
+ * barn"); `TRAVEL_VERBS` are the verbs whose walks it does.
+ *
  * This file says which of a step's references to the player the body takes over, makes the body, and finds where
  * its eyes and hands are for the camera. Engine (index.ts) embodies, drives and hands back.
  */
@@ -23,6 +29,22 @@ import { massClassFor } from './sizing';
 export const PLAYER_BODY = 'player_body';
 /** The person a body is when the avatar has no figure (and the server's stand-in for the player). */
 export const BODY_WORD = 'man';
+
+/** How far (metres) the player does things from where they stand: the action buttons offer what is within it,
+ *  and a command's walk up to something within it is not walked (they do it from there). */
+export const REACH_M = 4;
+
+/** The verbs that are about going somewhere: the body walks theirs (the rest do it from where it stands). */
+export const TRAVEL_VERBS: ReadonlySet<string> = new Set(['walk', 'run', 'carry', 'fetch', 'dismount', 'stand_up', 'float_up', 'push', 'follow', 'chase', 'go']);
+
+/** The steps of the player's arm gesturing at a thing they do something to from where they stand: the right hand
+ *  goes out toward it (pointing, when it is out of reach) and comes back. */
+export function gestureSteps(id: string): Step2[] {
+  return [
+    { op: 'reach', id: 'player', limb: 'handR', to: id, dur: 0.3, hold: 0.2 },
+    { op: 'reach', id: 'player', limb: 'handR', back: true, dur: 0.3 },
+  ];
+}
 
 /** Whether a word is a code-drawn person (who could be the player). */
 export const isPersonWord = (word: string): boolean => getFigure(word)?.rig === 'biped';
@@ -219,8 +241,8 @@ export function partBoxes(thing: Entity, at: Vec3): Box3[] {
  * A thing's act that has someone get on it (the bunk bed's boy climbing to the top bunk, the chair's man sitting
  * down), as the player does it when they click the thing: they do it themselves, in their body, rather than a
  * stranger turning up who looks just like them. The act starts by making the person (`isPerson` says a word is
- * one), who then goes onto the thing (an attach to it, or made on it). The player walks over (hops on, for a
- * person made on it), and every step of the person's is theirs; the person's going away is dropped (they stay up
+ * one), who then goes onto the thing (an attach to it, or made on it). The player is put on it from where they
+ * stand (no walk over: a person made on it hops on), and every step of the person's is theirs; the person's going away is dropped (they stay up
  * there until they walk off, as when they sit). Returns the steps of the player's command, with the thing named
  * by its id `self`; null when the act is no such (or names anything but the thing).
  */
@@ -239,8 +261,8 @@ export function castPlayer(prog: Program, self: string, isPerson: (word: string)
     const inner = s.do.map(keep).filter((x): x is Step2 => !!x);
     return inner.length ? { ...s, do: inner } : null;
   };
-  const go: Step2 = on ? { op: 'move', id: 'player', to: { ...first.at, of: self } as typeof first.at, style: 'hop' } : { op: 'move', id: 'player', to: { rel: 'near', of: self, dist: 'close' } };
+  const go: Step2[] = on ? [{ op: 'move', id: 'player', to: { ...first.at, of: self } as typeof first.at, style: 'hop' }] : [];
   const steps = rest.map(keep).filter((x): x is Step2 => !!x);
   const named = (ref: string) => (roleOf(ref) === who ? withRole(ref, 'player') : roleOf(ref) === 'self' ? withRole(ref, self) : ref);
-  return [go, ...steps.map((s) => walkStep(s, { ref: named }))];
+  return [...go, ...steps.map((s) => walkStep(s, { ref: named }))];
 }

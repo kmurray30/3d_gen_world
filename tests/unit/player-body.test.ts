@@ -1,7 +1,8 @@
 /**
- * The player's body (engine/body.ts): "I pick up the cheese" gives the player a body that walks there, reaches and
- * takes it, then hands back with the cheese in their hands; "I sit on the chair" keeps them seated until they move;
- * fighting a command off breaks free where the body stands; and a replay of the log does it all the same.
+ * The player's body (engine/body.ts): "I pick up the cheese" gives the player a body where they stand that reaches
+ * out and takes it from there (no walking over, the view never moved), then hands back with the cheese in their
+ * hands; "I sit on the chair" puts them on it and keeps them seated until they move; a walk of their own can be
+ * fought off where the body stands; and a replay of the log does it all the same.
  */
 import { describe, expect, it } from 'vitest';
 import type { Engine } from '../../src/shared/engine/index';
@@ -36,16 +37,17 @@ function untilFree(e: Engine, limit = 20): number {
 
 const flat = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[2] - b[2]);
 
-/** The kitchen corner: cheese on a table, a chair, a toast, the player a few metres off looking at them. */
+/** The kitchen corner: cheese on a table, a chair, a ball, the player a few metres off looking at them; a stool
+ *  far down the room. */
 function kitchen(): Engine {
-  const e = world(thing('c', 'cheese', [2, 0, 3]), thing('t', 'table', [2, 0, 2.4]), thing('ch', 'chair', [-2, 0, 3]), thing('b', 'ball', [0.5, 0, 5.5]));
+  const e = world(thing('c', 'cheese', [2, 0, 3]), thing('t', 'table', [2, 0, 2.4]), thing('ch', 'chair', [-2, 0, 3]), thing('b', 'ball', [0.5, 0, 5.5]), thing('far', 'stool', [0, 0, -9]));
   e.world.player.pos = [0, 0, 6];
   e.world.player.yaw = 0;
   return e;
 }
 
 describe('the player gets a body when a command makes them do something', () => {
-  it('"I pick up the cheese": a body walks there, reaches, takes it, and hands back with the cheese held', () => {
+  it('"I pick up the cheese": a body where they stand reaches for it from there, and hands back with the cheese held', () => {
     const e = kitchen();
     const w = warnings(e);
     command(e, 'i pick up the cheese', { op: 'call', verb: 'pick_up', roles: { self: 'player', item: 'c' } });
@@ -55,26 +57,27 @@ describe('the player gets a body when a command makes them do something', () => 
     expect(flat(b.pos, [0, 0, 6])).toBeLessThan(1e-6);
     expect(Math.abs(b.yaw!)).toBeCloseTo(180, 3);
     expect(b.scale * b.heightM).toBeCloseTo(1.75, 2);
-    expect(e.hijacked).toBe(true);
-    // the player goes where the body goes
-    run(e, 1);
-    expect(flat(e.world.player.pos, e.world.worldPos(e.body!))).toBeLessThan(1e-6);
-    expect(flat(e.world.player.pos, [0, 0, 6])).toBeGreaterThan(0.5);
-    // it reaches: a hand held out at some point
+    // it does it from here: the player's walking is theirs, and nothing moves or turns them
+    expect(e.rooted).toBe(true);
+    expect(e.hijacked).toBe(false);
+    // it reaches: a hand held out at some point, toward the cheese; the player never moves
     let reached = false;
     let inHand = false;
     for (let i = 0; i < 200 && e.body; i++) {
       run(e, 0.05);
       reached ||= (e.world.transient.get(PLAYER_BODY)?.ik?.w ?? 0) > 0.5;
       inHand ||= e.world.get('c')?.parent === PLAYER_BODY;
+      expect(e.world.player.pos).toEqual([0, 0, 6]);
+      expect(e.world.player.yaw).toBe(0);
+      if (e.body) expect(flat(e.body.pos, [0, 0, 6])).toBeLessThan(1e-9);
     }
     expect(reached).toBe(true);
     expect(inHand).toBe(true);
-    // handed back: no body, the cheese in the player's hands, the player where the body stood (by the table)
+    // handed back: no body, the cheese in the player's hands, the player where they stood
     expect(e.body).toBeUndefined();
     expect(e.world.has(PLAYER_BODY)).toBe(false);
     expect(e.world.player.held).toBe('c');
-    expect(flat(e.world.player.pos, [2, 0, 3])).toBeLessThan(1.2);
+    expect(e.world.player.pos).toEqual([0, 0, 6]);
     run(e, 0.2);
     // it rides in front of them like anything they pick up
     expect(e.world.get('c')!.parent).toBeUndefined();
@@ -105,21 +108,34 @@ describe('the player gets a body when a command makes them do something', () => 
     expect(e.world.player.pos[1]).toBeLessThan(0.05);
   });
 
-  it('fighting a command off: everything driving the body stops, and the player stands where it stood', () => {
+  it('a walk of their own takes them along (never turning them); fighting it off stops it where the body stands', () => {
     const e = kitchen();
-    command(e, 'i pick up the cheese', { op: 'call', verb: 'pick_up', roles: { self: 'player', item: 'c' } });
+    e.world.player.yaw = 0.7;
+    command(e, 'i walk to the stool', { op: 'move', id: 'player', to: { rel: 'near', of: 'far' }, style: 'walk' });
     run(e, 0.8);
+    expect(e.rooted).toBe(false);
+    expect(e.hijacked).toBe(true);
     const at = e.world.worldPos(e.body!);
+    expect(flat(e.world.player.pos, at)).toBeLessThan(1e-6);
+    expect(flat(at, [0, 0, 6])).toBeGreaterThan(0.5);
+    expect(e.world.player.yaw).toBe(0.7);
     expect(e.free('struggle')).toBe(true);
     expect(e.body).toBeUndefined();
     expect(e.busy).toBe(false);
     expect(flat(e.world.player.pos, at)).toBeLessThan(1e-6);
-    expect(e.world.player.held).toBeUndefined();
-    // the cheese stays on the table, and nothing walks on
+    // nothing walks on
     run(e, 3);
-    expect(flat(e.world.get('c')!.pos, [2, 0, 3])).toBeLessThan(0.05);
     expect(flat(e.world.player.pos, at)).toBeLessThan(1e-6);
     expect(e.free('struggle')).toBe(false);
+  });
+
+  it('a walk up to something within reach is not walked: they do it from there', () => {
+    const e = kitchen();
+    command(e, 'i close in on the cheese', { op: 'move', id: 'player', to: { rel: 'near', of: 'c' }, style: 'walk' }, { op: 'anim', id: 'player', name: 'wave' } as Step2);
+    for (let i = 0; i < 40; i++) {
+      run(e, 0.1);
+      expect(e.world.player.pos).toEqual([0, 0, 6]);
+    }
   });
 
   it('keeps the player as themselves where a place, a face or a say names them, and makes no body for those', () => {
@@ -234,7 +250,8 @@ describe('one of them: the player is never cloned', () => {
     expect(e.body?.parent).toBe('ch');
     expect(e.world.list().filter((x) => x.word === 'man')).toHaveLength(1);
     const chair = getFigure('chair')!.act!.v2!.click[0];
-    expect(castPlayer(chair, 'ch', isPersonWord)?.[0]).toMatchObject({ op: 'move', id: 'player', to: { of: 'ch' } });
+    // no walk over: they are put on it from where they stand
+    expect(castPlayer(chair, 'ch', isPersonWord)?.[0]).toMatchObject({ op: 'attach', id: 'player', to: 'ch' });
     const door = { ...chair, steps: [{ op: 'operate', id: 'self', part: 'self.door', to: 'open' } as Step2, ...chair.steps] };
     expect(castPlayer(door, 'ch', isPersonWord)).toBeNull();
     const dog = { ...chair, steps: [{ ...chair.steps[0], word: 'dog' } as Step2, ...chair.steps.slice(1)] };
@@ -275,11 +292,11 @@ describe('the room over a seat', () => {
 });
 
 describe('a replay of a log with the body in it', () => {
-  it('replays a pick up, a struggle and a sit-and-stand to the same digest', () => {
+  it('replays a walk, a struggle and a sit-and-stand to the same digest', () => {
     const live = kitchen();
     const w0 = live.snapshot();
     live.startLog(new CommandLog());
-    command(live, 'i pick up the cheese', { op: 'call', verb: 'pick_up', roles: { self: 'player', item: 'c' } });
+    command(live, 'i walk to the stool', { op: 'move', id: 'player', to: { rel: 'near', of: 'far' }, style: 'walk' });
     run(live, 1);
     // the player looks round while it walks (logged), then fights it off
     live.world.player.pitch = -0.3;
@@ -305,7 +322,7 @@ describe('a replay of a log with the body in it', () => {
     expect(digest(b.world)).toBe(want);
     expect(a.world.player.held).toBe('b');
     expect(a.world.player.pos).toEqual(live.world.player.pos);
-    // without the struggle, the first pick up runs on: just after it, the body is still walking
+    // without the struggle, the first walk runs on: just after it, the body is still walking
     const fewer = CommandLog.from(JSON.parse(JSON.stringify(log)));
     const at = fewer.entries.findIndex((x) => x.type === 'free');
     const until = fewer.entries[at].tick + 5;

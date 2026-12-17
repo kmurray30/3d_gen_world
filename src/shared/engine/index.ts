@@ -16,14 +16,14 @@ import { footprintRadius, massClassFor, renderHeight } from './sizing';
 import { findPiece, type Rig } from '../rig';
 import { DEG, rotateY } from './math';
 import { resolvePlace } from './place';
-import { Scheduler, type Script } from './scheduler';
-import { FallTask, makeTasks, type EmitRecord } from './tasks';
+import { Scheduler, type Script, type Task } from './scheduler';
+import { FallTask, GRAVITY, makeTasks, type EmitRecord } from './tasks';
 import { Occupancy } from './occupancy';
 import { ProgramLibrary, bindProgram, type BoundProgram } from '../program/bind';
 import { LIBRARY } from '../program/library';
 import type { Program, Step2 } from '../program/schema';
 import { MAX_ID, eachStep, madeRefs, streamedRoles, type StepResolutions } from '../program/streamed';
-import type { ThingProps } from '../program/rel';
+import { pointOf, type Target, type ThingProps } from '../program/rel';
 import { runReach, type ReachArgs, type ReachTask } from './ik';
 import { WorldModel } from './world';
 import { turnWheels } from './wheels';
@@ -40,7 +40,7 @@ import { Parts, round } from '../structure/build';
 import { findMovers, findPieceName, moverState, movers, pieceParts, wantedState, type Mover } from '../structure/joints';
 import type { Structure } from '../structure/types';
 import type { Cause, WarnCode } from './codes';
-import { BODY_WORD, PLAYER_BODY, bodyEntity, bodyRefs, castPlayer, isPersonWord, playerYawOf, type BodySpec } from './body';
+import { BODY_WORD, PLAYER_BODY, REACH_M, TRAVEL_VERBS, bodyEntity, bodyRefs, castPlayer, gestureSteps, isPersonWord, type BodySpec } from './body';
 import { mountOf, rideStep, type RideState, type SteerInput } from './ride';
 
 /** What an event says, before the engine stamps it with its cause. */
@@ -84,6 +84,12 @@ export type FreeHow = 'struggle' | 'stand';
  *  where the player looks (radians), so in first person it shows low in the middle of the view between the hands
  *  (drawn over the world) rather than behind them; the angle stays between `lo` and `hi`. */
 const CARRY = { eye: 1.45, out: 0.6, below: 0.17, lo: -1.1, hi: 0.25 };
+/** Seconds a thing the player throws at something `d` metres off flies before it gets there. */
+export function throwSeconds(d: number): number {
+  return Math.min(0.8, Math.max(0.3, d / 9));
+}
+/** Seconds what the player picks up takes to glide into their hands. */
+const HOLD_GLIDE_S = 0.3;
 /** The longest a v2 command runs (§3.9). */
 export const MAX_COMMAND_S = 60;
 export { MAX_ID };
@@ -142,6 +148,11 @@ export class Engine {
   bodySpec: BodySpec = { word: BODY_WORD, heightM: 1.75 };
   /** The commands driving the player's body: while one runs, the body is theirs. */
   private readonly hijacks = new Set<string>();
+  /** The commands that took the player's body somewhere (a walk of their own, getting off a seat): while one runs,
+   *  the player goes where it goes; else it stays where they stand (body.ts). */
+  private readonly travels = new Set<string>();
+  /** What the player just took into their hands glides there from where it was (from, and when it set off). */
+  private heldGlide: { id: string; from: Vec3; t0: number } | null = null;
   /** What the player's pad says to what they ride (ride.ts), as last logged, and the ride it steers. */
   private steering: SteerInput = { throttle: 0, turn: 0 };
   private rideState: RideState | null = null;
@@ -165,6 +176,8 @@ export class Engine {
         }
         if (target) this.idle.lastScripted.set(target, this.time);
       }
+      // the player's body does things from where it stands: a walk up to something is not walked (body.ts)
+      if (script.lang === 2 && (action as Step2).op === 'move' && this.bodyStays(action as Extract<Step2, { op: 'move' }>, script)) return [];
       return makeTasks(action, script, this);
     });
     this.rules = new Rules(this);
@@ -194,7 +207,34 @@ export class Engine {
     this.pokeUntil.set(key, this.time + 0.6);
     const sid = `rule_poke_${this.nextKey()}`;
     // what the poke sets off (and its own event) is the poke's; an act run by it is a click of its own
-    return this.withCause({ cmd: sid, actor: id, verb: 'poke' }, () => this.pokeNow(e, part, sid));
+    const done = this.withCause({ cmd: sid, actor: id, verb: 'poke' }, () => this.pokeNow(e, part, sid));
+    // the player's arm gestures at it from where they stand (unless the act gave them a body to do it in, or they
+    // sit or ride: a replay's poke does it again, so it is not logged)
+    if (done && !e.local && !e.structure && this.world.has(id) && !this.world.has(PLAYER_BODY) && e.id !== this.world.player.held) this.playAsPlayer(gestureSteps(id), `gesture_${this.nextKey()}`);
+    return done;
+  }
+
+  /** A task turning `id` (on the spot, over a moment) to face a place (a `use` of the player's rooted body). */
+  turnToward(id: string, target: Target): Task {
+    const e = this.world.get(id);
+    const p = pointOf(this, target)?.at;
+    const at = e ? this.world.worldPos(e) : null;
+    let yaw = e?.yaw ?? 0;
+    // (sat on something, it stays facing the way the seat does)
+    if (e && !e.parent && p && at && Math.hypot(p[0] - at[0], p[2] - at[2]) > 1e-3) {
+      const heading = (Math.atan2(p[0] - at[0], p[2] - at[2]) * 180) / Math.PI;
+      yaw = figureOfEntity(e)?.view === 'side' ? heading + 90 : heading;
+    }
+    return new YawTask(id, yaw, 0.25, this, false);
+  }
+
+  /** The player's arm gestures at a thing they do something to from where they stand (a logged command of theirs:
+   *  the action buttons run it beside what does the thing, when that gives them no body). */
+  gesture(id: string): void {
+    if (this.world.has(PLAYER_BODY) || !this.world.has(id)) return;
+    const s = this.open(undefined, undefined, { actor: 'player', verb: 'gesture' });
+    for (const st of gestureSteps(id)) this.append(s, st);
+    this.seal(s);
   }
 
   private pokeNow(e: Entity, part: string | undefined, sid: string): boolean {
@@ -911,7 +951,7 @@ export class Engine {
     this.time += dt;
     for (const id of this.scheduler.update(dt)) this.emit({ type: 'scriptDone', id });
     this.rideState = rideStep(this, this.rideState, this.steering, dt);
-    this.driveBody(dt);
+    this.driveBody();
     this.carry();
     this.rules.magnets();
     // this tick's reservations, granted together in sorted holder id order (§1.8)
@@ -1119,6 +1159,8 @@ export class Engine {
       return;
     }
     if (hijack) this.hijacks.add(script.id);
+    // a verb that is about going somewhere (getting off, a walk) takes the body there from the start
+    if (hijack && st.op === 'call' && TRAVEL_VERBS.has(st.verb)) this.travels.add(script.id);
     const made = (this.streamMade.get(script) ?? new Set<string>()) as Set<string>;
     this.streamMade.set(script, made);
     const roles: Record<string, string> = {};
@@ -1201,6 +1243,7 @@ export class Engine {
   cancelAll(): void {
     this.scheduler.cancelAll();
     this.hijacks.clear();
+    this.travels.clear();
     this.occupancy.clear();
     this.emitters.length = 0;
     this.reserved.clear();
@@ -1333,6 +1376,9 @@ export class Engine {
   private takeIntoHands(id: string): void {
     const w = this.world;
     for (const s of [...this.scheduler.scripts.values()]) for (const t of s.running) if (t.entity === id && (t.channel === 'xz' || t.channel === 'y')) this.scheduler.cancel(s.id);
+    const e = w.get(id);
+    // it glides into their hands from where it was (from afar, or from the body's hand)
+    if (e) this.heldGlide = { id, from: w.worldPos(e), t0: this.time };
     w.detach(id);
     w.player.held = id;
     this.carry();
@@ -1346,10 +1392,56 @@ export class Engine {
     return this.world.get(PLAYER_BODY);
   }
 
-  /** Whether a command is driving the player's body now (not just sitting it on something). */
+  /** Whether a command is taking the player's body somewhere now (a walk of their own, getting up): their walking
+   *  fights it. Doing something where they stand, sitting or riding is not. */
   get hijacked(): boolean {
     this.pruneHijacks();
-    return this.hijacks.size > 0 && this.world.has(PLAYER_BODY);
+    return this.hijacks.size > 0 && this.travelling && this.world.has(PLAYER_BODY);
+  }
+
+  /** Whether the player's body stays where they stand (body.ts): it is there, on nothing, and no command is taking
+   *  it anywhere. The player walks and looks round as ever, and it goes with them. */
+  get rooted(): boolean {
+    const b = this.world.get(PLAYER_BODY);
+    return !!b && !b.parent && !this.travelling;
+  }
+
+  /** Whether `id` is the player's body and no command is taking it anywhere: it does things from where it stands
+   *  or sits (a reach points instead of walking up, a `use` turns to its place instead of walking there). */
+  bodyRooted(id: string): boolean {
+    return id === PLAYER_BODY && this.world.has(PLAYER_BODY) && !this.travelling;
+  }
+
+  /** Whether a command that took the body somewhere still runs. */
+  private get travelling(): boolean {
+    for (const id of this.travels) if (!this.scheduler.scripts.has(id)) this.travels.delete(id);
+    return this.travels.size > 0;
+  }
+
+  /**
+   * Whether a `move` step is the player's body walking up to something it does from where it stands (it is not
+   * walked). A move by an offset (a dance step, getting up), off what it sits on, inside a verb that is about
+   * going somewhere (TRAVEL_VERBS) or the command's own walk to a place that is not within REACH_M of it, goes:
+   * the player goes with it, and the command is one that takes them somewhere.
+   */
+  private bodyStays(step: Extract<Step2, { op: 'move' }>, script: Script): boolean {
+    const b = this.world.get(PLAYER_BODY);
+    if (!b) return false;
+    const bound = script.lookup(step.id);
+    const ids = bound?.k === 'ent' ? bound.ids : [step.id];
+    if (!ids.includes(PLAYER_BODY)) return false;
+    let goes = !!step.by || !!b.parent;
+    for (let s: Script | null = script; s && !goes; s = s.parent) if (s.verb && TRAVEL_VERBS.has(s.verb)) goes = true;
+    if (!goes && script.callDepth === 0) {
+      // the command's own walk: to something within reach, it is done from here
+      const to = step.to as { rel?: string; of?: string } | undefined;
+      const of = to?.of ? script.lookup(to.of) : undefined;
+      const t = of?.k === 'ent' ? this.world.get(of.ids[0]) : to?.of ? this.world.get(to.of) : undefined;
+      const near = !!t && (to?.rel === 'near' || to?.rel === 'at' || to?.rel === 'front') && Math.hypot(this.world.worldPos(t)[0] - b.pos[0], this.world.worldPos(t)[2] - b.pos[2]) <= REACH_M;
+      goes = !near;
+    }
+    if (goes) this.travels.add(script.root.id);
+    return !goes;
   }
 
   /** Who plays the player for a program's needs: their body, else a person like the one they would get (the action
@@ -1391,6 +1483,7 @@ export class Engine {
       return false;
     }
     this.hijacks.clear();
+    this.travels.clear();
     this.emit({ type: 'spawn', id: b.id });
     const held = p.held ? w.get(p.held) : undefined;
     delete p.held;
@@ -1414,6 +1507,7 @@ export class Engine {
       const s = prog ? this.runProgram(prog, { self: b.id }, { id: `stand_${this.nextKey()}`, cause: { actor: 'player', verb: 'stand_up' } }) : null;
       if (s) {
         this.hijacks.add(s.id);
+        this.travels.add(s.id);
         return true;
       }
     }
@@ -1427,9 +1521,10 @@ export class Engine {
     return true;
   }
 
-  /** Each step: the player goes where the body goes, turning the way it faces while a command drives it; once no
-   *  command does and it sits on nothing, they have it back. */
-  private driveBody(dt: number): void {
+  /** Each step: a rooted body stands where the player does; one that sits, rides or is taken somewhere takes the
+   *  player with it (never turning them: where they look is theirs). Once no command drives it and it sits on
+   *  nothing, they have it back. */
+  private driveBody(): void {
     const w = this.world;
     const b = w.get(PLAYER_BODY);
     if (!b) {
@@ -1442,48 +1537,52 @@ export class Engine {
       this.disembody();
       return;
     }
-    const at = w.worldPos(b);
     const p = w.player;
-    p.pos = [at[0], at[1], at[2]];
-    if (this.hijacks.size) {
-      const want = playerYawOf(b);
-      p.yaw += Math.atan2(Math.sin(want - p.yaw), Math.cos(want - p.yaw)) * Math.min(1, dt * 8);
+    if (this.rooted) {
+      b.pos = [p.pos[0], p.pos[1], p.pos[2]];
+      return;
     }
+    const at = w.worldPos(b);
+    p.pos = [at[0], at[1], at[2]];
     this.notedPlayer();
   }
 
-  /** The player has their place back from the body: where it stands, facing its way, carrying what its hands hold
-   *  (the first by id); it is gone. */
+  /** The player has their place back from the body: where it stands (looking where they looked), carrying what its
+   *  hands hold (the first by id); it is gone. */
   private disembody(): void {
     const w = this.world;
     const b = w.get(PLAYER_BODY);
     if (!b) return;
     const at = w.worldPos(b);
-    const yaw = playerYawOf(b);
     const held = w
       .children(b.id)
       .filter((c) => !c.hidden && /^@(hand|chest)/.test(c.anchor ?? ''))
       .sort((x, y) => (x.id < y.id ? -1 : 1))[0];
     if (held) w.detach(held.id);
     this.hijacks.clear();
+    this.travels.clear();
     this.removeEntity(b.id);
     const p = w.player;
     p.pos = [at[0], at[1], at[2]];
-    p.yaw = yaw;
     if (held) this.takeIntoHands(held.id);
     this.notedPlayer();
   }
 
   /**
    * The player lets go of what they carry: `drop` puts it down (it falls onto what is under it, or the ground),
-   * `place` sets it down on top of `onto`, `throw` sends it flying the way they look, and `eat` eats it (food only,
-   * else it is dropped). Returns its id, or null when they carry nothing.
+   * `place` sets it down on top of `onto`, `throw` sends it flying the way they look (at `onto`, in an arc that
+   * gets to its middle in `throwSeconds`), and `eat` eats it (food only, else it is dropped). Returns its id, or null when they carry nothing.
    */
   release(how: ReleaseHow, onto?: string): string | null {
     const w = this.world;
     const id = w.player.held;
     if (!id) return null;
     this.record({ type: 'release', how, ...(onto !== undefined ? { onto } : {}) });
+    // still gliding into their hands: it is there already
+    if (this.heldGlide?.id === id) {
+      this.heldGlide = null;
+      this.carry();
+    }
     delete w.player.held;
     const e = w.get(id);
     if (!e) return null;
@@ -1503,7 +1602,13 @@ export class Engine {
       this.emit({ type: 'land', id, on: host.id, height: w.worldPos(e)[1] });
       return id;
     }
-    if (how === 'throw') {
+    const aim = how === 'throw' && onto !== undefined && onto !== id ? w.get(onto) : undefined;
+    if (aim) {
+      const q = w.worldPos(aim);
+      const T = throwSeconds(Math.hypot(q[0] - p.pos[0], q[2] - p.pos[2]));
+      const y = q[1] + renderHeight(aim) * 0.5 - renderHeight(e) * 0.5;
+      launch = [(q[0] - e.pos[0]) / T, (y - e.pos[1]) / T + 0.5 * GRAVITY * T, (q[2] - e.pos[2]) / T];
+    } else if (how === 'throw') {
       const flat = 6 * Math.cos(p.pitch);
       launch = [fx * flat, 2.5 + 6 * Math.sin(p.pitch), fz * flat];
     }
@@ -1530,7 +1635,12 @@ export class Engine {
     const a = Math.max(CARRY.lo, Math.min(CARRY.hi, p.pitch - CARRY.below));
     const ahead = Math.cos(a) * CARRY.out + footprintRadius(e);
     const mid = CARRY.eye + Math.sin(a) * CARRY.out;
-    e.pos = [p.pos[0] + fx * ahead, p.pos[1] + Math.max(0.2, mid - renderHeight(e) / 2), p.pos[2] + fz * ahead];
+    const to: Vec3 = [p.pos[0] + fx * ahead, p.pos[1] + Math.max(0.2, mid - renderHeight(e) / 2), p.pos[2] + fz * ahead];
+    const g = this.heldGlide;
+    const k = g && g.id === id ? Math.min(1, (this.time - g.t0) / HOLD_GLIDE_S) : 1;
+    if (k >= 1) this.heldGlide = null;
+    const m = k * k * (3 - 2 * k);
+    e.pos = g && k < 1 ? [g.from[0] + (to[0] - g.from[0]) * m, g.from[1] + (to[1] - g.from[1]) * m, g.from[2] + (to[2] - g.from[2]) * m] : to;
   }
 
   /** Remove an entity now; anything attached to it falls. */

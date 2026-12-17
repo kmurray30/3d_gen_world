@@ -1,14 +1,12 @@
 /**
- * While a command drives the player's body (engine/body.ts, "I pick up the cheese"), the player rides along: their
- * own walking is held off and counts as struggle, which drains when they let go. Looking round is never struggle:
- * they may look about all they like while it runs (app/ride-cam.ts).
- * Pushed for STRUGGLE_S, the command gives up and they have their body back where it stands (the engine's logged
- * `free('struggle')`). Sat on something with no command running, a push to walk gets up (`free('stand')`). In
- * first person the view looks where the body's hands go while it reaches, and ahead while it walks.
+ * The player's walking while they have a body (engine/body.ts). Doing something where they stand, the body is
+ * rooted: it goes where they walk, and their input is theirs. Sat on something (or lying, or on a ride the pad does
+ * not steer) with no command taking them anywhere, a push to walk gets up (`free('stand')`). Only while a command
+ * takes the body somewhere (a walk of their own, "I walk to the barn") is their walking held off: it counts as
+ * struggle, which drains when they let go, and pushed for STRUGGLE_S the command gives up and they have their body
+ * back where it stands (the logged `free('struggle')`). Looking round is never struggle.
  */
 import type { Engine } from '../../shared/engine/index';
-import type { Vec3 } from '../../shared/types';
-import { PLAYER_BODY, bodyPart } from '../../shared/engine/body';
 
 /** Seconds of steady pushing before a command lets go. */
 export const STRUGGLE_S = 1.2;
@@ -22,9 +20,9 @@ export class Hijack {
   /** Seconds of struggle built up. */
   struggle = 0;
 
-  /** Read this frame's input while the player has a body (`none` when they don't, and their input is theirs). */
+  /** Read this frame's input (`none` when it is theirs: no body, or a body that stays where they stand). */
   update(engine: Engine, dt: number, move: [number, number]): HijackState {
-    if (!engine.body) {
+    if (!engine.body || engine.rooted) {
       this.struggle = 0;
       return 'none';
     }
@@ -43,21 +41,4 @@ export class Hijack {
     }
     return push ? 'resist' : 'ride';
   }
-}
-
-/**
- * The pitch from a first-person eye at `eye` down (or up) to the hand the body reaches out with, or null while no
- * reach holds a hand out (app/ride-cam.ts tilts toward it, a little).
- */
-export function reachPitch(engine: Engine, eye: Vec3): number | null {
-  const b = engine.body;
-  const ik = engine.world.transient.get(PLAYER_BODY)?.ik;
-  if (!b || !ik || ik.w < 0.05) return null;
-  const at = engine.world.renderPos(b);
-  const hands = [bodyPart(b, at, 'handR'), bodyPart(b, at, 'handL')].filter((x): x is Vec3 => !!x);
-  if (!hands.length) return null;
-  // the hand further from the eye is the one reaching out
-  const far = hands.reduce((a, h) => (Math.hypot(h[0] - eye[0], h[2] - eye[2]) > Math.hypot(a[0] - eye[0], a[2] - eye[2]) ? h : a));
-  const d = Math.max(0.15, Math.hypot(far[0] - eye[0], far[2] - eye[2]));
-  return Math.atan2(far[1] - eye[1], d) * 0.85;
 }

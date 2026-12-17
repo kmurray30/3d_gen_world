@@ -30,7 +30,7 @@ export class RideControl {
     const on = active && engine.steerable;
     const fwd = fast && move[1] > 0 ? move[1] * 2 : move[1];
     engine.steer(on ? fwd : 0, on ? move[0] : 0);
-    if (on && !this.steering) this.swing = 0.8;
+    if (on && !this.steering) this.swing = 0.5;
     this.steering = on;
     if (!on) {
       this.eyeY = null;
