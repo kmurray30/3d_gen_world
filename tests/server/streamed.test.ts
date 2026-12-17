@@ -17,6 +17,8 @@ import { createApp } from '../../src/server/app';
 import { _callVerbs, buildSystemPrompt } from '../../src/server/llm/prompt';
 import { LIBRARY } from '../../src/shared/program/library';
 import { Db } from '../../src/server/db';
+import { Ladder } from '../../src/server/gen/ladder';
+import { MockProvider } from '../../src/server/llm/provider';
 import { compactWorld } from '../../src/client/net/api';
 import { demoWorld } from '../../src/shared/demo-world';
 import { stepRefs } from '../../src/shared/program/bind';
@@ -328,6 +330,33 @@ describe('streamed commands (§3.10, §6.4, §9)', () => {
     settle(e, 30);
     expect(e.world.get('watermelon_1')).toMatchObject({ parent: 'man_1', anchor: '@chest' });
     expect(e.world.get('watermelon_1')!.state.bitten).toBe(true);
+  });
+
+  it('a cut-off arm is a thing the next call can whirl (the live chain: strike, detach, whirl)', async () => {
+    const e = engineOf([thing('woman_1', 'woman', [-1.2, 0, 0]), thing('man_1', 'man', [1.4, 0, -0.5]), thing('sword_1', 'sword', [-0.4, 0, 0.6])]);
+    const r = await command(e, [
+      { op: 'call', verb: 'strike', roles: { self: 'woman_1', target: 'man_1', tool: 'sword_1' } },
+      { op: 'detach', id: 'man_1', part: 'man_1%upper_arm:r', ref: 'man_1_armR' },
+      { op: 'call', verb: 'whirl', roles: { self: 'woman_1', item: 'man_1_armR' } },
+    ]);
+    expect(r.errors).toEqual([]);
+    expect(r.steps.map((s) => s.op)).toEqual(['call', 'detach', 'call']);
+    settle(e, 60);
+    const held = e.world.children('woman_1').map((x) => [x.word, x.anchor]);
+    expect(held).toContainEqual(['sword', '@handL']);
+    expect(held.some(([w, a]) => String(w).startsWith('man#') && a === '@handR')).toBe(true);
+
+    // as the live server checks it, with the ladder: the arm binds the library's whirl, nothing is written
+    const e2 = engineOf([thing('woman_1', 'woman', [-1.2, 0, 0]), thing('man_1', 'man', [1.4, 0, -0.5]), thing('sword_1', 'sword', [-0.4, 0, 0.6])]);
+    const ladder = new Ladder({ db: new Db(':memory:'), provider: new MockProvider(0) });
+    const v = new CommandValidator(vocab, compactWorld(e2, undefined, 40), structures, 'she cuts off his arm and swings it', undefined, { ladder });
+    const errors: string[] = [];
+    for (const raw of [
+      { op: 'call', verb: 'strike', roles: { self: 'woman_1', target: 'man_1', tool: 'sword_1' } },
+      { op: 'detach', id: 'man_1', part: 'man_1%upper_arm:r', ref: 'man_1_armR' },
+      { op: 'call', verb: 'whirl', roles: { self: 'woman_1', item: 'man_1_armR' } },
+    ]) errors.push(...(await v.handle(raw)).errors);
+    expect(errors).toEqual([]);
   });
 
   it('binds a 35-character detached-piece id as a role', async () => {

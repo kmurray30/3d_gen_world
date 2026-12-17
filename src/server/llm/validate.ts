@@ -577,7 +577,11 @@ export class CommandValidator {
     const part = this.pieceOf(owner.role, e, s.part) ?? (parseAnchorRef(s.part)?.name ?? 'piece');
     const id = this.uniqueId(`${owner.role}_${part}`);
     if (s.ref) this.refs.set(s.ref, id);
-    this.known.set(id, { word: part.replace(/_/g, ' '), kind: 'object' });
+    // a drawn figure's piece is a figure of its own, `<owner's drawing>#<part>` as the engine makes it, so later
+    // calls on it (pick it up, whirl it) bind as they will when it runs
+    const got = this.anchorsOf(owner.role, e);
+    const word = got && got !== 'unknown' && !got.structure && got.fig ? `${got.fig.key}#${part}` : part.replace(/_/g, ' ');
+    this.known.set(id, { word, kind: 'object' });
     return { ...s, ref: id };
   }
 
