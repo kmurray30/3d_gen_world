@@ -11,6 +11,8 @@ export interface HudHandlers {
   onLook?: () => void;
   onTime?: () => void;
   onSound?: () => void;
+  /** The owner's cost line for the menu (today's and the week's LLM spend), or null for anyone else. */
+  costLine?: () => Promise<string | null>;
 }
 
 export type StartChoice = 'phase1' | 'village' | 'gallery' | 'town' | 'anim' | 'meadow' | 'continue';
@@ -55,6 +57,7 @@ export class Hud {
           <button type="button" data-act="undo">Undo last command</button>
           <button type="button" data-act="reset">Reset world</button>
           <button type="button" data-act="share">Copy share link</button>
+          <div class="menu-cost" hidden></div>
         </div>
       </div>
       <div class="viewbar">
@@ -103,6 +106,17 @@ export class Hud {
     brand.addEventListener('click', () => handlers.onWorlds?.());
     root.querySelector('.menu-btn')!.addEventListener('click', () => {
       this.menu.hidden = !this.menu.hidden;
+      // the owner sees what the LLM has cost (GET /api/admin/costs), fetched each time the menu opens
+      if (!this.menu.hidden && handlers.costLine) {
+        const line = this.menu.querySelector('.menu-cost') as HTMLDivElement;
+        void handlers
+          .costLine()
+          .then((text) => {
+            line.hidden = !text;
+            line.textContent = text ?? '';
+          })
+          .catch(() => (line.hidden = true));
+      }
     });
     this.menu.addEventListener('click', (e) => {
       const act = (e.target as HTMLElement).dataset.act;

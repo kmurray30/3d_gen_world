@@ -71,6 +71,7 @@ body { background: linear-gradient(#6db3ff 0%, #9fd0ff 55%, #d9efff 100%); }
 .menu { position: absolute; right: 0; top: 50px; display: flex; flex-direction: column; padding: 6px; min-width: 200px; z-index: 5; }
 .menu button { background: none; border: 0; text-align: left; padding: 10px 12px; font: inherit; font-weight: 600; border-radius: 8px; cursor: pointer; }
 .menu button:hover { background: #fff1d6; }
+.menu-cost { padding: 8px 12px 4px; font-size: 12px; opacity: 0.7; border-top: 1px solid rgba(0, 0, 0, 0.1); margin-top: 4px; }
 .cmdbar {
   position: absolute; left: 0; right: 0; bottom: 0;
   padding: 8px 12px max(10px, env(safe-area-inset-bottom));

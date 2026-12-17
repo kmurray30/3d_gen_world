@@ -37,6 +37,7 @@ import type { Db } from '../db';
 import type { Ladder, Rung } from './ladder';
 import { SET_WORDS } from './subjects';
 import { ANY_FAILS, validateProgram } from './validate';
+import { metered } from '../llm/meter';
 
 /** The standard actors coverage asks for. */
 export const ACTORS = ['man', 'dog'] as const;
@@ -514,7 +515,9 @@ export class Filler {
   /** Start the bulk fill in the background, once the queue is known (coverage of the words not cached yet runs
    *  first, a word at a time, yielding between words). Returns how many fill keys it queued; `ok: false` when one
    *  is running already. */
-  async start(opts: FillOpts = {}): Promise<{ ok: boolean; queued: number }> {
+  start(opts: FillOpts = {}): Promise<{ ok: boolean; queued: number }> {
+    // its LLM calls are the fill's (llm/meter.ts)
+    return metered({ kind: 'fill' }, async () => {
     if (this.prog.running) return { ok: false, queued: 0 };
     this.prog = { running: true, queued: 0, done: 0, failed: 0, skipped: 0, usd: 0, errors: [], startedAt: Date.now() };
     let queue: OfferRow[];
@@ -533,6 +536,7 @@ export class Filler {
       this.prog.running = false;
     });
     return { ok: true, queued: queue.length };
+  });
   }
 
   private wordsOf(opts: FillOpts): readonly string[] {
@@ -560,7 +564,9 @@ export class Filler {
   }
 
   /** Run the bulk fill to its end (the route starts it in the background; tests and the script await it). */
-  async run(opts: FillOpts = {}, queue = this.queue(opts)): Promise<FillProgress> {
+  run(opts: FillOpts = {}, queue = this.queue(opts)): Promise<FillProgress> {
+    // its LLM calls are the fill's (llm/meter.ts)
+    return metered({ kind: 'fill' }, async () => {
     const maxJobs = opts.maxJobs ?? 50;
     const maxUsd = opts.maxUsd ?? 1;
     this.prog = { running: true, queued: queue.length, done: 0, failed: 0, skipped: 0, usd: 0, errors: [], startedAt: Date.now() };
@@ -593,6 +599,7 @@ export class Filler {
     }
     this.deps.log?.(`[fill] ${this.prog.done} filled, ${this.prog.failed} failed, ${this.prog.skipped} skipped, $${this.prog.usd.toFixed(4)}`);
     return this.progress();
+  });
   }
 
   /** One fill key: a rung-4 job for the row's cast, then the row again. */

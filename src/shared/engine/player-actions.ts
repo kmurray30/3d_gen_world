@@ -354,7 +354,8 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
   else {
     const pick = offers.find((o) => o.verb === 'pick_up');
     const box = isInside(engine, thing);
-    if (pick?.ok && !thing.structure) plan.hold = { label: box ? `Take ${tName} out of ${nameOf(box)}` : `Pick up ${tName}`, run: { kind: 'hold', id: thing.id } };
+    if (engine.carriesBody(thing.id)) plan.hold = { label: `Get off ${tName} first`, disabled: true };
+    else if (pick?.ok && !thing.structure) plan.hold = { label: box ? `Take ${tName} out of ${nameOf(box)}` : `Pick up ${tName}`, run: { kind: 'hold', id: thing.id } };
     else plan.hold = { label: pick?.why ? (WHY[pick.why] ?? "Can't pick that up") : "Can't pick that up", disabled: true };
   }
 

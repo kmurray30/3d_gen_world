@@ -34,6 +34,7 @@ import { Agenda } from './agenda';
 import { yawFacing } from './facing';
 import { YawTask } from './tasks';
 import { CallTask } from './subscript';
+import { stopOver } from './budget';
 import { resolvePlayerCollisions, resolvePlayerVsStructures, type Bump } from './collide';
 import { structureRadius } from '../structure/collide';
 import { seatOnTerrain, structureEntity, yawToward } from '../structure/entity';
@@ -183,6 +184,11 @@ export class Engine {
           target = self?.k === 'ent' ? self.ids[0] : undefined;
         }
         if (target) {
+          // the first living thing a command sets doing something is its lead (says why if a budget stops it)
+          if (!script.root.lead) {
+            const t = this.world.get(target);
+            if (t && (t.kind === 'human' || t.kind === 'humanoid' || t.kind === 'animal')) script.root.lead = target;
+          }
           this.idle.lastScripted.set(target, this.time);
           let set = this.involved.get(target);
           if (!set) this.involved.set(target, (set = new Set()));
@@ -977,7 +983,7 @@ export class Engine {
     // this tick's reservations, granted together in sorted holder id order (§1.8)
     this.occupancy.flush();
     this.kernel.update(dt);
-    this.budgetTime();
+    this.budgets();
     this.idle.tick();
     for (const e of this.world.list()) {
       if (e.ttl !== undefined && this.time - e.createdAt > e.ttl) this.removeEntity(e.id, 'fade');
@@ -986,12 +992,16 @@ export class Engine {
     if (this.log) this.log.end = this.tick;
   }
 
-  /** A v2 command runs at most 60 s (§3.9): past that it is stopped, with TIMEOUT. */
-  private budgetTime(): void {
+  /** Commands over a budget stop (engine/budget.ts): one that ran too many steps or made too many things, and a
+   *  v2 command running past 60 s (§3.9, TIMEOUT). Its lead says why. */
+  private budgets(): void {
     for (const s of [...this.scheduler.scripts.values()]) {
-      if (s.lang !== 2 || s.finished || this.time - s.t0 <= MAX_COMMAND_S) continue;
-      this.warn('TIMEOUT', `${s.id} ran past ${MAX_COMMAND_S} s and was stopped`, s.cause);
-      this.scheduler.cancel(s.id);
+      if (s.lang !== 2 || s.finished) continue;
+      if (s.over) stopOver(this, s, s.over);
+      else if (this.time - s.t0 > MAX_COMMAND_S) {
+        this.warn('TIMEOUT', `${s.id} ran past ${MAX_COMMAND_S} s and was stopped`, s.cause);
+        stopOver(this, s, 'time');
+      }
     }
   }
 
@@ -1413,6 +1423,8 @@ export class Engine {
     if (!e || e.hidden || e.local || e.structure || w.player.held === id) return false;
     const p = e.parent ? w.get(e.parent) : undefined;
     if (p && e.anchor?.startsWith('@') && /^(hand|chest|mouth)/.test(e.anchor.slice(1))) return false;
+    // not what they sit or ride on: carried before their eyes, it would carry them up with it (fuzz: a stool)
+    if (this.carriesBody(id)) return false;
     if (w.player.held) this.release('drop');
     this.record({ type: 'hold', id });
     this.takeIntoHands(id);
@@ -1724,6 +1736,13 @@ export class Engine {
       s.running.push(new FallTask(o.id, this));
       this.scheduler.seal(s);
     }
+  }
+
+  /** Whether the player's body sits, stands or rides on this thing (or on something on it). */
+  carriesBody(id: string): boolean {
+    const w = this.world;
+    for (let e = w.get(PLAYER_BODY), n = 0; e?.parent && n < 8; e = w.get(e.parent), n++) if (e.parent === id) return true;
+    return false;
   }
 
   descendants(id: string): string[] {

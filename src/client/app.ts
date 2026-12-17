@@ -7,6 +7,7 @@ import { TIMES_OF_DAY } from '../shared/types';
 import { Engine } from '../shared/engine/index';
 import { DevConsole } from './ui/dev-console';
 import { compactWorld, fetchConfig, receiveModels, streamNdjson, type ClientConfig } from './net/api';
+import { costLine } from './net/votes';
 import { WorldStore, openWorld } from './app/state';
 import { CONTRACT, type Step2 } from '../shared/program/schema';
 import { starterWorld } from '../shared/engine/presets';
@@ -84,6 +85,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     onLook: () => (click(), cycleLook()),
     onTime: () => (click(), cycleTime()),
     onSound: () => cycleSound(),
+    costLine: () => costLine(),
   });
   let sounds: GameSounds | undefined;
   const click = () => sounds?.ui('click');

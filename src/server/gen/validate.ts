@@ -33,7 +33,7 @@ import { itemExtents } from '../../shared/program/rel';
 import type { Vec3 } from '../../shared/types';
 
 /** §4.4's `any` row: codes that fail a program on any subject (TIMEOUT: it did not end). */
-export const ANY_FAILS: ReadonlySet<WarnCode> = new Set<WarnCode>(['ANCHOR_MISSING', 'ANCHOR_AMBIGUOUS', 'NAME_IN_SHARED', 'BIND_FAILED', 'STEP_SKIPPED', 'NO_CLIP', 'CLAMPED', 'BUDGET_STEPS', 'BUDGET_REACTIONS', 'BUDGET_DEPTH', 'BUDGET_BURNING', 'TIMEOUT']);
+export const ANY_FAILS: ReadonlySet<WarnCode> = new Set<WarnCode>(['ANCHOR_MISSING', 'ANCHOR_AMBIGUOUS', 'NAME_IN_SHARED', 'BIND_FAILED', 'STEP_SKIPPED', 'NO_CLIP', 'CLAMPED', 'BUDGET_STEPS', 'BUDGET_REACTIONS', 'BUDGET_DEPTH', 'BUDGET_BURNING', 'BUDGET_SPAWNS', 'TIMEOUT']);
 
 export interface Issue {
   /** Where: 'parse', 'static', or the subject ('man', 'woman', 'man~mirrored'). */
