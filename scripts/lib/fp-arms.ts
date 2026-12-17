@@ -17,7 +17,8 @@
  *  - idle: a hand on the screen that neither does anything nor holds anything (once it has got where it goes);
  *  - unseen: an act whose busy hand never comes into the view;
  *  - loose: what the hands hold more than 0.08 m from the hand that holds it;
- *  - flipped: what the hands hold the wrong way up (a blade or a nozzle pointing down, a cup tipped more than 45°).
+ *  - flipped: what the hands hold the wrong way up (a blade or a nozzle pointing down, a cup tipped more than 45°);
+ *  - bulky: what the hands hold covering more than 45% of the screen (its box as drawn; held-audit.ts's limit).
  *
  * Used by tests/unit/first-person-arms.test.ts (the CI gate) and scripts/fp-arms-audit.ts (the report).
  */
@@ -25,18 +26,21 @@ import '../../src/shared/figure/catalog/index';
 import type { Engine } from '../../src/shared/engine/index';
 import { STEP_S } from '../../src/shared/engine/index';
 import { PLAYER_BODY, bodySpecFor } from '../../src/shared/engine/body';
-import { ArmsViewmodel, actingHands, carryFor, heldNow, type Side } from '../../src/shared/engine/viewmodel';
+import { ArmsViewmodel, actingHands, carryFor, handTip, heldNow, joltOf, type Side } from '../../src/shared/engine/viewmodel';
 import { armStance, stanceHold, type ArmStance, type ArmView } from '../../src/shared/figure/arm-stance';
 import { anchorByName } from '../../src/shared/figure/anchors';
 import { anchorWorld } from '../../src/shared/figure/pose';
 import { apply } from '../../src/shared/figure/math';
-import { getFigure } from '../../src/shared/figure/items';
+import { yawM } from '../../src/shared/figure/hold';
+import { restGeometry } from '../../src/shared/figure/kinds';
+import { getFigure, registerFigure } from '../../src/shared/figure/items';
 import { figureOfEntity } from '../../src/shared/engine/transform';
 import { planActions, runAction, type ActionSlot } from '../../src/shared/engine/player-actions';
 import type { Figure } from '../../src/shared/figure/types';
 import type { Entity, Vec3 } from '../../src/shared/types';
 import { demoEngine, demoTargets, demoWorldOnce, standBefore } from './animated';
 import { buttPoint } from '../../src/shared/program/mischief';
+import { labThing } from '../../src/shared/engine/lab';
 
 /** A screen the arms are drawn on: its field of view (vertical, degrees), shape, near plane and height in pixels. */
 export interface Lens extends ArmView {
@@ -48,7 +52,7 @@ export const FP_LENSES: Lens[] = [
   { name: 'laptop', fov: 70, aspect: 1280 / 800, near: 0.05, px: 800 },
 ];
 
-export const LIMITS = { stretch: 0.03, snap: 0.125, snapM: 0.15, far: 1.0, big: 0.4, cover: 0.3, loose: 0.08 };
+export const LIMITS = { stretch: 0.03, snap: 0.125, snapM: 0.15, far: 1.0, big: 0.4, cover: 0.3, loose: 0.08, held: 0.45 };
 
 /** An arm in the camera's space (which looks down -z), and how long its bones are. */
 export interface Arm3 {
@@ -73,6 +77,8 @@ export interface ArmsFrame {
   /** The way what the hands hold points (its business end, or its top for a thing held as it stands; camera space,
    *  unit), and whether it is held as it stands. */
   points?: { axis: Vec3; up: boolean };
+  /** The corners of the boxes of the parts of what the hands hold, as drawn (camera space). */
+  heldBoxes?: Vec3[][];
 }
 
 /** What draws the arms: a frame of them for the engine as it is now, on this screen. */
@@ -110,16 +116,28 @@ export function viewmodelArms(person = avatarFigure()): ArmsModel {
   const vms = new Map<string, ArmsViewmodel>();
   let step = -1;
   let acting: ReturnType<typeof actingHands> = {};
+  let tip = 0;
+  // what is done to the player themselves jolts their hands, as the client does (app.ts)
+  const heard = new WeakSet<Engine>();
   return {
     frame(e, lens, dt) {
+      if (!heard.has(e)) {
+        heard.add(e);
+        e.on((ev) => {
+          for (const v of vms.values()) v.jolt(joltOf(ev));
+        });
+      }
       let vm = vms.get(lens.name);
       if (!vm) vms.set(lens.name, (vm = new ArmsViewmodel()));
       const stance = stanceFor(person, lens);
+      // looked up by its key, as the client registers it (a thing held at its hand is placed by its anchors)
+      registerFigure(stance.fig);
       // what the body's hands do, once a step for both screens
       if (step !== e.time) {
         step = e.time;
         const body = e.world.get(PLAYER_BODY);
         acting = body ? actingHands(body) : {};
+        tip = body ? handTip(body) : 0;
       }
       const item = heldNow(e.world);
       const carry = item ? carryFor(person, person.heightM, item) : null;
@@ -136,8 +154,24 @@ export function viewmodelArms(person = avatarFigure()): ArmsModel {
         const arms: Entity = { ...item, id: 'player-arms', word: stance.fig.key, pose: now.pose, state: {}, scale: 1, yaw: 0, flip: false, parent: undefined, anchor: undefined };
         const k = (item.scale || 1) / stance.scale;
         const it: Entity = { ...item, id: 'player-held', parent: undefined, anchor: undefined, yaw: 0, flip: false, scale: k, tilt: 0, rot: undefined };
-        const h = stanceHold(arms, stance.fig, it, ifig, both, stance.scale);
+        const h = stanceHold(arms, stance.fig, it, ifig, both, stance.scale, tip);
         const hand = anchorByName(stance.fig, 'handR');
+        const toCamera = (p: Vec3): Vec3 => [-p[0] * stance.scale + stance.at[0], p[1] * stance.scale + stance.at[1], -p[2] * stance.scale + stance.at[2]];
+        const F = yawM(h.facing);
+        const g = restGeometry(ifig);
+        out.heldBoxes = [];
+        for (const part of ifig.parts) {
+          const box = g.world.get(part.name);
+          if (!box || part.scale === 0) continue;
+          const corners: Vec3[] = [];
+          for (const x of [box.min[0], box.max[0]])
+            for (const y of [box.min[1], box.max[1]])
+              for (const z of [box.min[2], box.max[2]]) {
+                const c = h.turn ? apply(h.turn.R, [x - h.turn.pivot[0], y - h.turn.pivot[1], z - h.turn.pivot[2]]) : apply(F, [x, y, z]);
+                corners.push(toCamera([h.at[0] + c[0] * k, h.at[1] + c[1] * k, h.at[2] + c[2] * k]));
+              }
+          out.heldBoxes.push(corners);
+        }
         if (h.held && hand) {
           const grip = anchorWorld(arms, stance.fig, hand).at;
           const toCam = (p: Vec3): Vec3 => [-p[0] * stance.scale + stance.at[0], p[1] * stance.scale + stance.at[1], -p[2] * stance.scale + stance.at[2]];
@@ -145,12 +179,49 @@ export function viewmodelArms(person = avatarFigure()): ArmsModel {
           const a = toCam(grip);
           out.loose = Math.hypot(g[0] - a[0], g[1] - a[1], g[2] - a[2]);
           const ax = apply(h.held.R, h.held.spec.axis);
-          out.points = { axis: [-ax[0], ax[1], -ax[2]], up: h.held.spec.style === 'up' };
+          // tipped on purpose (a pour) it is meant to point away from up
+          if (tip < 1) out.points = { axis: [-ax[0], ax[1], -ax[2]], up: h.held.spec.style === 'up' };
         }
       }
       return out;
     },
   };
+}
+
+/** The share of the screen boxes (each its corners, camera space) cover together: the outlines their corners make
+ *  on the screen (each box's hull), sampled on a grid; a box reaching behind the eye covers it all. */
+export function boxesCover(boxes: Vec3[][], lens: Lens): number {
+  const hulls: number[][][] = [];
+  for (const corners of boxes) {
+    const q = corners.map((c) => ndc(c, lens));
+    if (q.some((x) => !x)) {
+      if (corners.some((c) => -c[2] > lens.near)) return 1;
+      continue;
+    }
+    const pts = q.map((x) => x!).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cross = (o: number[], a: number[], b: number[]) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const half = (list: number[][]) => {
+      const h: number[][] = [];
+      for (const p of list) {
+        while (h.length >= 2 && cross(h[h.length - 2], h[h.length - 1], p) <= 0) h.pop();
+        h.push(p);
+      }
+      return h.slice(0, -1);
+    };
+    hulls.push([...half(pts), ...half([...pts].reverse())]);
+  }
+  const inHull = (h: number[][], x: number, y: number) => h.length >= 3 && h.every((a, i) => {
+    const b = h[(i + 1) % h.length];
+    return (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) >= 0;
+  });
+  const N = 40;
+  let n = 0;
+  for (let i = 0; i < N; i++)
+    for (let j = 0; j < N; j++) {
+      const x = -1 + (2 * i + 1) / N, y = -1 + (2 * j + 1) / N;
+      if (hulls.some((h) => inHull(h, x, y))) n++;
+    }
+  return n / (N * N);
 }
 
 /** A point in the camera's space on the screen (normalised device coords), or null behind the near plane. */
@@ -221,13 +292,14 @@ export interface Tally {
   /** Whether the act had a busy hand, and whether one was ever seen. */
   busy: boolean;
   seen: boolean;
-  worst: { snap: number; cover: number; big: number; stretch: number; far: number };
+  bulky: number;
+  worst: { snap: number; cover: number; big: number; stretch: number; far: number; held: number };
 }
-export const CRAZY = ['stretch', 'snap', 'behind', 'sleeve', 'inverted', 'far', 'big', 'cover', 'idle', 'loose', 'flipped'] as const;
+export const CRAZY = ['stretch', 'snap', 'behind', 'sleeve', 'inverted', 'far', 'big', 'cover', 'idle', 'loose', 'flipped', 'bulky'] as const;
 export type Crazy = (typeof CRAZY)[number] | 'unseen';
 
 export function emptyTally(): Tally {
-  return { frames: 0, stretch: 0, snap: 0, behind: 0, sleeve: 0, inverted: 0, far: 0, big: 0, cover: 0, idle: 0, loose: 0, flipped: 0, busy: false, seen: false, worst: { snap: 0, cover: 0, big: 0, stretch: 0, far: 0 } };
+  return { frames: 0, stretch: 0, snap: 0, behind: 0, sleeve: 0, inverted: 0, far: 0, big: 0, cover: 0, idle: 0, loose: 0, flipped: 0, bulky: 0, busy: false, seen: false, worst: { snap: 0, cover: 0, big: 0, stretch: 0, far: 0, held: 0 } };
 }
 
 const dist = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
@@ -286,6 +358,11 @@ export function tallyFrame(t: Tally, f: ArmsFrame, prev: ArmsFrame | null, lens:
   if (c > LIMITS.cover) flags.add('cover');
   if (f.loose !== undefined && f.loose > LIMITS.loose) flags.add('loose');
   if (f.points && f.points.axis[1] < (f.points.up ? Math.SQRT1_2 : -0.3)) flags.add('flipped');
+  if (f.heldBoxes) {
+    const h = boxesCover(f.heldBoxes, lens);
+    t.worst.held = Math.max(t.worst.held, h);
+    if (h > LIMITS.held) flags.add('bulky');
+  }
   for (const k of flags) (t as unknown as Record<string, number>)[k]++;
 }
 
@@ -418,6 +495,9 @@ function playActs(model: () => ArmsModel, o: Parameters<typeof recordActs>[1] & 
         planAndRun(e, undefined, 'use');
       }),
     });
+    // fire, water and appliances: a lit candle held to the newspaper, the watering can filled at the well, poured on
+    // someone and out, tipped when empty, and a fork pushed into the toaster (the zap jolts the player)
+    for (const row of newActs(idOf)) rows.push({ kind: 'body', ...row, tallies: record(prepped(row.target, row.holdId), model(), (e) => row.start(e), row.frames ? { frames: row.frames } : {}) });
     // turning while an act plays: the player looks round as their hand does it
     rows.push({ kind: 'body', what: 'wave at woman, turning', tallies: record(prepped(woman), model(), (e) => planAndRun(e, woman, 'interact'), { each: (e) => (e.world.player.yaw += 0.05) }) });
   }
@@ -459,6 +539,66 @@ function playActs(model: () => ArmsModel, o: Parameters<typeof recordActs>[1] & 
   return rows;
 }
 
+/** Acts with things that do something by what they are (fire, water, a live slot), each started on a fresh engine
+ *  before `target` carrying `holdId`. */
+function newActs(idOf: (word: string) => string | undefined): Array<{ what: string; held?: string; holdId?: string; target?: string; frames?: number; start: (e: Engine) => void }> {
+  const out: ReturnType<typeof newActs> = [];
+  const candle = idOf('candle'), paper = idOf('newspaper'), can = idOf('watering can'), well = idOf('well'), woman = idOf('woman'), toaster = idOf('toaster');
+  if (candle && paper)
+    out.push({
+      what: 'light the newspaper',
+      held: 'candle',
+      holdId: candle,
+      target: paper,
+      start: (e) => {
+        // Light is offered within arm's reach: step up to it until it is
+        const p = e.world.worldPos(e.world.get(paper)!);
+        for (let i = 0; i < 10; i++) {
+          const plan = planActions(e, paper);
+          const slot = SLOTS.find((k) => plan[k]?.label?.startsWith('Light ') && !plan[k]?.disabled);
+          if (slot) return planAndRun(e, paper, slot);
+          const q = e.world.player.pos;
+          e.world.player.pos = [q[0] + (p[0] - q[0]) * 0.15, q[1], q[2] + (p[2] - q[2]) * 0.15];
+        }
+        throw new Error('no Light button by the newspaper');
+      },
+    });
+  if (can && well) out.push({ what: 'fill the watering can at the well', held: 'watering can', holdId: can, target: well, start: (e) => planAndRun(e, well, 'use') });
+  if (can && woman) {
+    const full = (e: Engine) => (e.world.get(can)!.state.fill = 1);
+    out.push({ what: 'pour water on the woman', held: 'watering can', holdId: can, target: woman, start: (e) => (full(e), pressLabel(e, woman, 'Pour water on')) });
+    for (const slot of SLOTS) {
+      out.push({ what: `full, nothing / ${slot}`, held: 'watering can', holdId: can, target: woman, start: (e) => (full(e), planAndRun(e, undefined, slot)) });
+      out.push({ what: `empty, nothing / ${slot}`, held: 'watering can', holdId: can, target: woman, start: (e) => planAndRun(e, undefined, slot) });
+    }
+  }
+  if (toaster) {
+    out.push({
+      what: 'push a fork into the toaster (zapped)',
+      held: 'fork',
+      target: toaster,
+      frames: 150,
+      start: (e) => {
+        const t = e.world.get(toaster)!;
+        const p = e.world.worldPos(t);
+        const fork = labThing('fork_rec', 'fork', [p[0] + 0.3, 0, p[2] + 0.3]);
+        e.world.add(fork);
+        e.hold(fork.id);
+        for (let i = 0; i < 10; i++) e.step();
+        planAndRun(e, toaster, 'use');
+      },
+    });
+  }
+  return out;
+}
+
+/** Press the button whose label starts with `label` (throws when there is none: the act is not offered). */
+function pressLabel(e: Engine, target: string | undefined, label: string): void {
+  const a = Object.values(planActions(e, target)).find((b) => b?.label.startsWith(label) && b.run && !b.disabled);
+  if (!a?.run) throw new Error(`no "${label}" button`);
+  runAction(e, a.run);
+}
+
 function planAndRun(e: Engine, target: string | undefined, slot: ActionSlot, at?: Vec3): void {
   const a = planActions(e, target, at)[slot];
   if (a?.run && !a.disabled) runAction(e, a.run);
@@ -484,7 +624,7 @@ export function worst(rows: ActRow[]): Record<string, Tally['worst']> {
   const out: Record<string, Tally['worst']> = {};
   for (const r of rows)
     for (const [lens, t] of Object.entries(r.tallies)) {
-      const w = (out[lens] ??= { snap: 0, cover: 0, big: 0, stretch: 0, far: 0 });
+      const w = (out[lens] ??= { snap: 0, cover: 0, big: 0, stretch: 0, far: 0, held: 0 });
       for (const k of Object.keys(w) as Array<keyof Tally['worst']>) w[k] = Math.max(w[k], t.worst[k]);
     }
   return out;
@@ -498,8 +638,8 @@ export function reportMd(title: string, rows: ActRow[]): string {
   const frames = rows.reduce((n, r) => n + Object.values(r.tallies).reduce((m, t) => m + t.frames, 0), 0);
   const out = [`# ${title}`, '', `${rows.length} acts, ${frames} frames measured (phone and laptop together).`, '', '| crazy thing (screen) | acts | frames | e.g. |', '|---|---|---|---|'];
   for (const [k, v] of Object.entries(s).sort((a, b) => b[1].acts - a[1].acts)) out.push(`| ${k} | ${v.acts} | ${v.frames} | ${v.examples.slice(0, 3).join('; ').replace(/\|/g, '/')} |`);
-  out.push('', '| screen | worst jump (share of screen height a frame) | most covered | biggest hand (share of height) | most stretch | furthest hand (m) |', '|---|---|---|---|---|---|');
-  for (const [lens, x] of Object.entries(w)) out.push(`| ${lens} | ${x.snap.toFixed(3)} | ${x.cover.toFixed(2)} | ${x.big.toFixed(2)} | ${x.stretch.toFixed(3)} | ${x.far.toFixed(2)} |`);
+  out.push('', '| screen | worst jump (share of screen height a frame) | most covered | biggest hand (share of height) | most stretch | furthest hand (m) | most covered by what is held |', '|---|---|---|---|---|---|---|');
+  for (const [lens, x] of Object.entries(w)) out.push(`| ${lens} | ${x.snap.toFixed(3)} | ${x.cover.toFixed(2)} | ${x.big.toFixed(2)} | ${x.stretch.toFixed(3)} | ${x.far.toFixed(2)} | ${x.held.toFixed(2)} |`);
   out.push('', '## Acts with anything crazy', '', '| act | carrying | phone | laptop |', '|---|---|---|---|');
   const fmt = (t?: Tally) => (t ? Object.entries(crazies(t)).map(([k, n]) => `${k} ${n}`).join(', ') : '');
   for (const r of rows) {

@@ -29,7 +29,7 @@ import { figureFor } from '../../shared/figure/items';
 import { flightTurn, heldPlacement, yawM } from '../../shared/figure/hold';
 import { apply, mul } from '../../shared/figure/math';
 import { PLAYER_BODY } from '../../shared/engine/body';
-import { actingHands, carryFor, heldNow } from '../../shared/engine/viewmodel';
+import { actingHands, carryFor, handTip, heldNow } from '../../shared/engine/viewmodel';
 
 /** How things with a code-drawn figure are shown: the original sprite, layered paper, folded origami, or 3D. */
 export type Look = 'sprites' | 'paper' | 'origami' | 'toon' | 'cel';
@@ -734,6 +734,11 @@ export class SceneView {
    * game. Only for an avatar with a person's arms; hidden in third person, the free camera and while driving.
    * `moving` sways them with the walk.
    */
+  /** Something is done to the player themselves (engine/viewmodel.ts `joltOf`): their hands jolt for `s` seconds. */
+  joltHands(s: number): void {
+    this.arms.jolt(s);
+  }
+
   updateHands(show: boolean, moving: boolean, cam: CameraPose, dt: number): void {
     // one viewmodel whether or not the player has a body (engine/viewmodel.ts): the body's hands that do something
     // (a reach, a gesture) bring the viewmodel's into the view, and what the hands hold (the player's, or the
@@ -743,7 +748,7 @@ export class SceneView {
     const item = show && this.labelModel ? heldNow(this.labelModel) : undefined;
     const person = this.avatarEntity ? figureFor(this.avatarEntity.word) : null;
     const carried = item && person ? carryFor(person, this.avatarEntity?.heightM ?? person.heightM, item) : null;
-    this.arms.update(this.avatarEntity, this.look, show, moving, cam, dt, acting, item ? { item, both: !!carried?.both } : null);
+    this.arms.update(this.avatarEntity, this.look, show, moving, cam, dt, acting, item ? { item, both: !!carried?.both, tip: seen ? handTip(seen) : 0 } : null);
     const fv = item ? this.figures.get(item.id) : undefined;
     if (fv && this.arms.holding) fv.root.visible = false;
   }

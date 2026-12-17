@@ -36,6 +36,7 @@ import { TalkChips } from './ui/talk';
 import { TalkController } from './app/talk';
 import type { TalkSuggestions } from '../shared/talk';
 import { warmGaits } from '../shared/engine/gait';
+import { joltOf } from '../shared/engine/viewmodel';
 import { PLAYER_BODY, REACH_M, bodyEye, bodySpecFor, headroom, partBoxes } from '../shared/engine/body';
 import { Hijack } from './app/hijack';
 import { RideControl } from './app/ride';
@@ -60,8 +61,9 @@ declare global {
       queryOffers: typeof queryOffers;
       /** The dialogue chips' controller (app/talk.ts). */
       talk: TalkController;
-      /** The action buttons as pressed (for scripted checks of what the player sees). */
-      press: (slot: ActionSlot, target?: string, at?: Vec3) => string | null;
+      /** The action buttons as pressed (for scripted checks of what the player sees): a slot, or the start of a
+       *  button's label ("Light "). */
+      press: (slot: ActionSlot | string, target?: string, at?: Vec3) => string | null;
     };
   }
 }
@@ -412,6 +414,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       // in first person the player's own body is not drawn: a nod, a stomp or a spin of theirs dips the view
       // instead (their hands, when they do something, are drawn in it: scene.ts updateHands)
       if (ev.id === PLAYER_BODY && rig.mode === 'first') scene.bodyBeat = 1;
+      // something done to the player themselves (a zap): their hands jolt
+      if (rig.mode === 'first') scene.joltHands(joltOf(ev));
     }
     else if (ev.type === 'sky') refreshViewLabels();
   });
@@ -782,7 +786,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   requestAnimationFrame(loop);
   void sounds.mixer.load().then(refreshViewLabels);
   window.__game = { world, engine, scene, player, store, camera: rig, ride: rideCtl, sounds, traffic, drive, sculpt: sculptStats, queryOffers, talk, press: (slot, target, at) => {
-    const a = planActions(engine, target, at)[slot];
+    const plan = planActions(engine, target, at);
+    const a = slot in plan ? plan[slot as ActionSlot] : Object.values(plan).find((b) => b?.label.startsWith(slot));
     if (!a?.run || a.disabled) return null;
     runAction(engine, a.run);
     return a.label;

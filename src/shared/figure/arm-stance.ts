@@ -14,7 +14,8 @@ import type { FigPart, Figure } from './types';
 import { add, apply, euler, measure, mul, shapePoints, solve } from './math';
 import { anchorWorld, partOverrides } from './pose';
 import { anchorByName } from './anchors';
-import { heldPlacement, type HeldPlacement } from './hold';
+import { heldPlacement, yawM, type HeldPlacement } from './hold';
+import type { M3 } from './math';
 import { anchorOffset } from '../engine/transform';
 import { restGeometry } from './kinds';
 
@@ -683,8 +684,53 @@ const ABOVE_HANDS = 0.05;
  * the hands and its near side at them, turned to lie across the arms when it is longer than it is wide, so it does
  * not fill the view. `held` is the handle's placement (its `at` the grip's point); else `at` is the thing's feet and
  * `facing` the way it faces (degrees). `unit`: metres to a unit of the arms figure (the stance's scale).
+ *
+ * `tip`: how far the hand holding it is turned of its own (degrees, the body's hand's pose: a pour, an emptying).
+ * The thing tips with it, its top away from the eye about the hand, so a can or a cup poured is seen tipping in the
+ * hand. `turn` is then how to draw it: its figure space to the arms' (`R`), turned about `pivot` (in its figure
+ * space) which goes on `at`; null when it is drawn by `held` or as it stands at `at`, facing `facing`.
  */
-export function stanceHold(arms: Entity, armsFig: Figure, item: Entity, ifig: Figure, both: boolean, unit: number): { at: Vec3; held: HeldPlacement | null; facing: number } {
+export function stanceHold(arms: Entity, armsFig: Figure, item: Entity, ifig: Figure, both: boolean, unit: number, tip = 0): { at: Vec3; held: HeldPlacement | null; facing: number; turn: { R: M3; pivot: Vec3 } | null } {
+  const T = tipTurn(tip);
+  const plain = stanceHoldUpright(arms, armsFig, item, ifig, both, unit);
+  if (!T) return { ...plain, turn: plain.held ? { R: plain.held.R, pivot: plain.held.grip } : null };
+  if (plain.held) {
+    const R = mul(T, plain.held.R);
+    return { at: plain.held.at, held: { ...plain.held, R }, facing: 0, turn: { R, pivot: plain.held.grip } };
+  }
+  // held as it stands: turned about its own middle, which comes up to the hand (both hands: between them) as it
+  // tips (fully by TIP_FULL), so what is poured is up in the view where the hands hold it, not hanging below them
+  const hands = ['handR', ...(both ? ['handL'] : [])].map((n) => anchorByName(armsFig, n)).filter((a) => !!a).map((a) => anchorWorld(arms, armsFig, a!).at);
+  if (!hands.length) return { ...plain, turn: null };
+  const p: Vec3 = [0, 0, 0];
+  for (const h of hands) for (let i = 0; i < 3; i++) p[i] += h[i] / hands.length;
+  const k = item.scale;
+  const F = yawM(plain.facing);
+  const box = restGeometry(ifig).all;
+  const pivot: Vec3 = [0, 1, 2].map((i) => (box.min[i] + box.max[i]) / 2) as Vec3;
+  const mid = apply(F, pivot);
+  const was: Vec3 = [plain.at[0] + mid[0] * k, plain.at[1] + mid[1] * k, plain.at[2] + mid[2] * k];
+  const u = Math.min(1, Math.abs(tip) / TIP_FULL);
+  const at: Vec3 = [was[0] + (p[0] - was[0]) * u, was[1] + (p[1] - was[1]) * u, was[2] + (p[2] - was[2]) * u];
+  return { at, held: null, facing: plain.facing, turn: { R: mul(T, F), pivot } };
+}
+
+/** The tip (degrees) by which a thing held as it stands has come up to its hands to be poured. */
+const TIP_FULL = 40;
+
+/** The most a held thing tips with its hand (degrees): past it, it would be upside down in the view. */
+export const TIP_MAX = 110;
+
+/** The turn tipping a held thing's top away from the eye by `tip` degrees (its size; null for none): about the
+ *  arms figure's x (across the view), taking up (+y) toward the front (+z, ahead of the eye). */
+function tipTurn(tip: number): M3 | null {
+  const a = (Math.min(TIP_MAX, Math.abs(tip)) * Math.PI) / 180;
+  if (a < 1e-3) return null;
+  const c = Math.cos(a), s = Math.sin(a);
+  return [1, 0, 0, 0, c, -s, 0, s, c];
+}
+
+function stanceHoldUpright(arms: Entity, armsFig: Figure, item: Entity, ifig: Figure, both: boolean, unit: number): { at: Vec3; held: HeldPlacement | null; facing: number } {
   const hand = anchorByName(armsFig, 'handR');
   const held = hand && !both ? heldPlacement(arms, armsFig, hand, item, ifig, true) : null;
   if (held) return { at: held.at, held, facing: 0 };

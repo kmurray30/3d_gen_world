@@ -76,7 +76,7 @@ export class FirstPersonArms {
    * sprites looks use folded paper), swaying with the walk while `moving`. `acting`: what the player's body's hands
    * do (`actingHands`); `held`: what the hands hold, and whether in both.
    */
-  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, dt: number, acting: Partial<Record<Side, Vec3>> = {}, held: { item: Entity; both: boolean } | null = null): void {
+  update(avatar: Entity | null, look: string, show: boolean, moving: boolean, cam: CameraPose, dt: number, acting: Partial<Record<Side, Vec3>> = {}, held: { item: Entity; both: boolean; tip?: number } | null = null): void {
     // the screen's shape is watched while the arms are hidden too, so they come back in the stance for it
     const shape = `${this.camera.aspect}|${this.camera.fov}`;
     this.steady = shape === this.shape ? this.steady + dt : 0;
@@ -144,13 +144,18 @@ export class FirstPersonArms {
     this.holder.visible = true;
   }
 
+  /** Something is done to the player themselves: both hands jolt up into the view and shake for `s` seconds. */
+  jolt(s: number): void {
+    this.vm.jolt(s);
+  }
+
   /**
    * Draw what the hands hold (or nothing): in the right hand, by its handle and pointing the way it is held (a blade
    * up out of the fist, a cup upright), else resting against the hand as it stands; a thing carried in both arms
-   * between the hands. It rides the rig, so it is the arms' size and sways with them; its own size is its size in
+   * between the hands. Tipped with the hand when it turns of its own (`tip`: a pour). It rides the rig, so it is the arms' size and sways with them; its own size is its size in
    * the world (the rig is scaled to the eye height, so it is scaled back).
    */
-  private hold(h: { item: Entity; both: boolean; arms: Entity; fig: Figure } | null, style: string, dt: number): void {
+  private hold(h: { item: Entity; both: boolean; tip?: number; arms: Entity; fig: Figure } | null, style: string, dt: number): void {
     const fig = h ? figureFor(h.item.word) : null;
     if (this.item && (!h || !fig || this.item.fig !== fig || this.item.style !== style)) {
       this.rig.remove(this.item.root);
@@ -165,8 +170,8 @@ export class FirstPersonArms {
     }
     const k = (h.item.scale || 1) / Math.max(1e-6, this.stanceScale);
     const item: Entity = { ...h.item, id: 'player-held', parent: undefined, anchor: undefined, yaw: 0, flip: false, scale: k, hidden: false, alpha: 1, tilt: 0, rot: undefined };
-    const { at, held: hp, facing } = stanceHold(h.arms, h.fig, item, fig, h.both, this.stanceScale);
-    this.item.held = hp ? { R: hp.R, pivot: hp.grip } : null;
+    const { at, turn, facing } = stanceHold(h.arms, h.fig, item, fig, h.both, this.stanceScale, h.tip ?? 0);
+    this.item.held = turn ? { R: turn.R, pivot: turn.pivot } : null;
     this.item.heldFacing = facing;
     this.item.snapFacing = true;
     this.item.camDistance = 0;

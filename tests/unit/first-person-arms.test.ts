@@ -10,11 +10,16 @@
  *   hand taller than 40% of the screen, or cover more than 30% of it;
  * - show an empty hand that does nothing (at rest the hands are out of sight; a hand holding something is low at
  *   its side), or keep a hand that does something out of the view;
- * - let what the hands hold come loose of the hand.
+ * - let what the hands hold come loose of the hand, point the wrong way, or cover more than 45% of the screen.
+ *
+ * And what is done with a thing held, or to the player, shows: a lit candle held to the newspaper, the watering can
+ * filled, poured and tipped empty (tipping in the hand), a fork pushed into the toaster (the zap jolts the hands).
  */
 import { describe, expect, it } from 'vitest';
 import '../../src/shared/figure/catalog/index';
-import { ACT_LINGER, ArmsViewmodel, actingHands } from '../../src/shared/engine/viewmodel';
+import { ACT_LINGER, ArmsViewmodel, actingHands, joltOf } from '../../src/shared/engine/viewmodel';
+import { armsFigure, stanceHold } from '../../src/shared/figure/arm-stance';
+import { apply } from '../../src/shared/figure/math';
 import { getFigure } from '../../src/shared/figure/items';
 import { STEP_S } from '../../src/shared/engine/index';
 import { FP_LENSES, LIMITS, crazies, ndc, recordActs, stanceFor, summary, viewmodelArms, worst, type ActRow } from '../../scripts/lib/fp-arms';
@@ -103,12 +108,61 @@ describe('first-person arms: the viewmodel', () => {
   });
 });
 
+describe('first-person arms: what is done with a thing held, or to the player', () => {
+  it('jolts both hands up into the view and shakes them when the player themselves is zapped, then lowers them', () => {
+    expect(joltOf({ type: 'anim', id: 'player', name: 'shake', times: 3 })).toBeGreaterThan(0.5);
+    expect(joltOf({ type: 'anim', id: 'woman_1', name: 'shake', times: 3 })).toBe(0);
+    const stance = stanceFor(man, phone);
+    const vm = new ArmsViewmodel();
+    vm.step(stance, phone, {}, { L: false, R: false }, STEP_S);
+    vm.jolt(joltOf({ type: 'anim', id: 'player', name: 'shake', times: 3 }));
+    const ys: number[] = [];
+    const rs: number[] = [];
+    for (let i = 0; i < 60; i++) {
+      const now = vm.step(stance, phone, {}, { L: false, R: false }, STEP_S);
+      ys.push(Math.min(ndc(now.joints.L.hand, phone)![1], ndc(now.joints.R.hand, phone)![1]));
+      rs.push(ndc(now.joints.R.hand, phone)![1]);
+    }
+    // both up in the view within a third of a second, shaking while the jolt lasts (never by an eighth of the
+    // screen in a frame), down out of sight after
+    expect(Math.min(...ys.slice(10, 25))).toBeGreaterThan(-0.95);
+    const shook = rs.slice(10, 25).slice(1).map((y, i) => y - rs[10 + i]);
+    expect(shook.some((d) => d > 0.02) && shook.some((d) => d < -0.02)).toBe(true);
+    expect(Math.max(...shook.map(Math.abs))).toBeLessThan(2 * LIMITS.snap);
+    expect(ys[59]).toBeLessThan(-1.1);
+  });
+
+  it('tips what a hand holds with the hand when it turns of its own (a pour), its top away from the eye', () => {
+    const arms = armsFigure(man);
+    const stance = stanceFor(man, phone);
+    const armsE = { ...thing('arms', 'man'), word: arms.key, pose: stance.pose };
+    for (const word of ['cup', 'watering can', 'bucket']) {
+      const fig = getFigure(word)!;
+      const item = { ...thing('x', word), scale: 1 / stance.scale };
+      const flat = stanceHold(armsE, arms, item, fig, false, stance.scale, 0);
+      const tipped = stanceHold(armsE, arms, item, fig, false, stance.scale, 75);
+      expect(tipped.turn, word).not.toBeNull();
+      const up = apply(tipped.turn!.R, [0, 1, 0]);
+      const was = flat.turn ? apply(flat.turn.R, [0, 1, 0]) : [0, 1, 0];
+      // up has turned toward the front (+z in the arms figure: ahead of the eye) by about the tip
+      expect(up[2] - was[2], word).toBeGreaterThan(0.8);
+      expect(up[1], word).toBeLessThan(0.4);
+    }
+  });
+});
+
 describe('first-person arms over every act in the demo (phone and laptop)', () => {
   for (const avatar of ['man', 'boy']) {
     it(`idling, looking up, down and round, a walk of their own, sitting, picking up and carrying each holdable (${avatar})`, () => {
       const rows = recordActs(() => viewmodelArms(), { targets: [], probes: ['sword', 'cup'], avatar });
       expect(rows.length).toBeGreaterThan(60);
       expect(crazy(rows)).toEqual([]);
+      // what is done with fire, water and a live slot is seen being done
+      for (const what of ['light the newspaper', 'fill the watering can at the well', 'pour water on the woman', 'push a fork into the toaster (zapped)']) {
+        const row = rows.find((r) => r.what === what);
+        expect(row, what).toBeDefined();
+        for (const lens of FP_LENSES) expect(row!.tallies[lens.name].busy && row!.tallies[lens.name].seen, `${what} (${lens.name})`).toBe(true);
+      }
     }, 300000);
   }
 

@@ -10,7 +10,10 @@
  *   holds clear of the middle. A hand that does something (the body's reach, gesture or clip moves it) comes up into
  *   the view: the way the body's hand goes from its shoulder, against its chest (so a bow, a spin or a seat moves
  *   nothing), carried from the viewmodel's shoulder, then kept inside the view, at a comfortable depth, on its own
- *   side of the middle and within the arm's reach.
+ *   side of the middle and within the arm's reach. What a hand holds goes with it (figure/arm-stance.ts
+ *   `stanceHold`, on the hand as posed), and tips with it when the body's hand turns of its own (`handTip`: a pour).
+ * - When something is done to the player themselves (a zap: an `anim` on `player`, who has no body to play it), both
+ *   hands jolt up into the view and shake for a moment (`jolt`, `joltOf`).
  * - The arm reaches for its hand's spot by IK with three turns (forward, in, the elbow's bend) whose elbow only
  *   folds one way, so an arm never stretches, inverts or twists; and it eases into those turns on a critically damped
  *   spring with a top speed, so it never snaps.
@@ -39,6 +42,26 @@ const SIDES: readonly Side[] = ['L', 'R'];
 const LOCOMOTION = new Set(['idle', 'walk', 'run', 'hover', 'fly', 'hopping', 'fluttering', 'swim', 'slither']);
 /** How far (metres) a body's hand must be from where it hangs, against its chest, to count as doing something. */
 const HAND_MOVED = 0.12;
+/** A jolted hand's spot, against its chest as a share of its arm (x toward its own side, so in toward the middle; up; ahead), and how much
+ *  its arm shakes there (degrees each way, on top of the spring, so it is not smoothed away) at JOLT_HZ. */
+const JOLT_AT: Vec3 = [-0.2, 0.3, 0.75];
+const JOLT_SHAKE = 5;
+const JOLT_HZ = 5;
+
+/**
+ * How long (seconds) the player's hands jolt for an engine event, or 0: a whole-body move played on the player
+ * themselves (a zap's shake), who has no body to play it (a body's own clips show by `actingHands`).
+ */
+export function joltOf(ev: { type: string; id?: string; name?: string; times?: number }): number {
+  if (ev.type !== 'anim' || ev.id !== 'player') return 0;
+  return Math.max(0.6, Math.min(1.5, 0.3 * (ev.times ?? 1)));
+}
+
+/** How far (degrees) the body's right hand is turned of its own (a `pose` on it: a pour, an emptying), 0 if not. */
+export function handTip(body: Entity): number {
+  const r = body.pose?.handR?.r;
+  return r ? Math.hypot(r[0], r[1], r[2]) : 0;
+}
 
 /**
  * Where a hand that does something is kept, in the view (normalised device coords and metres ahead of the eye):
@@ -173,8 +196,20 @@ export class ArmsViewmodel {
   private stance: ArmStance | null = null;
   private rig: ArmRig | null = null;
 
+  /** Seconds the hands are still jolted for, and how long since the jolt began. */
+  private jolted = 0;
+  private joltT = 0;
+
+  /** Something is done to the player themselves (`joltOf`): both hands fly up into the view and shake for `s`. */
+  jolt(s: number): void {
+    if (s <= 0) return;
+    this.jolted = Math.max(this.jolted, s);
+    this.joltT = 0;
+  }
+
   /** Forget where the hands are: the next step puts them straight in their spots (a new avatar, back from hiding). */
   reset(): void {
+    this.jolted = 0;
     this.hands = null;
     this.last = { L: { act: null, ago: Infinity }, R: { act: null, ago: Infinity } };
   }
@@ -185,6 +220,19 @@ export class ArmsViewmodel {
       this.rig = armRig(stance.fig, stance.scale, [...stance.at]);
     }
     const rig = this.rig!;
+    if (this.jolted > 0) {
+      // jolted: both hands up and shaking (in the body's terms, as `actingHands` gives them), over what they do
+      this.jolted -= dt;
+      this.joltT += dt;
+      const out = { L: 1, R: -1 };
+      acting = { ...acting };
+      for (const side of SIDES) acting[side] = [out[side] * JOLT_AT[0], JOLT_AT[1], JOLT_AT[2]];
+    }
+    // the shake: forward and elbow turns about where the spring has the arm, easing in and out over the jolt
+    const left = Math.max(0, this.jolted);
+    const span = this.joltT + left;
+    const w = 2 * Math.PI * JOLT_HZ * this.joltT;
+    const shake = left > 0 && span > 0 ? JOLT_SHAKE * Math.sin((Math.PI * this.joltT) / span) : 0;
     const goals = {} as Record<Side, Vec3>;
     const doing = {} as Record<Side, Vec3 | null>;
     for (const side of SIDES) {
@@ -218,8 +266,9 @@ export class ArmsViewmodel {
         h.q = r.at;
         this.vel[side] = r.vel;
       }
-      Object.assign(pose, rig.turns(side, h.q, stance.rolled[side]));
-      joints[side] = rig.joints(side, h.q);
+      const q = shake ? [h.q[0] + shake * Math.sin(w + (side === 'L' ? 1.7 : 0)), h.q[1], h.q[2] + shake * Math.sin(1.4 * w), h.q[3]] : h.q;
+      Object.assign(pose, rig.turns(side, q, stance.rolled[side]));
+      joints[side] = rig.joints(side, q);
       h.at = joints[side].hand;
     }
     return { pose, scale: stance.scale, at: stance.at, hands: this.hands!, joints };
