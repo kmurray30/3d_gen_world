@@ -13,6 +13,7 @@ import { footprintRadius } from './sizing';
 import { faceViewer, visibleYaw, wrapDeg } from './facing';
 import { isSolidFigure } from './transform';
 import { PLAYER_BODY } from './body';
+import { isDown } from './death';
 
 const SCRIPTED_COOLDOWN_S = 12;
 const WANDER_RADIUS_M = 3;
@@ -30,8 +31,8 @@ export class Idle {
   constructor(private readonly engine: Engine) {}
 
   living(e: Entity): boolean {
-    // one knocked out, asleep or frozen stays where it lies; one the player rides goes where they steer it
-    const down = e.state.knocked_out === true || e.state.asleep === true || e.state.frozen === true;
+    // one knocked out, dead, asleep or frozen stays where it lies; one the player rides goes where they steer it
+    const down = isDown(e) || e.state.asleep === true || e.state.frozen === true;
     return (e.kind === 'animal' || e.kind === 'human' || e.kind === 'humanoid') && !down && !e.hidden && !e.parent && this.engine.world.onGround(e) && this.engine.world.get(PLAYER_BODY)?.parent !== e.id;
   }
 

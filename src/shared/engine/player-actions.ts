@@ -25,6 +25,7 @@
  * a held magnet or phone) runs beside a gesture of their arm at the thing (`at`).
  */
 import type { Entity } from '../types';
+import { isDead, isDown } from './death';
 import { throwSeconds, type Engine, type ReleaseHow } from './index';
 import type { Step2 } from '../program/schema';
 import { queryOffers, moverOf, moverOn, type Offer } from './offers';
@@ -258,7 +259,7 @@ function nearestPerson(engine: Engine, r: number, not?: string): Entity | undefi
   let best: Entity | undefined;
   let bd = r;
   for (const e of w.entities.values()) {
-    if (e.id === not || e.id === PLAYER_BODY || e.local || e.hidden || !PEOPLE.has(e.kind) || e.state.knocked_out === true) continue;
+    if (e.id === not || e.id === PLAYER_BODY || e.local || e.hidden || !PEOPLE.has(e.kind) || isDown(e)) continue;
     if (!has(engine, e, 'alive')) continue;
     const q = w.worldPos(e);
     const d = Math.hypot(q[0] - p[0], q[2] - p[2]);
@@ -284,7 +285,7 @@ function gadgetActs(engine: Engine, gadget: Entity, at: Entity | undefined, base
   }
   // a camera records; it does not call anyone
   if (!records && binds(engine, 'phone', { self: g })) {
-    const who = at && PEOPLE.has(at.kind) && has(engine, at, 'alive') && at.state.knocked_out !== true ? at : nearestPerson(engine, 15);
+    const who = at && PEOPLE.has(at.kind) && has(engine, at, 'alive') && !isDown(at) ? at : nearestPerson(engine, 15);
     if (who && binds(engine, 'phone', { self: g, target: who.id })) {
       const wName = nameOf(who);
       out.push({
@@ -369,7 +370,7 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
     const ins = offers.find((o) => o.verb === 'insert' && o.roles.self === t);
     if (!best && ins && !ins.ok && (ins.why === 'too_big' || ins.why === 'no_slot')) cands.push({ label: ins.why === 'no_slot' ? `${cap(tName)} is full` : `${cap(hName)} won't fit in ${tName}`, disabled: true, score: 0.2 });
     // a weapon at a creature: hit it (cartoon: knocked out, or a head pops off)
-    if (creature && alive && thing.state.knocked_out !== true && isWeapon(engine, held) && binds(engine, 'strike', { self: 'player', target: t, tool: h })) {
+    if (creature && alive && !isDown(thing) && isWeapon(engine, held) && binds(engine, 'strike', { self: 'player', target: t, tool: h })) {
       const after: Step2[] = has(engine, held, 'sharp')
         ? [{ op: 'if', cond: { all: [{ chance: 0.5 }, { has: t, kind: 'head' }] }, then: [{ op: 'detach', id: t, part: `${t}%head` }], else: [{ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 }] }]
         : [{ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 }];
@@ -398,8 +399,8 @@ export function planActions(engine: Engine, target?: string | null): ActionPlan 
     if (isWeapon(engine, held) && binds(engine, 'whirl', { self: 'player', item: held.id })) cands.push({ ...steps(`Swing ${nameOf(held)} round`, [call('whirl', { self: 'player', item: held.id })]), score: 0.35 });
   } else if (thing) {
     const t = thing.id;
-    // someone knocked out (or with their head off) comes round
-    if (creature && thing.state.knocked_out === true) {
+    // someone knocked out comes round (not the dead: dead is dead, death.ts)
+    if (creature && thing.state.knocked_out === true && !isDead(thing)) {
       const off = w.list().filter((x) => x.state.piece_of === t);
       cands.push({ ...steps(`Wake ${tName} up`, [...off.map((x): Step2 => ({ op: 'reattach', id: x.id })), { op: 'set', id: t, state: { knocked_out: false }, dur: 0.5 }, { op: 'say', id: t, text: 'Huh? What happened?', dur: 1.8 }]), score: 0.95 });
     }
@@ -554,6 +555,8 @@ function blowSteps(engine: Engine, held: Entity, thing: Entity): Step2[] | null 
   const after: Step2[] = [];
   if (isCreature(engine, thing)) {
     if (thing.state.knocked_out === true) return null;
+    // a dead body is only bumped
+    if (isDead(thing)) return [{ op: 'anim', id: t, name: 'shake', times: 1 }];
     const person = PEOPLE.has(thing.kind);
     if (hard && mass >= 1.5) after.push({ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 });
     else after.push({ op: 'par', do: [{ op: 'anim', id: t, name: 'shake', times: 1 }, { op: 'say', id: t, text: person ? (hard ? 'Ow! Hey!' : 'Ouch!') : 'Yelp!', dur: 1.4 }] });

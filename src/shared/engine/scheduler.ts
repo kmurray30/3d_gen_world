@@ -237,6 +237,21 @@ export class Scheduler {
     }
   }
 
+  /** Take every channel of `entity` from the tasks holding it (but those of `keep`'s command): they stop, and their
+   *  scripts skip it from now on, as when another command takes it (a body that has just died, death.ts). */
+  drop(entity: string, keep?: Script): void {
+    const pre = `${entity}:`;
+    for (const [key, held] of [...this.channels]) {
+      if (!key.startsWith(pre) || (keep && held.script.root === keep.root)) continue;
+      this.channels.delete(key);
+      if (!held.task.preempted) {
+        held.task.preempted = true;
+        held.task.cancel?.();
+      }
+      this.lose(held.script, entity);
+    }
+  }
+
   /** Let go of a task's channels (it finished, or was cancelled). */
   release(task: Task): void {
     const drop = (entity: string, channel: Channel) => {

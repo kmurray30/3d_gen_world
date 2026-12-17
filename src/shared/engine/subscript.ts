@@ -11,6 +11,7 @@ import type { Engine } from './index';
 import type { Bound, Channel, Script, ScriptOwner, Task } from './scheduler';
 import type { Cond, StepOf } from '../program/schema';
 import { MAX_CALL_DEPTH, bindProgram, type BoundProgram } from '../program/bind';
+import { isDead, isDown, refuseDead } from './death';
 import { achieve, callKey, condKey, failedBefore, noteFailure, preHolds, whyNoProgram, type Achieved } from './plan';
 import { entitiesOf, evalCond, fitsAt, freeFor, itemExtents, pointOf, resolveRef, extentsOf, type Target } from '../program/rel';
 import { parseAnchorRef, partsOfKind, type FigAnchor } from '../figure/anchors';
@@ -454,7 +455,7 @@ function verbOf(script: Script): string {
 
 /** Whether a body can walk over to someone: on its own feet on the ground, awake, not the player's. */
 function walksOver(engine: Engine, e: Entity): boolean {
-  if (e.id === PLAYER_BODY || e.structure || e.parent || e.hidden || e.state.knocked_out === true || e.state.alive === false) return false;
+  if (e.id === PLAYER_BODY || e.structure || e.parent || e.hidden || isDown(e) || e.state.alive === false) return false;
   if (e.kind !== 'human' && e.kind !== 'humanoid' && e.kind !== 'animal') return false;
   const fig = figureOfEntity(e);
   return !!fig && (fig.rig === 'biped' || fig.rig === 'quad') && engine.world.onGround(e, 0.1);
@@ -635,6 +636,7 @@ export class CallTask extends SubScriptTask {
     if (this.given) {
       for (const [k, v] of this.given.vars) if (v.k === 'ent' && v.ids[0]) this.ids[k] = v.ids[0];
       this.actor = this.ids.self ?? '';
+      if (isDead(e.world.get(this.actor))) return false;
       return this.ready(this.given);
     }
     if (this.script.callDepth + 1 > MAX_CALL_DEPTH) {
@@ -667,6 +669,13 @@ export class CallTask extends SubScriptTask {
       if (hint) hints[role] = hint;
     }
     const self = roles.self?.[0];
+    // the dead do nothing (death.ts): the verb is not done, and someone standing by says so
+    if (self && isDead(e.world.get(self))) {
+      for (const [k, v] of Object.entries(roles)) this.ids[k] = v[0];
+      noteFailure(e, this.script, { actor: self, verb, roles: { ...this.ids }, reason: 'dead', cond: `dead ${self}` }, `dead:${self}`);
+      refuseDead(e, this.script, self);
+      return false;
+    }
     if (missing !== null) return this.missing(missing, self);
     for (const [k, v] of Object.entries(roles)) this.ids[k] = v[0];
     this.actor = self ?? '';

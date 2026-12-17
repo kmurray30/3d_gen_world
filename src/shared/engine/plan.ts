@@ -195,7 +195,7 @@ export function achieve(engine: Engine, script: Script, actor: string, c: Cond, 
   if ('standing' in c) {
     const who = thing(c.standing);
     const e = who ? w.get(who) : undefined;
-    if (!e || e.state.knocked_out === true || attempt) return { fail: "I can't get up!" };
+    if (!e || e.state.knocked_out === true || e.state.dead === true || attempt) return { fail: "I can't get up!" };
     const m = mountedOn(engine, e.id);
     return m ? call('dismount', { self: e.id, target: m.id }) : call('stand_up', { self: e.id });
   }

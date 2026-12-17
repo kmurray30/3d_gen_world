@@ -30,6 +30,7 @@ import { turnWheels } from './wheels';
 import { Rules } from './rules';
 import { Kernel } from '../sim/kernel';
 import { Idle } from './idle';
+import { isDead } from './death';
 import { Agenda } from './agenda';
 import { MindSystem } from '../mind/system';
 import { yawFacing } from './facing';
@@ -268,8 +269,16 @@ export class Engine {
     const id = e.id;
     const rng = this.rngFor('poke', id);
     const pick = (arr: string[]) => arr[Math.floor(rng() * arr.length)];
-    if (typeof e.state.piece_of === 'string' && this.world.has(e.state.piece_of)) {
+    // a piece lying on its own jumps back onto its owner, but a dead one's stays off (a head is a thing now), and the
+    // dead only wobble where they lie (death.ts)
+    const owner = typeof e.state.piece_of === 'string' ? this.world.get(e.state.piece_of) : undefined;
+    if (owner && !isDead(owner)) {
       this.reattachPiece(id);
+      this.emit({ type: 'poke', id });
+      return true;
+    }
+    if (owner || isDead(e)) {
+      this.run([{ op: 'anim', id, name: 'wobble', times: 1 }], sid);
       this.emit({ type: 'poke', id });
       return true;
     }
@@ -458,7 +467,7 @@ export class Engine {
     const fig = e ? figureOfEntity(e) : null;
     const v2 = fig?.act?.v2?.click;
     const cycle = fig?.act?.click;
-    if (!e || !(v2?.length || cycle?.length)) return false;
+    if (!e || isDead(e) || !(v2?.length || cycle?.length)) return false;
     // one act at a time: a click while it is still going (the toaster toasting) lets it finish
     const going = this.actScripts.get(id);
     if (going && this.scheduler.scripts.has(going)) return true;
@@ -864,10 +873,10 @@ export class Engine {
     if (owner) {
       delete owner.state[`off_${pid}`];
       this.emit({ type: 'stateChange', id: owner.id, key: `off_${pid}`, value: false });
-      // a head put back on: the body comes round and gets up
+      // a head put back on: a body knocked out comes round and gets up (a dead one stays dead: death.ts)
       const fig = figureOfEntity(owner);
       const k = fig ? kindOf(fig, pid) : undefined;
-      const up = owner.state.knocked_out === true && (k === 'head' || k === 'neck');
+      const up = owner.state.knocked_out === true && !isDead(owner) && (k === 'head' || k === 'neck');
       this.run([...(up ? [{ op: 'set' as const, id: owner.id, state: { knocked_out: false }, dur: 0.5 }] : []), { op: 'anim', id: owner.id, name: 'bounce', times: 1 }], `rule_reattach_${this.nextKey()}`);
     }
     return true;

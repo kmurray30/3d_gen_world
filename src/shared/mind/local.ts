@@ -25,6 +25,7 @@ import type { Step2 } from '../program/schema';
 import type { Entity, Vec3 } from '../types';
 import { PERCEPT_M, type Intent, type Mind, type MindSelf } from './types';
 import { PLAYER_BODY } from '../engine/body';
+import { isDown } from '../engine/death';
 
 const FIRE_M = 6;
 const FLY_M = 4;
@@ -122,7 +123,7 @@ export class LocalMind implements Mind {
     // greet: wanting company, someone nearby (the player too)
     if (n.social >= 0.7) {
       const p = engine.world.player.pos;
-      const others = me.near.filter((x) => person(x) && x.id !== PLAYER_BODY && flat(x.pos, me.pos) < GREET_M);
+      const others = me.near.filter((x) => person(x) && x.id !== PLAYER_BODY && !isDown(x) && flat(x.pos, me.pos) < GREET_M);
       const who = nearest(me.pos, others);
       const playerNear = flat(p, me.pos) < GREET_M && !engine.world.has(PLAYER_BODY);
       const to = playerNear && (!who || flat(p, me.pos) < flat(who.pos, me.pos)) ? 'player' : who?.id;

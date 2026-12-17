@@ -82,7 +82,8 @@ export class Agenda {
       this.stop(who, step.name);
       return null;
     }
-    if (!step.do?.length || !w.has(who)) return null;
+    // the dead have no goals (death.ts)
+    if (!step.do?.length || !w.has(who) || w.get(who)?.state.dead === true) return null;
     const g: GoalState = {
       id: `g${++w.goalSeq}`,
       who,
@@ -215,7 +216,7 @@ export class Agenda {
     const list = [...this.goals].sort((a, b) => num(a.id) - num(b.id));
     for (const g of list) {
       if (g.state === 'done') continue;
-      if (!w.has(g.who)) {
+      if (!w.has(g.who) || w.get(g.who)?.state.dead === true) {
         this.cancelRun(g);
         g.state = 'done';
         continue;
