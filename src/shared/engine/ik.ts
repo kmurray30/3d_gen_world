@@ -855,7 +855,7 @@ function pointFor(wk: Working, gi: number): ReachPlan | null {
   const feet = engine.world.worldPos(actor);
   const dx = T[0] - feet[0], dz = T[2] - feet[2];
   const facing = Math.hypot(dx, dz) > 1e-3 ? Math.atan2(dx, dz) / DEG : restFacing(actor, body.fig);
-  return { kind: 'direct', goal: gi, spot: { pos: [feet[0], feet[1], feet[2]], yaw: body.fig.view === 'side' ? facing + 90 : facing }, pose: base };
+  return { kind: 'direct', goal: gi, spot: { pos: [feet[0], feet[1], feet[2]], yaw: body.fig.view === 'side' ? facing + 90 : facing, at: [T[0], T[1], T[2]] }, pose: base };
 }
 
 /**
