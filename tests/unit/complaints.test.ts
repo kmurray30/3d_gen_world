@@ -54,7 +54,7 @@ describe('complaints', () => {
       if (e.world.player.held) e.release('drop');
       run(e, 1);
       expect(press('b', 'hold')).toBe(true);
-      press('t', 'use');
+      press('t', 'extra');
       run(e, 2);
       // back where it began for the next view
       e.world.player.pos = [0, 0, 6];

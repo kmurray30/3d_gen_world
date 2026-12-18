@@ -18,7 +18,7 @@ import { Engine, type FreeHow, type ReleaseHow } from './index';
 export type LogInput =
   /** A command's script opens (a typed command carries its text; a hand-written script none). `lang` 1 is the
    *  player's driving's v1 script; a typed command streams v2. */
-  | { type: 'open'; id: string; text?: string; cause?: Cause; lang?: 1 }
+  | { type: 'open'; id: string; text?: string; cause?: Cause; lang?: 1; aim?: Vec3 }
   /** One validated step of an open script, as it arrived, with what the server resolved for it. */
   | { type: 'step'; id: string; step: ResolvedStep | Step2; res?: StepResolutions }
   /** The script's stream ended. */
@@ -41,7 +41,7 @@ export type LogInput =
   /** The player took a thing into their hands. */
   | { type: 'hold'; id: string }
   /** The player let go of what they carry: dropped, put on a thing, thrown or eaten. */
-  | { type: 'release'; how: ReleaseHow; onto?: string }
+  | { type: 'release'; how: ReleaseHow; onto?: string; at?: Vec3 }
   /** A command made the player do something: they get a body (body.ts), this person at this height. */
   | { type: 'embody'; word: string; heightM: number }
   /** The player took their body back: they fought the command off (`struggle`), or moved to get up from where it
@@ -87,7 +87,7 @@ export class CommandLog {
 export function applyInput(engine: Engine, input: LogInput): void {
   switch (input.type) {
     case 'open':
-      engine.open(input.id, input.text, input.cause, input.lang ?? 2);
+      engine.open(input.id, input.text, input.cause, input.lang ?? 2, input.aim);
       return;
     case 'step': {
       const s = engine.inputScript(input.id);
@@ -124,7 +124,7 @@ export function applyInput(engine: Engine, input: LogInput): void {
       engine.hold(input.id);
       return;
     case 'release':
-      engine.release(input.how, input.onto);
+      engine.release(input.how, input.onto, input.at);
       return;
     case 'embody':
       engine.embody({ word: input.word, heightM: input.heightM });

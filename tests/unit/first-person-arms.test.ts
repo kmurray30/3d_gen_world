@@ -158,7 +158,7 @@ describe('first-person arms over every act in the demo (phone and laptop)', () =
       expect(rows.length).toBeGreaterThan(60);
       expect(crazy(rows)).toEqual([]);
       // what is done with fire, water and a live slot is seen being done
-      for (const what of ['light the newspaper', 'fill the watering can at the well', 'pour water on the woman', 'push a fork into the toaster (zapped)']) {
+      for (const what of ['light the newspaper', 'fill the watering can at the well', 'pour water on the chair', 'push a fork into the toaster (zapped)']) {
         const row = rows.find((r) => r.what === what);
         expect(row, what).toBeDefined();
         for (const lens of FP_LENSES) expect(row!.tallies[lens.name].busy && row!.tallies[lens.name].seen, `${what} (${lens.name})`).toBe(true);
@@ -169,7 +169,8 @@ describe('first-person arms over every act in the demo (phone and laptop)', () =
   for (const held of [undefined, 'sword', 'cup']) {
     it(`every button, ${held ? `carrying a ${held}` : 'empty-handed'}`, async () => {
       const rows = await piecewise(demoTargets(), (t) => recordActs(() => viewmodelArms(), { basics: false, carry: false, empty: !held, probes: held ? [held] : [], targets: [t] }));
-      expect(rows.length).toBeGreaterThan(held ? 150 : 250);
+      // (empty-handed there are fewer than there were: a thing's tool acts wait until it is held, universal rule 18)
+      expect(rows.length).toBeGreaterThan(held ? 150 : 200);
       expect(crazy(rows)).toEqual([]);
       const w = worst(rows);
       for (const lens of FP_LENSES) {

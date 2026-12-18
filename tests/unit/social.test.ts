@@ -107,7 +107,7 @@ describe('a handshake with the player', () => {
     it(`"Shake hands with woman" (${name}): she comes to stand in front, hands meet, the player never moves`, () => {
       const e = room(at, yaw);
       const W = warnings(e);
-      const a = planActions(e, 'w').use!;
+      const a = planActions(e, 'w').interact;
       expect(a.label).toBe('Shake hands with woman');
       runAction(e, a.run!);
       run(e, 1 / 30);
@@ -151,7 +151,7 @@ describe('a handshake with the player', () => {
     e.world.player.pitch = -0.1;
     runAction(e, planActions(e, 'pb').hold!.run!);
     run(e, 0.6);
-    const a = planActions(e, 'w').use!;
+    const a = planActions(e, 'w').hold;
     expect(a.label).toBe('Give piggy bank to woman');
     runAction(e, a.run!);
     run(e, 1 / 30);
@@ -241,7 +241,7 @@ describe('replays', () => {
     const live = room([-1.2, 0, 3.6], 60);
     const w0 = live.snapshot();
     live.startLog(new CommandLog());
-    runAction(live, planActions(live, 'w').use!.run!);
+    runAction(live, planActions(live, 'w').interact.run!);
     run(live, 5);
     runAction(live, { kind: 'steps', text: 'i hug the woman', steps: [{ op: 'call', verb: 'hug', roles: { self: 'player', other: 'w' } }] });
     run(live, 5);

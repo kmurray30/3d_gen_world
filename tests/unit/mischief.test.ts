@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { getFigure } from '../../src/shared/figure/items';
+import { isHandTool } from '../../src/shared/engine/tool';
 import { DIRECT_MISCHIEF, MISCHIEF, PRANKED, buttPoint, checkMischief, directSteps, isAdult, lookZone, mischiefFor, mischiefSteps, pronounOf, type DirectMischiefDef, type MischiefDef, type Mischief } from '../../src/shared/program/mischief';
 import { digest } from '../../src/shared/engine/digest';
 import type { Engine, EngineEvent } from '../../src/shared/engine/index';
@@ -13,13 +14,14 @@ import { run, settle, thing, warnings, world } from './program-helpers';
 /** The first of an entry's words that is drawn. */
 const wordOf = (d: MischiefDef) => d.words.find((w) => getFigure(w));
 
-/** A world with the item (held, or lying near the player), the victim looked at, and a bystander. */
+/** A world with the item (held when it is a hand tool or its entry says so, else standing near the player: universal
+ *  rule 18, engine/tool.ts), the victim looked at, and a bystander. */
 function scene(d: MischiefDef) {
   const item = wordOf(d)!;
   const victim = d.victim === 'creature' ? 'dog' : d.victim === 'thing' ? 'chair' : 'woman';
   const e = world(thing('it', item, [1.5, 0, 6]), thing('v', victim, [0, 0, 3]), thing('b', 'man', [2.5, 0, 2.5]));
   e.world.player.pos = [0, 0, 6];
-  if (d.from === 'held') {
+  if (d.from === 'held' || isHandTool(e, e.world.get('it')!)) {
     expect(e.hold('it')).toBe(true);
     run(e, 0.1);
   }
@@ -29,11 +31,15 @@ function scene(d: MischiefDef) {
 /** The button's pick for an entry's scene; an entry behind an earlier one for the same word (the candle's wish,
  *  after setting someone alight) is built directly, as the button would build it. */
 function pickOf(e: Engine, d: MischiefDef): Mischief | null {
-  const held = d.from === 'held' ? e.world.get('it') : undefined;
-  const m = d.from === 'held' ? mischiefFor(e, held, e.world.get('v')) : mischiefFor(e, undefined, e.world.get('it'));
+  const m = pick(e);
   if (!m || m.id === d.id) return m;
   const label = d.label.replace(/\{target\}/g, 'woman').replace(/\{item\}/g, wordOf(d)!);
   return { label, text: `i ${label}`, steps: mischiefSteps(e, d, e.world.get('it')!, e.world.get('v')!), score: 0.6, id: d.id, victim: 'v' };
+}
+
+/** The button's pick in a scene: with the item held, looking at the victim; else looking at the item where it stands. */
+function pick(e: Engine): Mischief | null {
+  return e.world.player.held === 'it' ? mischiefFor(e, e.world.get('it'), e.world.get('v')) : mischiefFor(e, undefined, e.world.get('it'));
 }
 
 function play(e: Engine, steps: unknown[], text: string): void {
@@ -59,7 +65,6 @@ describe('mischief', () => {
   for (const d of MISCHIEF) {
     it(`${d.id}: runs, the victim reacts, the player stays put`, () => {
       const e = scene(d);
-      const held = d.from === 'held' ? e.world.get('it') : undefined;
       // held: looking at the victim; lying near: looking at the item
       const m = pickOf(e, d);
       expect(m, d.id).not.toBeNull();
@@ -86,7 +91,9 @@ describe('mischief', () => {
   it('show something shocking: the victim gags and runs off, the bystander reacts too', () => {
     const d = MISCHIEF.find((x) => x.id === 'laptop_shock')!;
     const e = scene(d);
-    const m = mischiefFor(e, undefined, e.world.get('it'))!;
+    // a laptop is a hand tool: nothing while it only lies there, the prank once it is held
+    expect(e.world.player.held).toBe('it');
+    const m = pick(e)!;
     expect(m.label).toBe('Show woman something shocking');
     const says: Array<{ id?: string; text: string }> = [];
     const reaches: string[] = [];
@@ -109,7 +116,11 @@ describe('mischief', () => {
   it('a hard hit knocks out; begging puts a coin in the piggy bank', () => {
     const e = world(thing('it', 'piggy bank', [1.5, 0, 6]), thing('v', 'man', [0, 0, 3]));
     e.world.player.pos = [0, 0, 6];
-    const m = mischiefFor(e, undefined, e.world.get('it'))!;
+    // looked at on the ground it is only a piggy bank; in the hand it is begged with
+    expect(mischiefFor(e, undefined, e.world.get('it'))).toBeNull();
+    expect(e.hold('it')).toBe(true);
+    run(e, 0.1);
+    const m = pick(e)!;
     expect(m.label).toBe('Beg man for change');
     const said: string[] = [];
     e.on((ev) => ev.type === 'say' && ev.id === 'it' && said.push(ev.text));
@@ -131,7 +142,7 @@ describe('mischief', () => {
       const d = MISCHIEF.find((x) => x.id === id)!;
       const ends = [0, 1].map(() => {
         const e = scene(d);
-        const m = mischiefFor(e, undefined, e.world.get('it'))!;
+        const m = pick(e)!;
         play(e, m.steps, m.text);
         settle(e, 30);
         run(e, 1);

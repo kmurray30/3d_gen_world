@@ -143,7 +143,7 @@ describe('riding', () => {
     const e = horseWorld(thing('chair', 'chair', [-3, 0, 0]));
     getOn(e, 'horse');
     hold(e, 1, 0, 1);
-    const off = planActions(e, 'horse').use!;
+    const off = planActions(e, 'horse').interact;
     expect(off.label).toBe('Get off horse');
     runAction(e, off.run!);
     expect(e.steerable).toBe(false);

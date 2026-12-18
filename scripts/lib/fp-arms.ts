@@ -566,7 +566,9 @@ function newActs(idOf: (word: string) => string | undefined): Array<{ what: stri
   if (can && well) out.push({ what: 'fill the watering can at the well', held: 'watering can', holdId: can, target: well, start: (e) => planAndRun(e, well, 'use') });
   if (can && woman) {
     const full = (e: Engine) => (e.world.get(can)!.state.fill = 1);
-    out.push({ what: 'pour water on the woman', held: 'watering can', holdId: can, target: woman, start: (e) => (full(e), pressLabel(e, woman, 'Pour water on')) });
+    // (on a thing: someone looked at is given a drink from it, and sloshing it over them is the evil button's)
+    const chair = idOf('chair');
+    if (chair) out.push({ what: 'pour water on the chair', held: 'watering can', holdId: can, target: chair, start: (e) => (full(e), pressLabel(e, chair, 'Pour water on')) });
     for (const slot of SLOTS) {
       out.push({ what: `full, nothing / ${slot}`, held: 'watering can', holdId: can, target: woman, start: (e) => (full(e), planAndRun(e, undefined, slot)) });
       out.push({ what: `empty, nothing / ${slot}`, held: 'watering can', holdId: can, target: woman, start: (e) => planAndRun(e, undefined, slot) });

@@ -25,7 +25,8 @@ import { DIST_M, resolveOverlap, resolvePlace, stopAtEdge, supportAt, walkSurfac
 import { moverBody, pushOut, type MoverBody } from './collide';
 import { DETOUR, DETOUR_S, Steer } from './steer';
 import { standSpot } from './approach';
-import { PLAYER_BODY } from './body';
+import { PLAYER_BODY, REACH_M } from './body';
+import { clampReach } from './aim';
 import { faceViewer, flipFor, lerpAngle, visibleYaw, yawAlong } from './facing';
 import { structureEntity } from '../structure/entity';
 import type { Structure } from '../structure/types';
@@ -1213,7 +1214,7 @@ function sayTask(action: SayAction, engine: Engine): Task {
   );
 }
 
-function effectTask(action: EffectAction, engine: Engine): Task {
+function effectTask(action: EffectAction, engine: Engine, aim?: Vec3): Task {
   const dur = action.loop ? 0 : (action.dur ?? 2);
   const key = `${action.name}:${action.id ?? 'pos'}:${engine.nextKey()}`;
   return new Tween(
@@ -1234,6 +1235,8 @@ function effectTask(action: EffectAction, engine: Engine): Task {
         const p = action.at ? resolvePlace(action.at, w, { radius: 0.3, heightM: 1 }, engine.rngFor('effect')) : null;
         pos = p ? p.pos : [w.player.pos[0] - Math.sin(w.player.yaw) * 3, 0, w.player.pos[2] - Math.cos(w.player.yaw) * 3];
       }
+      // poured where the player looks (aim.ts): the stream is drawn at the point; what it wets is still the thing
+      if (aim && action.id) pos = [aim[0], aim[1], aim[2]];
       engine.emit({ type: 'effect', key, name: action.name, id: action.id, pos, dur: action.loop ? undefined : dur, loop: action.loop });
       return true;
     },
@@ -2280,6 +2283,18 @@ function attach2Task(step: StepOf<'attach'>, id: string, script: Script, engine:
         }
         const target = place.id;
         if (!w.attach(what, target, `@${place.a.name}`)) return false;
+        // dropped into an open container where the player looks: at that spot of its bottom, kept inside its walls
+        const aim = place.a.type === 'base' ? aimOf(script) : undefined;
+        const host = aim ? w.get(target) : undefined;
+        const item = aim ? w.get(what) : undefined;
+        if (aim && host && item) {
+          const hp = w.worldPos(item);
+          const room = Math.max(0, footprintRadius(host) * 0.7 - footprintRadius(item));
+          const dx = aim[0] - hp[0], dz = aim[2] - hp[2];
+          const d = Math.hypot(dx, dz);
+          const k = d > room ? room / (d || 1) : 1;
+          item.pos = [dx * k, 0, dz * k];
+        }
         engine.emit({ type: 'attach', id: what, to: target });
         return true;
       }
@@ -2290,6 +2305,21 @@ function attach2Task(step: StepOf<'attach'>, id: string, script: Script, engine:
     undefined,
     step.delay ?? 0,
   );
+}
+
+/** The point the player looked at as they started the command a script is part of (aim.ts), if a button gave one. */
+function aimOf(script: Script): Vec3 | undefined {
+  for (let s: Script | null = script; s; s = s.parent) if (s.aim) return s.aim;
+  return undefined;
+}
+
+/** The aim, when it is on (or right by) the thing: where on it a stream poured on it lands. */
+function aimOn(engine: Engine, script: Script, id: string): Vec3 | undefined {
+  const aim = aimOf(script);
+  const e = aim ? engine.world.get(id) : undefined;
+  if (!aim || !e) return undefined;
+  const q = engine.world.worldPos(e);
+  return Math.hypot(aim[0] - q[0], aim[2] - q[2]) <= footprintRadius(e) + 0.3 ? aim : undefined;
 }
 
 /** v2 `spawn`: the first of its words that resolves, at a relation place or an anchor point; binds its ref. */
@@ -2334,6 +2364,12 @@ class Spawn2Task extends BaseTask {
     if (point) {
       engine.world.detach(e.id);
       e.pos = [...point];
+    }
+    // what the player's own act puts on the ground in front of them (a puddle poured out) is where they look
+    const aim = aimOf(this.script);
+    if (aim && !point && 'rel' in st.at && st.at.rel === 'front' && (st.at.height ?? 'ground') === 'ground' && (at.of === 'player' || at.of === PLAYER_BODY) && !e.parent) {
+      const to = clampReach(engine.world.player, aim, REACH_M);
+      e.pos = [to[0], engine.world.ground(to[0], to[2]), to[2]];
     }
     bindRef(this.script, st.ref, e.id);
     this.entity = e.id;
@@ -2597,7 +2633,7 @@ export function makeTasks2(step: Step2, script: Script, engine: Engine): Task[] 
     }
     case 'effect': {
       const base = { op: 'effect' as const, name: step.name, ...(step.dur !== undefined ? { dur: step.dur } : {}), ...(step.loop !== undefined ? { loop: step.loop } : {}), ...(step.delay ? { delay: step.delay } : {}) };
-      if (step.id !== undefined) return each(step.id, 'effect', (id) => effectTask({ ...base, id }, engine));
+      if (step.id !== undefined) return each(step.id, 'effect', (id) => effectTask({ ...base, id }, engine, step.name === 'pour' ? aimOn(engine, script, id) : undefined));
       if (step.at && 'anchor' in step.at) return [effectAtTask(step, script, engine)];
       if (step.at) {
         const at = v1Place(engine, script, step.at);

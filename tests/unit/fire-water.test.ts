@@ -248,7 +248,7 @@ describe('liquids are physical (universal rule 14)', () => {
     runAction(e, planActions(e, 'w').hold!.run!);
     run(e, 0.5);
     // nothing looked at, empty, water near: fill it; it says it is empty too
-    expect(labels(planActions(e, null))).toMatchObject({ use: 'Fill watering can at puddle', extra: "It's empty" });
+    expect(labels(planActions(e, null))).toMatchObject({ use: 'Fill watering can at puddle', extra: 'Throw watering can' });
     const atPuddle = planActions(e, 'pd');
     expect(atPuddle.use?.label).toBe('Fill watering can at puddle');
     runAction(e, atPuddle.use!.run!);
