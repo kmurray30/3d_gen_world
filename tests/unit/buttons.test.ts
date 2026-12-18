@@ -76,6 +76,8 @@ function really(e: Engine, a: PlannedAction, target: string | null, at?: Vec3): 
   if (r.kind === 'poke') return 'place';
   if (r.kind === 'hold') return 'hands';
   if (r.kind === 'eat') return 'tool';
+  // swinging what is held (engine/swing.ts) is using it
+  if (r.kind === 'swing') return 'tool';
   if (r.kind === 'release') return r.how === 'throw' ? 'throw' : r.how === 'eat' ? 'tool' : 'hands';
   const evil = mischiefFor(e, held ? e.world.get(held) : undefined, target ? e.world.get(target) : undefined, at);
   if (evil && JSON.stringify(evil.steps) === JSON.stringify(r.steps)) return 'mischief';

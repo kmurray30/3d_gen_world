@@ -47,7 +47,9 @@ import { Parts, round } from '../structure/build';
 import { findMovers, findPieceName, moverState, movers, pieceParts, wantedState, type Mover } from '../structure/joints';
 import type { Structure } from '../structure/types';
 import type { Cause, WarnCode } from './codes';
-import { BODY_WORD, PLAYER_BODY, REACH_M, TRAVEL_VERBS, bodyEntity, bodyRefs, castPlayer, gestureSteps, isPersonWord, type BodySpec } from './body';
+import { BODY_WORD, PLAYER_BODY, REACH_M, TRAVEL_VERBS, bodyEntity, bodyRefs, bodyYawFor, castPlayer, gestureSteps, isPersonWord, type BodySpec } from './body';
+import { handsOf } from './hands';
+import { SWING_CHAIN_S, SWING_COOLDOWN_S, planSwing, startSweep, swingable } from './swing';
 import { mountOf, rideStep, type RideState, type SteerInput } from './ride';
 import { eatAfter, fizzleSteps, outOfOrder } from '../sim/appliances';
 
@@ -272,6 +274,59 @@ export class Engine {
     for (const st of gestureSteps(id)) this.append(s, st);
     this.seal(s);
   }
+
+  /** When the player may swing again, when they last did, and how many swings the chain has had (swing.ts). */
+  private swingReady = 0;
+  private swingLast = -Infinity;
+  private swingCount = 0;
+  private swingUntil = 0;
+
+  /** Whether a swing of the player's is under way (their body has what they hold: the swing button stays theirs). */
+  get swinging(): boolean {
+    return this.time < this.swingUntil && this.world.has(PLAYER_BODY);
+  }
+
+  /**
+   * The player swings what they hold, at once, where they face (engine/swing.ts, universal rule 20): nothing is
+   * targeted and nobody walks anywhere. A logged input: the engine gives them their body where they stand, its arm
+   * sweeps (right to left, then back the other way on the next press of a chain, a chop when looking down) and
+   * what the held thing's arc meets reacts by what the two are. `at` is the point looked at, if any: the swing
+   * passes through its height. False with empty hands, riding or sitting, while another command has their body,
+   * or before the last swing's sweep is done.
+   */
+  swing(at?: Vec3 | null): boolean {
+    const w = this.world;
+    if (this.time < this.swingReady - 1e-9 || this.mount) return false;
+    const held = swingable(this);
+    const had = w.get(PLAYER_BODY);
+    this.pruneHijacks();
+    if (!held || had?.parent || [...this.hijacks].some((id) => !this.swingScripts.has(id))) return false;
+    // their body first (logged with who it is, so a replay makes the same one)
+    if (!had && !this.embody()) return false;
+    const body = w.get(PLAYER_BODY)!;
+    const p = w.player;
+    const fig = figureOfEntity(body);
+    // a chain turns with them: the body faces where they look now
+    if (had && !body.parent) body.yaw = bodyYawFor(p.yaw, fig?.view);
+    if (this.time - this.swingLast > SWING_CHAIN_S) this.swingCount = 0;
+    const tool = handsOf(this, PLAYER_BODY).r;
+    const plan = tool ? planSwing(body, this.swingCount, p.pitch, at) : null;
+    if (!plan || !tool) return false;
+    this.record({ type: 'swing', ...(at ? { at: [at[0], at[1], at[2]] as Vec3 } : {}) });
+    this.swingCount++;
+    this.swingLast = this.time;
+    this.swingReady = this.time + SWING_COOLDOWN_S;
+    this.swingUntil = this.time + plan.total;
+    // the swing's one script swings the arm and sweeps what is held through the world; their body is its while it runs
+    const { script } = startSweep(this, { holder: PLAYER_BODY, tool, who: 'player', sever: true, scripted: false }, { from: plan.hitFrom, to: plan.hitTo, total: plan.total, arm: plan }, `swing_${this.nextKey()}`);
+    this.hijacks.add(script.id);
+    this.swingScripts.add(script.id);
+    this.emit({ type: 'reach', id: PLAYER_BODY, hand: 'R', cause: script.cause });
+    for (const id of this.swingScripts) if (!this.scheduler.scripts.has(id)) this.swingScripts.delete(id);
+    return true;
+  }
+  /** The player's swings' own arm scripts (a new swing may start over one; never over another command). */
+  private readonly swingScripts = new Set<string>();
 
   private pokeNow(e: Entity, part: string | undefined, sid: string): boolean {
     const id = e.id;

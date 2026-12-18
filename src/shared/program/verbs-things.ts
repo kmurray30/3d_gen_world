@@ -774,8 +774,10 @@ const SWING_AT: Step2[] = [
 
 /**
  * Hit a thing or someone with a held tool (a sword, an axe, a stick): pick it up if need be, take it in the right
- * hand, walk up beside the target and swing. What the blow does (a head or a branch coming off, someone knocked
- * over) is the caller's to say: `detach`, or `set` its state knocked_out.
+ * hand, walk up beside the target and swing. The swing is swept through the world as it goes (engine/swing.ts,
+ * strikeSweep), so what the blow does to the target comes from what the two are: a hard heavy tool knocks someone
+ * out, a soft one annoys, a light thing is knocked away, a breakable one breaks. What an edge takes off someone (a
+ * head, an arm) is the caller's to say, with `detach`.
  */
 export const STRIKE_WITH: Program = {
   v: 2,

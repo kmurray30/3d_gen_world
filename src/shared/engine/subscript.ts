@@ -31,6 +31,7 @@ import { limbReach, limbsOf } from '../figure/limbs';
 import { slotsOf } from './occupancy';
 import { lerpAngle } from './facing';
 import { easeInOut } from './math';
+import { strikeSweep } from './swing';
 
 /** The most members an `each` runs for (§3.9). */
 export const MAX_EACH = 8;
@@ -781,6 +782,8 @@ export class CallTask extends SubScriptTask {
     child.scope = true;
     child.cls = bound.prog.class;
     child.verb = bound.prog.verb;
+    // a blow's own swing is swept through the world: what it does to its target is physical (engine/swing.ts)
+    if (bound.prog.verb === 'strike') strikeSweep(e, this.ids, child);
     return true;
   }
   /** A precondition cannot be made to hold: the actor says why (once per command), and the verb is not done. */

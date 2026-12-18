@@ -1,6 +1,6 @@
 /**
  * The player does things from where they stand (engine/body.ts): the action buttons close the laptop, make toast,
- * pick things up, hit and throw at things within REACH_M without moving the player or turning their view, the arm
+ * pick things up, swing them and throw at things within REACH_M without moving the player or turning their view, the arm
  * gesturing at the thing; sitting still seats them (put on the seat, their view their own); things out of reach
  * get no buttons but their own act; and a replay of the log does it all the same.
  */
@@ -150,39 +150,50 @@ describe('hitting and throwing whatever they hold', () => {
     return out;
   };
 
-  it('"Hit woman with piggy bank": a swing from where they stand, she says ow, the piggy bank breaks', () => {
+  /** Standing next to the woman (a swing only meets what is within the arm's and the thing's reach). */
+  const beside = (e: Engine): Vec3 => {
+    e.world.player.pos = [-1.4, 0, 4.5];
+    return [-1.4, 0, 4.5];
+  };
+
+  it('"Swing piggy bank" next to the woman: it meets her where they look, she says ow, and the piggy bank breaks on her', () => {
     const e = room();
     const words = said(e);
     e.hold('pb');
     run(e, 0.4);
-    const plan = planActions(e, 'w');
-    // the hands hand it over, the use button uses it on her, the throw button throws it (universal rule 21)
+    const at = beside(e);
+    const plan = planActions(e, 'w', [-1.4, 1.2, 3.8]);
+    // the hands hand it over, the use button swings it, the throw button throws it (universal rules 20 and 21)
     expect(plan.hold.label).toBe('Give piggy bank to woman');
-    expect(plan.use.label).toBe('Hit woman with piggy bank');
+    expect(plan.use.label).toBe('Swing piggy bank');
     expect(plan.extra.label).toBe('Throw piggy bank at woman');
     runAction(e, plan.use.run!);
-    expect(still(e, 5).reached).toBe(true);
-    expect(words.some((x) => /^(Ouch|Ow)/.test(x))).toBe(true);
+    for (let t = 0; t < 5; t += 1 / 30) {
+      run(e, 1 / 30);
+      expect(e.world.player.pos).toEqual(at);
+    }
+    // she says what she thinks of it (the reaction table's pain lines), and remembers
+    expect(words.length).toBeGreaterThan(0);
+    expect(e.memory.memoryOf('w').some((x) => x.who === 'player' && x.kind === 'strike')).toBe(true);
     expect(e.world.has('pb')).toBe(false);
     expect(e.world.get('w')!.state.knocked_out).not.toBe(true);
   });
 
-  it('something hard and heavy knocks someone out; a thing hit is bumped', () => {
+  it('something hard and heavy knocks someone out; from out of reach the swing meets nothing', () => {
     const e = room();
     e.hold('br');
     run(e, 0.4);
-    runAction(e, planActions(e, 'w').use.run!);
-    still(e, 3);
+    // from where they stood, 2.6 m off: the brick is swung and she is not touched
+    runAction(e, planActions(e, 'w', [-1.4, 1.2, 3.8]).use.run!);
+    still(e, 2);
+    expect(e.world.get('w')!.state.knocked_out).toBeUndefined();
+    beside(e);
+    expect(label(e, 'w', 'use')).toBe('Swing brick');
+    runAction(e, planActions(e, 'w', [-1.4, 1.2, 3.8]).use.run!);
+    run(e, 3);
     expect(e.world.get('w')!.state.knocked_out).toBe(true);
-    const anims: string[] = [];
-    e.on((ev: EngineEvent) => {
-      if (ev.type === 'anim' && ev.id === 'to') anims.push(ev.name);
-    });
-    expect(label(e, 'to', 'use')).toBe('Hit toaster with brick');
-    runAction(e, planActions(e, 'to').use!.run!);
-    still(e, 3);
-    expect(anims.some((a) => a === 'wobble' || a === 'fall_over')).toBe(true);
-    // with nothing looked at, a plain throw
+    // with nothing looked at, the swing and a plain throw
+    expect(label(e, null, 'use')).toBe('Swing brick');
     expect(label(e, null, 'extra')).toBe('Throw brick');
   });
 
@@ -202,7 +213,7 @@ describe('hitting and throwing whatever they hold', () => {
 });
 
 describe('a replay of things done from afar', () => {
-  it('replays closing the laptop, a tap, a pick up, a hit and a throw to the same digest', () => {
+  it('replays closing the laptop, a tap, a pick up, a swing and a throw to the same digest', () => {
     const live = room();
     const w0 = live.snapshot();
     live.startLog(new CommandLog());
@@ -212,8 +223,12 @@ describe('a replay of things done from afar', () => {
     run(live, 1);
     runAction(live, planActions(live, 'pb').hold!.run!);
     run(live, 0.5);
+    expect(planActions(live, 'to').use.label).toBe('Swing piggy bank');
     runAction(live, planActions(live, 'to').use!.run!);
     run(live, 2.5);
+    // (out of reach of the toaster the swing met nothing: the piggy bank is let go of for the brick)
+    live.release('drop');
+    run(live, 0.5);
     runAction(live, planActions(live, 'br').hold!.run!);
     run(live, 0.5);
     runAction(live, planActions(live, 'w').extra.run!);

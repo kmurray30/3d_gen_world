@@ -95,7 +95,7 @@ const CALL_VERB_ROLES: Record<string, string> = {
   fake_sneeze: 'fake_sneeze {self: who sneezes, target: the grown-up who is sprayed}',
   spitball: 'spitball {self: who blows it, target: the grown-up who is hit}',
   raspberry: 'raspberry {self: who blows a raspberry, target: the grown-up or animal}',
-  strike: 'strike {self: who swings, target: who or what is hit, [tool: the sword, axe, stick or other thing swung, picked up if need be]} (hit, chop, stab, slash, whack, punch: the blow only; say what it does after it)',
+  strike: 'strike {self: who swings, target: who or what is hit, [tool: the sword, axe, stick or other thing swung, picked up if need be]} (hit, chop, stab, slash, whack, punch: the blow lands by physics on the target: a hard heavy tool knocks someone out, a soft one only annoys, a light thing is knocked away, a breakable one breaks. A part cut or knocked off is yours to say after it, once, with detach; never set knocked_out after a blunt blow)',
 };
 const CALL_VERBS = Object.values(CALL_VERB_ROLES).join('; ');
 export const _callVerbs = CALL_VERB_ROLES;

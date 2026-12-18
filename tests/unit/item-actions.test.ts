@@ -1,6 +1,6 @@
 /**
  * The action buttons on the demo world's things: what a person would expect to do with each (the owner's list):
- * a magnet pulls metal to it, a sword hits someone (cartoon: knocked out, or a head pops off), food goes IN a
+ * a magnet pulls metal to it, a sword is swung at someone (cartoon: what it meets comes off), food goes IN a
  * microwave and comes out melted, toast comes out of the toaster, a phone calls someone who answers, and anything
  * in a container can be taken out of it.
  */
@@ -109,12 +109,15 @@ describe('item interactions on the action buttons', () => {
     expect(e.world.get('ball')!.parent).toBeUndefined();
   });
 
-  it('hits a man with a sword (cartoon: knocked out, or his head pops off and he is dead), and wakes him up if he can be', () => {
-    const e = world(thing('s', 'sword', [0.4, 0, 5]), thing('m', 'man', [0, 0, 2.5]));
+  it('swings a sword at a man (cartoon: what it meets comes off; his head, and he is dead), and wakes him up if he can be', () => {
+    const e = world(thing('s', 'sword', [0.4, 0, 5]), thing('m', 'man', [0, 0, 3.9]));
     e.world.player.pos = [0, 0, 5];
     hold(e, 's');
-    expect(labels(planActions(e, 'm'))).toMatchObject({ use: 'Hit man with sword' });
-    press(e, 'm', 'use', 'Hit man with sword');
+    // no "Hit man with sword": the sword is swung (engine/swing.ts), and looking at his head it goes through there
+    const swing = planActions(e, 'm', [0, 1.55, 3.9]).use!;
+    expect(swing.label).toBe('Swing sword');
+    runAction(e, swing.run!);
+    settle(e, 40);
     run(e, 2);
     const m = e.world.get('m')!;
     const dead = m.state.dead === true;
@@ -123,7 +126,7 @@ describe('item interactions on the action buttons', () => {
     // no more hitting a man who is down; empty-handed, one knocked out is woken up, a dead one is not (dead is dead)
     if (e.world.player.held) e.release('drop');
     run(e, 1);
-    expect(all(planActions(e, 'm'))).not.toContain('Hit man with sword');
+    expect(all(planActions(e, 'm')).some((l) => /^Hit /.test(l))).toBe(false);
     if (dead) {
       expect(all(planActions(e, 'm'))).not.toContain('Wake man up');
       run(e, 10);

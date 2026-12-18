@@ -203,8 +203,9 @@ export function auditWord(word: string, legacy = false): Finding[] {
   // ---- an NPC picks it up and swings it at a man ----
   const e = labEngine([labThing('w', 'woman', [0, 0, 0]), labThing('s', word, [0.3, 0, 0.5]), labThing('m', 'man', [0, 0, 2.5], { yaw: 180 })], { programs: LIBRARY });
   const sample = (where: string) => {
-    const w = e.world.get('w')!, s = e.world.get('s')!;
-    if (s.parent !== 'w' || !s.anchor?.startsWith('@')) return;
+    const w = e.world.get('w')!, s = e.world.get('s');
+    // (a brittle thing breaks on what it is swung into: engine/swing.ts)
+    if (!s || s.parent !== 'w' || !s.anchor?.startsWith('@')) return;
     const a = anchorByName(woman, s.anchor.slice(1));
     if (!a) return;
     checkSample(word, `${where} (${s.anchor.slice(1)})`, w, woman, a, s, ifig, legacy, false, out);

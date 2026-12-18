@@ -9,7 +9,7 @@
  *   cheese put ON the microwave ............. item-actions.test.ts (puts food IN a microwave, never on it)
  *   toast that cannot come out .............. item-actions.test.ts (takes the toast out of the toaster)
  *   a magnet that does not pull ............. item-actions.test.ts (a held magnet pulls metal things)
- *   a sword with no attack .................. item-actions.test.ts (Hit man with sword)
+ *   a sword with no attack .................. item-actions.test.ts, swing.test.ts (Swing sword)
  *   a ride that cannot be steered ........... ride.test.ts
  *   things turning to face the viewer ....... acts.test.ts (a click never turns it to the player; never tracks the camera)
  *   third-person arms down when holding ..... here

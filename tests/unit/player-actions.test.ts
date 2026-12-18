@@ -38,8 +38,8 @@ describe('the action buttons', () => {
     runAction(e, planActions(e, 'b').hold!.run!);
     run(e, 0.1);
     const atTable = planActions(e, 't');
-    // whatever is carried can be smacked into what is looked at; with nothing looked at it is thrown
-    expect(labels(atTable)).toMatchObject({ hold: 'Put ball on table', use: 'Hit table with ball', extra: 'Throw ball at table' });
+    // whatever is carried can be swung (engine/swing.ts: no "hit X": what the swing meets is hit) or thrown
+    expect(labels(atTable)).toMatchObject({ hold: 'Put ball on table', use: 'Swing ball', extra: 'Throw ball at table' });
     expect(planActions(e, null).extra.label).toBe('Throw ball');
     runAction(e, atTable.hold.run!);
     expect(e.world.get('b')!.parent).toBe('t');

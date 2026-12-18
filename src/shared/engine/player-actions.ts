@@ -48,6 +48,7 @@ import { flameLit, isFlameSource } from '../sim/flame';
 import type { Props } from '../props/schema';
 import { fizzleSteps, outOfOrder } from '../sim/appliances';
 import { SOCIAL_VERBS, remembers } from '../mind/memory';
+import { swingAction } from './swing';
 import { TOOL_ROLES, worksInPlace } from './tool';
 import { besideToward, lookGround } from './aim';
 
@@ -59,6 +60,8 @@ export type ActionRun =
   /** `then`: what follows once a thing thrown at `onto` gets there (it is hit). */
   /** `at`: the world point looked at, which it is put down at or thrown to (aim.ts). */
   | { kind: 'release'; how: ReleaseHow; onto?: string; at?: Vec3; then?: Step2[] }
+  /** Swing what is held, where the player faces (engine/swing.ts); `at`: the point looked at, if any. */
+  | { kind: 'swing'; at?: Vec3 }
   /** Pick a thing up and eat it at once (food looked at with empty hands). */
   | { kind: 'eat'; id: string }
   /** `at`: what the player's arm gestures at while it runs, when the steps do not have them do it themselves. */
@@ -522,16 +525,6 @@ function toolActs(l: Looking): Cand[] {
     if (!best && ins && !ins.ok && (ins.why === 'too_big' || ins.why === 'no_slot')) cands.push({ does: 'tool', label: ins.why === 'no_slot' ? `${cap(tName)} is full` : `${cap(hName)} won't fit in ${tName}`, disabled: true, score: 0.2 });
     // fire and water by hand: light it with a held flame, fill a vessel at water, pour it on the thing
     cands.push(...fireWater(engine, held, thing));
-    // a weapon at a creature: hit it (cartoon: knocked out, or a head pops off)
-    if (creature && alive && !isDown(thing) && isWeapon(engine, held) && binds(engine, 'strike', { self: 'player', target: t, tool: h })) {
-      const after: Step2[] = has(engine, held, 'sharp')
-        ? [{ op: 'if', cond: { all: [{ chance: 0.5 }, { has: t, kind: 'head' }] }, then: [{ op: 'detach', id: t, part: `${t}%head` }], else: [{ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 }] }]
-        : [{ op: 'set', id: t, state: { knocked_out: true }, dur: 0.6 }];
-      cands.push({ ...steps('tool', `Hit ${tName} with ${hName}`, [call('strike', { self: 'player', target: t, tool: h }), ...after]), score: 0.88 });
-    }
-    // anything at anything: smack it (the weapon's own swing above comes first)
-    const hit = !cands.some((c) => c.label === `Hit ${tName} with ${hName}`) && hitAction(engine, held, thing);
-    if (hit) cands.push(hit);
     // a magnet at a metal thing: it flies to the magnet and sticks
     if (has(engine, held, 'magnet') && thing.parent !== h && binds(engine, 'attract', { self: h, target: t })) cands.push({ ...steps('tool', `Use ${hName} on ${tName}`, [call('attract', { self: h, target: t })]), score: 0.86 });
     // a hat on someone's head
@@ -544,8 +537,14 @@ function toolActs(l: Looking): Cand[] {
   } else {
     cands.push(...gadgetActs(engine, held, undefined, 0.5));
     cands.push(...fireWater(engine, held, undefined));
-    if (isWeapon(engine, held) && binds(engine, 'whirl', { self: 'player', item: h })) cands.push({ ...steps('tool', `Swing ${hName} round`, [call('whirl', { self: 'player', item: h })]), score: 0.35 });
   }
+  // --- SWING HOOK (engine/swing.ts, universal rule 20): whatever is held can be swung freely, where the player
+  // faces, with nothing targeted; what its arc meets reacts by physics. It is what `use` does with a weapon, and
+  // the default when nothing more particular is to be done with what is held. (No "Hit X with Y" and no "Swing X
+  // round": hitting something is swinging at it.)
+  const sw = swingAction(engine, swingAim(engine, thing, l.at));
+  if (sw) cands.push({ does: 'tool', ...sw, score: isWeapon(engine, held) ? SWING_SCORE.weapon : SWING_SCORE.other });
+  // --- end of the swing hook
   // by itself, whatever is looked at: eat it, what the player does with it in the hand (drink from it), read it
   if (has(engine, held, 'edible')) cands.push({ does: 'tool', label: `Eat ${hName}`, run: { kind: 'release', how: 'eat' }, score: 0.4 });
   for (const o of queryOffers(engine, 'player', { target: h })) {
@@ -658,9 +657,14 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
   const tools = ranked(tried(engine, toolActs(l)));
   const aim = held ? (point ?? (thing ? undefined : lookGround(w, REACH_M))) : undefined;
   if (tools[0]) plan.use = aim && tools[0].run?.kind === 'steps' ? { ...tools[0], run: { ...tools[0].run, aim } } : tools[0];
-  // (nothing more specific to do with it: this is where the free swing of whatever is held belongs, universal
-  // rule 20; until then the button says what it is for, greyed out)
+  // (nothing more specific to do with it: the free swing of whatever is held, universal rule 20, which toolActs
+  // always lists; riding or with no arm to swing, the button says what it is for, greyed out)
   else if (held) plan.use = { does: 'tool', label: `Use ${nameOf(held)}`, disabled: true, idle: true };
+  // SWING HOOK: mid-swing their body has what they hold, and the button stays the swing (presses chain)
+  if (!held && engine.swinging) {
+    const sw = swingAction(engine, swingAim(engine, thing, point));
+    if (sw) plan.use = { does: 'tool', ...sw };
+  }
 
   // extra: throw what is held (at the thing, to the point looked at on it; else the way they look); with empty
   // hands, the thing's second act where it stands (a creature is called over)
@@ -788,19 +792,16 @@ const HARD = new Set(['metal', 'steel', 'iron', 'stone', 'wood', 'ceramic', 'gla
 /** What things that break when they hit something are made of (besides the `breakable` flag). */
 const BRITTLE = new Set(['glass', 'ceramic', 'porcelain']);
 
-/**
- * "Hit X with Y" for whatever is held, at whatever is looked at: the library's swing (`strike`, from where the player
- * stands: their arm swings at it), then what the blow does by what the held thing is: someone hit with something
- * hard and heavy is knocked out, else says ouch; a thing is bumped, or knocked over when it is small and the blow is
- * heavy; a breakable held thing breaks. Null when the swing does not bind (a structure, a thing with no place).
- */
-function hitAction(engine: Engine, held: Entity, thing: Entity): Cand | null {
-  const h = held.id;
-  const t = thing.id;
-  if (thing.structure || thing.parent === h || !binds(engine, 'strike', { self: 'player', target: t, tool: h })) return null;
-  const after = blowSteps(engine, held, thing);
-  if (!after) return null;
-  return { ...steps('tool', `Hit ${nameOf(thing)} with ${nameOf(held)}`, [call('strike', { self: 'player', target: t, tool: h }), ...after]), score: isCreature(engine, thing) ? 0.42 : 0.35 };
+/** SWING HOOK: where the swing ranks among what else is done with what is held: a weapon's swing is what `use`
+ *  does with it; anything else's comes after every more particular use. */
+const SWING_SCORE = { weapon: 0.88, other: 0.28 } as const;
+
+/** SWING HOOK: the point a swing is aimed through: where the crosshair meets the thing looked at, else its middle. */
+function swingAim(engine: Engine, thing: Entity | undefined, at?: Vec3 | null): Vec3 | null {
+  if (at) return at;
+  if (!thing || thing.structure) return null;
+  const q = engine.world.worldPos(thing);
+  return [q[0], q[1] + itemExtents(thing)[1] / 2, q[2]];
 }
 
 /** "Throw X at Y": it flies from where the player stands in an arc to the thing, to the point looked at on it
@@ -851,6 +852,7 @@ export function runAction(engine: Engine, run: ActionRun, before?: () => void): 
   }
   before?.();
   if (run.kind === 'hold') engine.hold(run.id);
+  else if (run.kind === 'swing') engine.swing(run.at);
   else if (run.kind === 'release') {
     const at = run.how === 'throw' && run.onto ? engine.world.get(run.onto) : undefined;
     const p = engine.world.player.pos;

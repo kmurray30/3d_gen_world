@@ -104,6 +104,9 @@ export interface IkHold {
 export interface PoseState {
   clip?: ClipState;
   ik?: IkHold;
+  /** Swinging what its hand holds (engine/swing.ts): the way the swing points now from the shoulder (unit, the
+   *  figure's own frame); a swung or aimed thing in the hand runs on along it (figure/hold.ts). */
+  swing?: Vec3;
 }
 /** Where an entity lives: the others (what it sits on), their transient state and the figure each is simulated as. */
 export interface PoseHost {

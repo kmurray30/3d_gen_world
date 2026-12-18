@@ -30,7 +30,7 @@ import type { Vec3 } from './types';
 import type { Figure } from './types';
 import { apply, mul, transpose, type M3 } from './math';
 import { anchorPosed, anchorRest, anchorsOf, type FigAnchor } from './anchors';
-import { anchorWorld, framesOf, restFacing, type PosedEntity } from './pose';
+import { anchorWorld, framesOf, poseStateOf, restFacing, type PosedEntity } from './pose';
 import { boxSize, kindOf, restGeometry } from './kinds';
 
 export type HoldStyle = 'up' | 'swing' | 'aim';
@@ -305,6 +305,13 @@ export function heldTurn(holder: PosedEntity, hfig: Figure, a: FigAnchor, child:
   const hand = handFrame(holder, hfig, a);
   if (!hand) return upright();
   const { f } = hand;
+  // swung freely (engine/swing.ts): it runs on along the swing's line from the shoulder, its edge in the plane of
+  // the sweep, so the arm's arc is the blade's (a slash is a fan from the shoulder, a chop comes down over it)
+  const swung = ready ? undefined : poseStateOf(holder)?.swing;
+  if (swung) {
+    const d = unit(apply(yawM(restFacing(holder, hfig)), swung));
+    return frameTo(spec.axis, spec.side, d, square(cross(UP, d), d, square(front, d, [1, 0, 0])));
+  }
   if (ready) {
     // the first-person ready stance: a blade straight up out of the fist leaning READY_LEAN forward, a lamp into the
     // view (the stance's forearms come in from the corners at whatever slope fits the screen; leaning a long thing
@@ -344,6 +351,9 @@ export function swingWay(f: Vec3, right: Vec3, leanDeg = SWING_LEAN): Vec3 {
  */
 export function fistTop(holder: PosedEntity, hfig: Figure, a: FigAnchor): Vec3 | null {
   if (a.type !== 'hand') return null;
+  // swung freely (engine/swing.ts): it leads the fist along the swing's line
+  const swung = poseStateOf(holder)?.swing;
+  if (swung) return unit(apply(yawM(restFacing(holder, hfig)), swung));
   const hand = handFrame(holder, hfig, a);
   return hand ? swingWay(hand.f, apply(yawM(restFacing(holder, hfig)), [-1, 0, 0]), 0) : null;
 }

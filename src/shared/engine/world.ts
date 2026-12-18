@@ -35,6 +35,9 @@ export interface Transient {
   /** A held thing whirled round (`anim whirl`): degrees turned about the hand that holds it, which views add to
    *  the way it faces and turn it round its grip by. */
   whirl?: number;
+  /** Swinging what its hand holds (engine/swing.ts): the way the swing points now from the shoulder (unit, the
+   *  figure's own frame). The held thing runs on along it (figure/hold.ts), so the arm's sweep is the blade's. */
+  swing?: Vec3;
   /** A thing thrown, in flight: the way it is going (world axes). A view points a swung or aimed thing along it
    *  (figure/hold.ts flightTurn: a sword flies point first). */
   flight?: Vec3;
