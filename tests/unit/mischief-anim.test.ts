@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { getFigure } from '../../src/shared/figure/items';
 import { labEngine, labThing } from '../../src/shared/engine/lab';
-import { DIRECT_MISCHIEF, MISCHIEF, buttPoint, directSteps, lookZone, mischiefFor, mischiefSteps, prankSteps, shotFor, type MischiefDef } from '../../src/shared/program/mischief';
+import { DIRECT_MISCHIEF, MISCHIEF, buttPoint, directSteps, lookZone, mischiefFor, mischiefSteps, prankSteps, shotFor, victimWords, type MischiefDef } from '../../src/shared/program/mischief';
 import { PLAYER_BODY } from '../../src/shared/engine/body';
 import { planActions } from '../../src/shared/engine/player-actions';
 import { digest } from '../../src/shared/engine/digest';
@@ -81,7 +81,7 @@ describe('every mischief is animated', () => {
     });
   }
   for (const d of DIRECT_MISCHIEF) {
-    const victim = d.on === 'creature' ? 'dog' : 'woman';
+    const victim = victimWords(d).find((w) => getFigure(w))!;
     it(`${d.id} on a ${victim}: the player moves, the victim reacts with their body${shotFor(d, false) || d.launch ? ', something flies at them' : ''}`, () => {
       const e = labEngine([labThing('v', victim, [0, 0, 3])], { player: [0, 0, 6] });
       const w = watch(e, directSteps(e, d, e.world.get('v')!), 'v');
@@ -261,7 +261,7 @@ describe('the pranks are library verbs', () => {
 
   it('someone else does it: they walk up first; every prank verb runs from a call', () => {
     for (const d of DIRECT_MISCHIEF) {
-      const victim = d.on === 'creature' ? 'dog' : 'woman';
+      const victim = victimWords(d).find((w) => getFigure(w))!;
       const e = labEngine([labThing('v', victim, [0, 0, 0]), labThing('m', 'man', [5, 0, 0])], { player: [0, 0, 9] });
       const w = watch(e, [{ op: 'call', verb: d.verb, roles: { self: 'm', target: 'v' } }], 'v');
       expect(w.evs.filter((x) => x.type === 'warn').map((x) => (x as { msg: string }).msg), d.verb).toEqual([]);

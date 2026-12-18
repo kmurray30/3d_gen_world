@@ -168,7 +168,7 @@ export const CLICK_OFFER: Readonly<OfferVerb> = { cls: 'interact', utility: 0.5,
  *  and what a command asks for but nobody does unasked (whirling a thing over one's head, a blow with `strike`, the
  *  pranks: the evil button offers those itself, program/mischief.ts). Fire and water by hand (ignite, fill, pour,
  *  empty) have their own buttons, which know the flame is lit and the vessel full (engine/player-actions.ts). */
-export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'ignite', 'fill', 'pour', 'empty', 'whirl', 'strike', 'attract', 'phone', 'photograph', 'play_music', 'record', 'avoid', 'recoil', 'slap_back', 'smack_butt', 'fart_at', 'moon', 'wedgie', 'wet_willy', 'flip_off', 'swear_at', 'burp_at', 'noogie', 'spit_at', 'fake_sneeze', 'spitball', 'raspberry']);
+export const NOT_OFFERED: ReadonlySet<string> = new Set(['catch', 'melt', 'ignite', 'fill', 'pour', 'empty', 'whirl', 'strike', 'attract', 'phone', 'photograph', 'play_music', 'record', 'avoid', 'recoil', 'slap_back', 'smack_butt', 'fart_at', 'moon', 'wedgie', 'wet_willy', 'flip_off', 'swear_at', 'burp_at', 'noogie', 'spit_at', 'fake_sneeze', 'spitball', 'raspberry', 'spank', 'tickle', 'raspberry_tummy', 'steal_dummy', 'boop', 'pull_tail', 'belly_rub', 'fake_throw', 'stroke_backwards', 'flick', 'blow_away']);
 
 /** Where a radius query looks when it is given none. */
 export const DEFAULT_RADIUS = 8;

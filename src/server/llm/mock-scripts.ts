@@ -40,6 +40,8 @@ export function mockScript(command: string, ctx: CompactWorld): Step2[] {
   const tool = find(/^(sword|axe|stick|knife|dagger|club|hammer|spear|machete)$/);
   // a prank (a butt smacked, a wedgie...): a call to its verb, which plays the whole joke. "I ..." is the player
   const PRANKS: Array<[RegExp, string]> = [
+    [/\b(?:spank|spanks)\b.*\bbaby\b/, 'spank'],
+    [/\b(?:tickle|tickles)\b.*\bbaby\b/, 'tickle'],
     [/\b(?:smack|smacks|slap|slaps|spank|spanks)\b.*\b(?:ass|butt|bum|behind|bottom|rear)\b/, 'smack_butt'],
     [/\bwedgie\b/, 'wedgie'],
     [/\bwet willy\b/, 'wet_willy'],

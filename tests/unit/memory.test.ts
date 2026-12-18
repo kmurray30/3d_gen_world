@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { Engine, type EngineEvent } from '../../src/shared/engine/index';
 import { CommandLog, replay } from '../../src/shared/engine/log';
 import { digest } from '../../src/shared/engine/digest';
-import { DIRECT_MISCHIEF, MISCHIEF, buttPoint, mischiefFor, mischiefSteps, type MischiefDef } from '../../src/shared/program/mischief';
+import { DIRECT_MISCHIEF, MISCHIEF, buttPoint, mischiefFor, mischiefSteps, victimWords, type MischiefDef } from '../../src/shared/program/mischief';
 import { MEMORY_CAP, Memory, labelMemory, memoryFields, pastTense } from '../../src/shared/mind/memory';
 import { planActions } from '../../src/shared/engine/player-actions';
 import { getFigure } from '../../src/shared/figure/items';
@@ -279,7 +279,7 @@ const wordOf = (d: MischiefDef) => d.words.find((w) => getFigure(w));
 describe('memory sweep: every prank, reaction-setting verb and sim effect leaves an episode on its victim', () => {
   for (const d of DIRECT_MISCHIEF) {
     it(`prank ${d.id}`, () => {
-      const victim = d.on === 'creature' ? 'dog' : 'woman';
+      const victim = victimWords(d).find((w) => getFigure(w))!;
       const e = world(thing('v', victim, [0, 0, 3]));
       e.world.player.pos = [0, 0, 6];
       if (d.look) e.world.get('v')!.yaw = 180;

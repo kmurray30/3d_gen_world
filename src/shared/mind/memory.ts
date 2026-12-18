@@ -89,7 +89,7 @@ const LIVING = new Set(['human', 'humanoid', 'animal']);
 const PEOPLE = new Set(['human', 'humanoid']);
 
 /** How each reaction tag feels. */
-const TAG_V: Record<ReactionTag, number> = { disgust: -0.5, fear: -0.6, pain: -0.8, annoyed: -0.4, embarrassed: -0.5, gross_wet: -0.5, robbed: -0.6, startled: -0.3, sad: -0.5, bored: -0.1, offended: -0.7 };
+const TAG_V: Record<ReactionTag, number> = { disgust: -0.5, fear: -0.6, pain: -0.8, annoyed: -0.4, embarrassed: -0.5, gross_wet: -0.5, robbed: -0.6, startled: -0.3, sad: -0.5, bored: -0.1, offended: -0.7, delight: 0.4 };
 const LEVEL_I = [0.5, 0.75, 1];
 
 /** Text tokens: {who} the doer, {I} / {me} / {my} the one it happened to, {item} what with. */
