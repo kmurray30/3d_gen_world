@@ -34,6 +34,7 @@ import type { AnyAction, Channel, Script, Task } from './scheduler';
 import type { Engine } from './index';
 import { canDie, deadSkips, isDead, missingVital, onDeath, refuseDead, vitalLoss } from './death';
 import { isFeltKey } from '../mind/memory';
+import { confined } from './contain';
 
 const SPEED_M: Record<NonNullable<MoveAction['speed']>, number> = { slow: 0.7, walk: 1.4, run: 4, fly: 3, instant: Infinity };
 const CHASE_CAP_S = 12;
@@ -194,7 +195,8 @@ class MoveTask extends BaseTask {
   }
   start(): boolean {
     const e = this.engine.world.get(this.action.id);
-    if (!e) return false;
+    // shut in a closed box, it cannot go anywhere: the walls hold it (contain.ts, universal rule 24)
+    if (!e || confined(this.engine, e.id)) return false;
     this.e = e;
     this.engine.world.trans(e.id).walk = this.keepYaw ? 'keep' : 'face';
     // (getting up off a seat, it walks off it, not out through its back)
@@ -421,7 +423,7 @@ export class FallTask extends BaseTask {
   start(): boolean {
     const w = this.engine.world;
     const e = w.get(this.id);
-    if (!e) return false;
+    if (!e || confined(this.engine, e.id)) return false;
     this.e = e;
     if (e.parent) {
       // Dropping something that sits on a parent means it falls off: nudge it just past the parent's footprint
@@ -1503,7 +1505,7 @@ class Move2Task extends BaseTask {
   start(): boolean {
     const w = this.engine.world;
     const e = w.get(this.entity!);
-    if (!e) return false;
+    if (!e || confined(this.engine, e.id)) return false;
     this.e = e;
     const living = e.kind === 'animal' || e.kind === 'human' || e.kind === 'humanoid';
     this.style = this.step.style ?? (living ? 'walk' : 'slide');
@@ -1694,7 +1696,7 @@ class RollTask extends BaseTask {
   start(): boolean {
     const w = this.engine.world;
     const e = w.get(this.entity!);
-    if (!e) return false;
+    if (!e || confined(this.engine, e.id)) return false;
     this.e = e;
     w.detach(e.id);
     this.from = [...e.pos];

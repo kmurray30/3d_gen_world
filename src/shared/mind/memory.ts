@@ -122,6 +122,10 @@ export const ACTS: Record<string, Act> = {
   shoved_back: { v: 0.15, i: 0.8, text: '{I} shoved {who} back' },
   laughed_off: { v: -0.05, i: 0.3, text: '{who} pranked {me}, but it was funny' },
   refused: { v: -0.05, i: 0.3, text: '{I} refused {who}' },
+  // shut in something (engine/contain.ts), and what the thing it was shut in did to it (sim/appliances.ts)
+  shut_in: { v: -0.7, i: 0.8, text: '{who} shut {me} in the {item}', anon: '{I} got shut in the {item}', scary: true },
+  microwaved: { v: -1, i: 1, text: '{who} microwaved {me}', anon: '{I} got cooked in the {item}', scary: true },
+  chilled: { v: -0.6, i: 0.7, text: '{who} locked {me} in the cold {item}', anon: '{I} got stuck in the cold {item}' },
 };
 
 /** Library verbs done to someone (a role other than self naming them), as they feel it. Others are neutral. */

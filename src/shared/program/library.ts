@@ -54,8 +54,9 @@ export const INSERT: Program = {
   ],
 };
 
-/** Put a thing inside (a microwave, a refrigerator, a parcel): the door or flap opens first and shuts after; one
- *  too big for the space inside won't go in, and only one thing at a time fits. */
+/** Put a thing inside (a microwave, a refrigerator, a parcel): the door or flap opens first and shuts after (left
+ *  open behind a living thing: shutting it in is the player's own act); one too big for the space inside won't go
+ *  in, and only one thing at a time fits. */
 export const INSERT_INSIDE_DOOR: Program = {
   v: 2,
   class: 'shared',
@@ -74,7 +75,9 @@ export const INSERT_INSIDE_DOOR: Program = {
             { op: 'operate', id: 'self', part: 'door', to: 1, dur: 0.4 },
             { op: 'attach', id: 'item', to: 'self', where: 'self@inside', unit: true },
             { op: 'wait', dur: 0.3 },
-            { op: 'operate', id: 'self', part: 'door', to: 0, dur: 0.4 },
+            // a living thing is not shut in for you: shutting it is the next act, a race against its escape
+            // (engine/contain.ts)
+            { op: 'if', cond: { has: 'item', flag: 'alive' }, then: [], else: [{ op: 'operate', id: 'self', part: 'door', to: 0, dur: 0.4 }] },
           ],
           else: [{ op: 'say', id: 'self', text: "Won't fit!" }],
         },
