@@ -658,6 +658,8 @@ export function planActions(engine: Engine, target?: string | null, at?: Vec3 | 
   const tools = ranked(tried(engine, toolActs(l)));
   const aim = held ? (point ?? (thing ? undefined : lookGround(w, REACH_M))) : undefined;
   if (tools[0]) plan.use = aim && tools[0].run?.kind === 'steps' ? { ...tools[0], run: { ...tools[0].run, aim } } : tools[0];
+  // (nothing more specific to do with it: this is where the free swing of whatever is held belongs, universal
+  // rule 20; until then the button says what it is for, greyed out)
   else if (held) plan.use = { does: 'tool', label: `Use ${nameOf(held)}`, disabled: true, idle: true };
 
   // extra: throw what is held (at the thing, to the point looked at on it; else the way they look); with empty
