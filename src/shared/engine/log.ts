@@ -4,7 +4,7 @@
  * entries onto the same world at the same ticks, with the fixed step, gives the same world digest on the same
  * engine build. What goes in is what comes from outside the engine: a typed command (its text, then its streamed
  * steps as they arrived, then the end of its stream), clicks and pokes, the player's bumps, position and
- * view, what they take into their hands and let go of, the body a command gives them and their taking it back, a
+ * view, what they take into their hands, swing and let go of, the body a command gives them and their taking it back, a
  * driven vehicle's pose, and the time of day. Inputs on local things (traffic) are never logged.
  */
 import type { ResolvedStep } from '../schema';
@@ -42,6 +42,8 @@ export type LogInput =
   | { type: 'hold'; id: string }
   /** The player let go of what they carry: dropped, put on a thing, thrown or eaten. */
   | { type: 'release'; how: ReleaseHow; onto?: string }
+  /** The player swung what they hold where they face (engine/swing.ts); `at` is the point they looked at, if any. */
+  | { type: 'swing'; at?: Vec3 }
   /** A command made the player do something: they get a body (body.ts), this person at this height. */
   | { type: 'embody'; word: string; heightM: number }
   /** The player took their body back: they fought the command off (`struggle`), or moved to get up from where it
@@ -125,6 +127,9 @@ export function applyInput(engine: Engine, input: LogInput): void {
       return;
     case 'release':
       engine.release(input.how, input.onto);
+      return;
+    case 'swing':
+      engine.swing(input.at);
       return;
     case 'embody':
       engine.embody({ word: input.word, heightM: input.heightM });

@@ -1169,7 +1169,7 @@ export function reactionSteps(engine: Engine, v: Entity, tag: ReactionTag, level
 
 /** People near the victim who see it happen (not the victim, the item or whoever did it), nearest first, at most
  *  two. */
-function bystanders(engine: Engine, v: Entity, not: readonly string[]): Entity[] {
+export function bystanders(engine: Engine, v: Entity, not: readonly string[]): Entity[] {
   const w = engine.world;
   const at = w.worldPos(v);
   return w

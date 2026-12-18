@@ -30,6 +30,7 @@ import { Traffic, setTrafficLook } from './traffic';
 import { DriveButton, DriveController, drawDistance, driveInput, townSprites } from './drive';
 import { queryOffers, warmOffers } from '../shared/engine/offers';
 import { getOffAction, planActions, runAction, type ActionSlot } from '../shared/engine/player-actions';
+import { swingAction } from '../shared/engine/swing';
 import { anchorSetOf } from '../shared/program/rel';
 import { ActionBar } from './ui/actions';
 import { TalkChips } from './ui/talk';
@@ -426,7 +427,21 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   /** A point of the window in normalised device coords. */
   const ndc = (x: number, y: number): [number, number] => [(x / window.innerWidth) * 2 - 1, -(y / window.innerHeight) * 2 + 1];
   const desktop = new DesktopInput(canvas);
+  /** Swing what is held where the player faces (engine/swing.ts, universal rule 20): through the point looked at,
+   *  when the crosshair is on something. False with empty hands (or riding, or mid-cooldown with nothing held). */
+  const swingHeld = (): boolean => {
+    if (drive?.active || !swingAction(engine)) return false;
+    const hit = scene.pickPart(0, 0);
+    const before = engine.swinging;
+    // an undo point for a new swing, not for each of a chain's
+    if (!before) store.pushUndo();
+    if (engine.swing(hit?.point ?? null)) click();
+    planAt = 0;
+    return true;
+  };
   desktop.onLockedClick = () => {
+    // with something in hand a click swings it, like any action game (F still interacts with what is looked at)
+    if (swingHeld()) return;
     // the crosshair, in the middle of the view, is never on your own hands (their stance keeps the middle clear), so
     // neither this nor the crosshair's target, every frame, spends the milliseconds looking for them
     const hit = scene.pickPart(0, 0);
@@ -522,7 +537,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     const hint = (locked: boolean) =>
       hud.setHint(
         locked
-          ? 'WASD walk, Shift run, Space jump, click or F to interact, Q pick up or drop, G use, X eat or throw, 1 2 3 say a line, / type, Tab frees the mouse. V view, R angle, B walls, L look, T time, M sound'
+          ? 'WASD walk, Shift run, Space jump, click or F to interact (click swings what you hold, H too), Q pick up or drop, G use, X eat or throw, 1 2 3 say a line, / type, Tab frees the mouse. V view, R angle, B walls, L look, T time, M sound'
           : 'Click the scene to look around. WASD walk, / type, Q F G X the action buttons, 1 2 3 the lines to say, V view, R angle, B walls, L look, T time, M sound',
       );
     hint(false);
@@ -544,6 +559,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
       } else if (code === 'KeyF') pressAction('interact');
       else if (code === 'KeyQ') pressAction('hold');
       else if (code === 'KeyG') pressAction('use');
+      else if (code === 'KeyH') swingHeld();
       else if (code === 'KeyX') pressAction('extra');
       else if (code === 'KeyZ') pressAction('evil');
       else if (/^(Digit|Numpad)[123]$/.test(code)) pickLine(Number(code.slice(-1)) - 1);
