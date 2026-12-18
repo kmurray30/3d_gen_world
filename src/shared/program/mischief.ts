@@ -37,6 +37,7 @@ import { anchorSetOf, pointOf, resolveRef } from './rel';
 import { renderHeight } from '../engine/sizing';
 import { containedFlame } from '../sim/reactions';
 import { outOfService } from '../sim/appliances';
+import { isHandTool } from '../engine/tool';
 import type { Props } from '../props/schema';
 
 /* ----- the data format ----- */
@@ -90,7 +91,8 @@ export const MischiefDefSchema = z
     words: z.array(Word).min(1).max(8),
     /** The button ("Show {target} something shocking"). */
     label: Text,
-    /** Whether the item must be held, looked at (lying near: a car, a dog), or either. */
+    /** Whether the item must be held, looked at (lying near: a car, a dog), or either. A hand tool (engine/tool.ts:
+     *  what can be carried and has no control of its own) is always held, whatever this says. */
     from: z.enum(['held', 'near', 'either']),
     victim: z.enum(VICTIMS),
     /** The player's part, where they stand: a gesture and a line. */
@@ -1630,8 +1632,9 @@ export function buttPoint(engine: Engine, v: Entity): Vec3 | null {
  *    first press is their item entry when they have one; after that the pick is a hash of their id plus the count
  *    of mischief done to them (`state.pranked`, which the steps raise), so each press gives the next one, the
  *    same in a replay;
- *  - else, looking at an item lying near them that has an entry (a car, a laptop on the table): done to the
- *    nearest victim within 8 m of it.
+ *  - else, looking at a thing that works where it stands and has an entry (a car, a fountain, a toaster with its
+ *    lever: engine/tool.ts `worksInPlace`): done to the nearest victim within 8 m of it. A hand tool looked at (a
+ *    laptop, ash or a candle on the table) has none until it is held.
  */
 export function mischiefFor(engine: Engine, held: Entity | undefined, target: Entity | undefined, at?: Vec3 | null): Mischief | null {
   const tries: Array<{ item: Entity; defs: MischiefDef[]; victim: (d: MischiefDef) => Entity | undefined }> = [];
@@ -1643,7 +1646,9 @@ export function mischiefFor(engine: Engine, held: Entity | undefined, target: En
   // own pranks
   const own = (e: Entity): MischiefDef[] => (outOfService(e, engine.props(e)) ? [] : mischiefDefsFor(e));
   if (held) {
-    const defs = own(held).filter((d) => d.from !== 'near');
+    // a hand tool's own are all done with it in the hand (engine/tool.ts); a thing that works where it stands and
+    // is carried all the same (a toaster, a dog) keeps to the ones that fit it held
+    const defs = own(held).filter((d) => d.from !== 'near' || isHandTool(engine, held));
     tries.push({
       item: held,
       defs,
@@ -1656,7 +1661,9 @@ export function mischiefFor(engine: Engine, held: Entity | undefined, target: En
   }
   const looked = target && target.id !== held?.id && !target.hidden && !target.local ? target : undefined;
   if (looked) {
-    const defs = own(looked).filter((d) => d.from !== 'held');
+    // only what works where it stands: a hand tool looked at (ash, a watermelon, a candle on the table) does
+    // nothing until it is picked up (universal rule 18, engine/tool.ts)
+    const defs = isHandTool(engine, looked) ? [] : own(looked).filter((d) => d.from !== 'held');
     tries.push({
       item: looked,
       defs,

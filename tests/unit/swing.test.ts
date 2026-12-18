@@ -286,11 +286,12 @@ describe('the buttons, and the scripted blow', () => {
     runAction(e, planActions(e, null).use!.run!);
     run(e, 0.1);
     expect(planActions(e, null).use?.label).toBe('Swing sword');
-    const c = holding('cheese', thing('t', 'table', [0.8, 0, 4]));
-    expect(planActions(c, null)).toMatchObject({ use: { label: 'Eat cheese' }, extra: { label: 'Swing cheese' } });
-    // a cup's two buttons are what it is for: its swing has the interact button, free when nothing is looked at
-    const cup = holding('cup');
-    expect(planActions(cup, null).interact?.label).toBe('Swing cup');
+    // anything else: after what it is for (cheese is eaten), and the default when there is nothing more particular
+    const c = holding('cheese');
+    expect(planActions(c, null).use.label).toBe('Eat cheese');
+    const b = holding('football', thing('t', 'table', [0.8, 0, 4]));
+    expect(planActions(b, null).use.label).toBe('Swing football');
+    expect(planActions(b, 't').use.label).toBe('Swing football');
   });
 
   it('a scripted strike lands by the same physics: a hammer knocks out, a sword leaves the part to its caller, a detach twice is one', () => {
@@ -317,13 +318,11 @@ describe('the buttons, and the scripted blow', () => {
   });
 });
 
-/** Gadgets whose own three acts fill the three buttons free when nothing is looked at. */
-const GADGETS = new Set(['smart phone', 'camcorder']);
-
 describe('every holdable demo word can be swung', () => {
   it('swings with no warning, the arm moving and the thing going with it, and is still held after', () => {
     const bad: string[] = [];
     let n = 0;
+    let buttons = 0;
     for (const word of demoWords()) {
       if (!getFigure(word)) continue;
       const e = world(thing('it', word, [0.4, 0, 4.7]), thing('m', 'man', [0, 0, 3.6]), thing('t', 'table', [-1.4, 0, 4.2]), thing('c', 'cup', [0, 0, 0], { parent: 't', anchor: '@top' }));
@@ -332,12 +331,16 @@ describe('every holdable demo word can be swung', () => {
       n++;
       run(e, 0.4);
       const warns = warnings(e);
-      // on a button when nothing is looked at, but for a gadget whose three acts take all three (a left click and
-      // the swing key still swing it)
-      const sw = Object.values(planActions(e, null)).find((x) => x!.run?.kind === 'swing');
-      if (!sw && !GADGETS.has(word)) bad.push(`${word}: no swing button`);
-      if (sw) runAction(e, sw.run!);
-      else e.swing();
+      // on the use button when nothing is looked at, unless the thing has a use of its own there (cheese is eaten,
+      // a cup poured out, a phone calls): then a click, the H key or a tap on one's own hands swings it
+      const use = planActions(e, null).use;
+      if (use.run?.kind === 'swing') {
+        buttons++;
+        runAction(e, use.run);
+      } else {
+        if (!use.run || use.disabled) bad.push(`${word}: neither a swing nor a use of its own on the use button (${use.label})`);
+        if (!e.swing()) bad.push(`${word}: does not swing`);
+      }
       let moved = 0;
       let acted = false;
       let from: number[] | null = null;
@@ -358,6 +361,7 @@ describe('every holdable demo word can be swung', () => {
       if (e.world.has(PLAYER_BODY)) bad.push(`${word}: the body is still there`);
     }
     expect(n).toBeGreaterThan(40);
+    expect(buttons).toBeGreaterThan(25);
     expect(bad).toEqual([]);
   }, 120000);
 });

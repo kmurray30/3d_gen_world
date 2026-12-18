@@ -184,10 +184,15 @@ describe('the action buttons do what the player does themselves', () => {
   it('offers "Sit on chair" and "Eat toast", and pressing one gives the player a body to do it', () => {
     const e = world(thing('ch', 'chair', [1, 0, 4]), thing('t', 'toast', [-1, 0, 4]), thing('d', 'door', [3, 0, 3]));
     e.world.player.pos = [0, 0, 5];
-    expect(planActions(e, 'ch').use?.label).toBe('Sit on chair');
-    expect(planActions(e, 't').use?.label).toBe('Eat toast');
-    expect(planActions(e, 'd').use?.label).toBe('Open door');
-    const sit = planActions(e, 'ch').use!;
+    expect(planActions(e, 'ch').interact.label).toBe('Sit on chair');
+    expect(planActions(e, 'd').interact.label).toBe('Open door');
+    // toast is eaten out of the hand, not off the floor by looking at it (universal rule 18)
+    expect(Object.values(planActions(e, 't')).map((a) => a.label)).not.toContain('Eat toast');
+    const h = world(thing('t', 'toast', [-1, 0, 4]));
+    h.world.player.pos = [0, 0, 5];
+    h.hold('t');
+    expect(planActions(h, null).use.label).toBe('Eat toast');
+    const sit = planActions(e, 'ch').interact;
     expect(sit.run).toMatchObject({ kind: 'steps', text: 'i sit on the chair' });
     runAction(e, sit.run!);
     expect(e.body).toBeDefined();
@@ -204,7 +209,7 @@ describe('one of them: the player is never cloned', () => {
     const e = world(thing('bb', 'bunk bed', [0, 0, 3]));
     e.world.player.pos = [0, 0, 6];
     const w = warnings(e);
-    runAction(e, planActions(e, 'bb').use!.run!);
+    runAction(e, planActions(e, 'bb').interact.run!);
     settle(e);
     expect(e.body?.parent).toBe('bb');
     // the bunk bed's act (a boy climbs to the top bunk) is the player's when they click it

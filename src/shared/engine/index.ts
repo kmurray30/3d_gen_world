@@ -15,7 +15,8 @@ import type { CommandLog, LogInput } from './log';
 import { footprintRadius, massClassFor, renderHeight } from './sizing';
 import { findPiece, type Rig } from '../rig';
 import { DEG, rotateY } from './math';
-import { resolvePlace } from './place';
+import { resolvePlace, supportAt } from './place';
+import { clampReach, spotOnTop } from './aim';
 import { Scheduler, type Script, type Task } from './scheduler';
 import { FallTask, GRAVITY, makeTasks, type EmitRecord } from './tasks';
 import { Occupancy } from './occupancy';
@@ -99,6 +100,8 @@ export type FreeHow = 'struggle' | 'stand';
  *  where the player looks (radians), so in first person it shows low in the middle of the view between the hands
  *  (drawn over the world) rather than behind them; the angle stays between `lo` and `hi`. */
 const CARRY = { eye: 1.45, out: 0.6, below: 0.17, lo: -1.1, hi: 0.25 };
+/** How far off a looked-at point can be for a throw to be aimed at it (further, it is thrown the way they look). */
+export const THROW_AIM_M = 12;
 /** Seconds a thing the player throws at something `d` metres off flies before it gets there. */
 export function throwSeconds(d: number): number {
   return Math.min(0.8, Math.max(0.3, d / 9));
@@ -1277,7 +1280,7 @@ export class Engine {
    *  stream ends. Its cause is `cause` (a typed command is the player's), else the chain it was started from, else
    *  its own id. A typed command, or a hand-written script, streams v2 steps (§3.10); `lang` 1 is the player's
    *  driving, whose v1 steps (someone leaping aside) the engine makes itself. */
-  open(id?: string, text?: string, cause?: Cause, lang: 1 | 2 = 2): Script {
+  open(id?: string, text?: string, cause?: Cause, lang: 1 | 2 = 2, aim?: Vec3 | null): Script {
     const sid = id ?? `cmd_${this.inputSeq + 1}`;
     this.inputSeq++;
     const s = this.scheduler.start(sid);
@@ -1289,8 +1292,11 @@ export class Engine {
       s.verb = 'command';
       s.t0 = this.time;
     }
+    // where the player looks as they start it (aim.ts): what it pours, spawns in front or drops into an open
+    // container lands there
+    if (aim) s.aim = [aim[0], aim[1], aim[2]];
     this.inputs.set(s.id, s);
-    this.record({ type: 'open', id: s.id, ...(text !== undefined ? { text } : {}), ...(cause ? { cause: { ...cause } } : {}), ...(lang === 1 ? { lang } : {}) });
+    this.record({ type: 'open', id: s.id, ...(text !== undefined ? { text } : {}), ...(cause ? { cause: { ...cause } } : {}), ...(lang === 1 ? { lang } : {}), ...(aim ? { aim: [aim[0], aim[1], aim[2]] as Vec3 } : {}) });
     return s;
   }
   /**
@@ -1757,12 +1763,17 @@ export class Engine {
    * The player lets go of what they carry: `drop` puts it down (it falls onto what is under it, or the ground),
    * `place` sets it down on top of `onto`, `throw` sends it flying the way they look (at `onto`, in an arc that
    * gets to its middle in `throwSeconds`), and `eat` eats it (food only, else it is dropped). Returns its id, or null when they carry nothing.
+   *
+   * `at` is the world point the player looks at (universal rule 19; logged with the input, so a replay aims the
+   * same): a thing placed on `onto` stands at that point of its top (kept on the top and clear of what stands there:
+   * aim.ts `spotOnTop`); placed with no `onto`, it is put down at the point, on whatever is under it there (a top,
+   * the floor), no further off than the player reaches; thrown, it flies to the point.
    */
-  release(how: ReleaseHow, onto?: string): string | null {
+  release(how: ReleaseHow, onto?: string, at?: Vec3 | null): string | null {
     const w = this.world;
     const id = w.player.held;
     if (!id) return null;
-    this.record({ type: 'release', how, ...(onto !== undefined ? { onto } : {}) });
+    this.record({ type: 'release', how, ...(onto !== undefined ? { onto } : {}), ...(at ? { at: [at[0], at[1], at[2]] as Vec3 } : {}) });
     // still gliding into their hands: it is there already
     if (this.heldGlide?.id === id) {
       this.heldGlide = null;
@@ -1780,20 +1791,42 @@ export class Engine {
     const p = w.player;
     const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
     let launch: Vec3 = [fx * 0.6, 0.5, fz * 0.6];
-    // put on a thing: on the middle of its top; a thing with no top to take it, it is dropped in front of
-    const host = how === 'place' && onto !== undefined ? w.get(onto) : undefined;
-    if (host && host.id !== id && w.attach(id, host.id, '@top')) {
-      // on the middle of its top, as an occupant of it (what a thing that falls onto it becomes)
-      e.pos = [0, 0, 0];
-      this.emit({ type: 'land', id, on: host.id, height: w.worldPos(e)[1] });
+    // put on a thing: at the point looked at on its top, else on the middle of it; a thing with no top to take it,
+    // it is dropped in front of
+    let host = how === 'place' && onto !== undefined ? w.get(onto) : undefined;
+    let down: Vec3 | null = null;
+    if (how === 'place' && onto === undefined && at) {
+      // put down where they look: on what is under the point (a top), else the floor there
+      down = clampReach(p, at, REACH_M);
+      const under = supportAt(w, down[0], down[2], new Set([id, ...this.descendants(id)]), down[1] + 0.25, e.local);
+      host = under.id ? w.get(under.id) : undefined;
+      if (host) at = down;
+    }
+    if (host && host.id !== id) {
+      const spot = at ? spotOnTop(w, host, e, at) : null;
+      if (w.attach(id, host.id, '@top')) {
+        // as an occupant of the top (what a thing that falls onto it becomes): where they look, else its middle
+        e.pos = spot ? spot.rel : [0, 0, 0];
+        this.emit({ type: 'land', id, on: host.id, height: w.worldPos(e)[1] });
+        return id;
+      }
+    }
+    if (down) {
+      // on the floor at the point: it comes to rest as a thing that fell there does (clear of what stands there)
+      e.pos = [down[0], w.ground(down[0], down[2]) + 0.03, down[2]];
+      const s = this.startOwn();
+      s.running.push(new FallTask(id, this));
+      this.scheduler.seal(s);
       return id;
     }
     const aim = how === 'throw' && onto !== undefined && onto !== id ? w.get(onto) : undefined;
-    if (aim) {
-      const q = w.worldPos(aim);
+    const point = how === 'throw' && at && Math.hypot(at[0] - p.pos[0], at[2] - p.pos[2]) <= THROW_AIM_M ? at : null;
+    if (aim || point) {
+      // at the point looked at (on the thing, or wherever the crosshair is), else at the thing's middle
+      const q = aim ? w.worldPos(aim) : point!;
+      const to: Vec3 = point ? [point[0], point[1] - renderHeight(e) * 0.5, point[2]] : [q[0], q[1] + renderHeight(aim!) * 0.5 - renderHeight(e) * 0.5, q[2]];
       const T = throwSeconds(Math.hypot(q[0] - p.pos[0], q[2] - p.pos[2]));
-      const y = q[1] + renderHeight(aim) * 0.5 - renderHeight(e) * 0.5;
-      launch = [(q[0] - e.pos[0]) / T, (y - e.pos[1]) / T + 0.5 * GRAVITY * T, (q[2] - e.pos[2]) / T];
+      launch = [(to[0] - e.pos[0]) / T, (to[1] - e.pos[1]) / T + 0.5 * GRAVITY * T, (to[2] - e.pos[2]) / T];
     } else if (how === 'throw') {
       const flat = 6 * Math.cos(p.pitch);
       launch = [fx * flat, 2.5 + 6 * Math.sin(p.pitch), fz * flat];

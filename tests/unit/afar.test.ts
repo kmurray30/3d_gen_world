@@ -58,7 +58,7 @@ describe('from where they stand', () => {
     const w = warnings(e);
     expect(flat(e.world.worldPos(e.world.get('lap')!), START)).toBeGreaterThan(2.4);
     expect(e.world.get('lap')!.state.op_lid).not.toBe(false);
-    const a = planActions(e, 'lap').use!;
+    const a = planActions(e, 'lap').interact;
     expect(a.label).toBe('Close laptop');
     runAction(e, a.run!);
     expect(e.rooted).toBe(true);
@@ -81,7 +81,7 @@ describe('from where they stand', () => {
 
   it('a thing\'s own verb ("Make toast") runs beside a gesture of the arm at it', () => {
     const e = room();
-    const a = planActions(e, 'to').use!;
+    const a = planActions(e, 'to').interact;
     expect(a.label).toBe('Make toast');
     expect(a.run).toMatchObject({ kind: 'steps', at: 'to' });
     runAction(e, a.run!);
@@ -115,7 +115,7 @@ describe('from where they stand', () => {
   it('sits on the chair from where they stand: put on it, looking where they looked; up again beside it', () => {
     const e = room();
     e.world.player.yaw = 0.4;
-    runAction(e, planActions(e, 'ch').use!.run!);
+    runAction(e, planActions(e, 'ch').interact.run!);
     run(e, 2);
     expect(e.body?.parent).toBe('ch');
     expect(flat(e.world.player.pos, e.world.worldPos(e.world.get('ch')!))).toBeLessThan(0.5);
@@ -133,7 +133,10 @@ describe('from where they stand', () => {
     const plan = planActions(e, 'far');
     expect(plan.interact?.label).toBe('Interact: stool');
     expect(plan.hold).toMatchObject({ disabled: true });
-    expect(plan.use).toBeUndefined();
+    // the rest keep their places, greyed out (universal rule 21)
+    expect(plan.use).toMatchObject({ label: 'Use', disabled: true });
+    expect(plan.extra).toMatchObject({ label: 'Throw', disabled: true });
+    expect(plan.evil).toMatchObject({ label: 'Mischief', disabled: true });
   });
 });
 
@@ -160,15 +163,16 @@ describe('hitting and throwing whatever they hold', () => {
     run(e, 0.4);
     const at = beside(e);
     const plan = planActions(e, 'w', [-1.4, 1.2, 3.8]);
-    expect(plan.use?.label).toBe('Give piggy bank to woman');
-    expect(plan.extra?.label).toBe('Swing piggy bank');
-    expect(plan.interact?.label).toBe('Throw piggy bank at woman');
-    runAction(e, plan.extra!.run!);
+    // the hands hand it over, the use button swings it, the throw button throws it (universal rules 20 and 21)
+    expect(plan.hold.label).toBe('Give piggy bank to woman');
+    expect(plan.use.label).toBe('Swing piggy bank');
+    expect(plan.extra.label).toBe('Throw piggy bank at woman');
+    runAction(e, plan.use.run!);
     for (let t = 0; t < 5; t += 1 / 30) {
       run(e, 1 / 30);
       expect(e.world.player.pos).toEqual(at);
     }
-    // she says what she thinks of it (the reaction table's pain lines)
+    // she says what she thinks of it (the reaction table's pain lines), and remembers
     expect(words.length).toBeGreaterThan(0);
     expect(e.memory.memoryOf('w').some((x) => x.who === 'player' && x.kind === 'strike')).toBe(true);
     expect(e.world.has('pb')).toBe(false);
@@ -180,17 +184,17 @@ describe('hitting and throwing whatever they hold', () => {
     e.hold('br');
     run(e, 0.4);
     // from where they stood, 2.6 m off: the brick is swung and she is not touched
-    runAction(e, planActions(e, 'w', [-1.4, 1.2, 3.8]).extra!.run!);
+    runAction(e, planActions(e, 'w', [-1.4, 1.2, 3.8]).use.run!);
     still(e, 2);
     expect(e.world.get('w')!.state.knocked_out).toBeUndefined();
     beside(e);
-    expect(label(e, 'w', 'extra')).toBe('Swing brick');
-    runAction(e, planActions(e, 'w', [-1.4, 1.2, 3.8]).extra!.run!);
+    expect(label(e, 'w', 'use')).toBe('Swing brick');
+    runAction(e, planActions(e, 'w', [-1.4, 1.2, 3.8]).use.run!);
     run(e, 3);
     expect(e.world.get('w')!.state.knocked_out).toBe(true);
-    // with nothing looked at, a plain throw, and the swing beside it
-    expect(label(e, null, 'use')).toBe('Throw brick');
-    expect(label(e, null, 'extra')).toBe('Swing brick');
+    // with nothing looked at, the swing and a plain throw
+    expect(label(e, null, 'use')).toBe('Swing brick');
+    expect(label(e, null, 'extra')).toBe('Throw brick');
   });
 
   it('"Throw ball at woman": it flies to her from where they stand, she says ouch, and it lands by her', () => {
@@ -198,7 +202,7 @@ describe('hitting and throwing whatever they hold', () => {
     const words = said(e);
     e.hold('b');
     run(e, 0.4);
-    const a = planActions(e, 'w').interact!;
+    const a = planActions(e, 'w').extra;
     expect(a.label).toBe('Throw ball at woman');
     runAction(e, a.run!);
     expect(e.world.player.held).toBeUndefined();
@@ -213,21 +217,21 @@ describe('a replay of things done from afar', () => {
     const live = room();
     const w0 = live.snapshot();
     live.startLog(new CommandLog());
-    runAction(live, planActions(live, 'lap').use!.run!);
+    runAction(live, planActions(live, 'lap').interact.run!);
     run(live, 2);
     live.poke('to');
     run(live, 1);
     runAction(live, planActions(live, 'pb').hold!.run!);
     run(live, 0.5);
-    expect(planActions(live, 'to').use?.label).toBe('Swing piggy bank');
+    expect(planActions(live, 'to').use.label).toBe('Swing piggy bank');
     runAction(live, planActions(live, 'to').use!.run!);
     run(live, 2.5);
-    // (out of reach of the toaster the swing met nothing: the piggy bank is put down for the brick)
-    runAction(live, planActions(live, 'to').hold!.run!);
+    // (out of reach of the toaster the swing met nothing: the piggy bank is let go of for the brick)
+    live.release('drop');
     run(live, 0.5);
     runAction(live, planActions(live, 'br').hold!.run!);
     run(live, 0.5);
-    runAction(live, planActions(live, 'w').interact!.run!);
+    runAction(live, planActions(live, 'w').extra.run!);
     run(live, 3);
     expect(live.world.get('w')!.state.knocked_out).toBe(true);
     expect(live.world.player.pos).toEqual(START);
