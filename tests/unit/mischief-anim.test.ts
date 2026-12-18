@@ -151,9 +151,13 @@ describe('fire: the evil candle sets things alight', () => {
     expect(e.world.get('v')!.effects).not.toContain('fire');
   });
 
-  it('a candle on the table, a lantern and a campfire set people alight too; a stone thing never', () => {
+  it('a candle in the hand (never one only looked at), a lantern and a campfire set people alight too; a stone thing never', () => {
     const e = labEngine([labThing('it', 'candle', [0.6, 0, 5]), labThing('v', 'man', [0, 0, 3.5])], { player: [0, 0, 6] });
-    expect(mischiefFor(e, undefined, e.world.get('it'))!.label).toBe('Set man\u2019s hair on fire');
+    // a candle is a hand tool: on the table it only stands there (universal rule 18)
+    expect(mischiefFor(e, undefined, e.world.get('it'))).toBeNull();
+    expect(e.hold('it')).toBe(true);
+    e.step();
+    expect(mischiefFor(e, e.world.get('it'), e.world.get('v'))!.label).toBe('Set man\u2019s hair on fire');
     const l = labEngine([labThing('it', 'lantern', [0.3, 0, 6]), labThing('d', 'dog', [0, 0, 4])], { player: [0, 0, 6] });
     expect(l.hold('it')).toBe(true);
     l.step();

@@ -57,6 +57,9 @@ export class Script {
   /** A typed command's (or a hand-written script's) stream of v2 steps (§3.10): what it spawns, builds or takes
    *  off gets the id the server allocated for it, its step's ref. */
   streamed = false;
+  /** The world point the player looked at as they started this command (aim.ts, universal rule 19), when a button
+   *  gave one: what the command pours, spawns in front of them or drops into an open container lands there. */
+  aim?: [number, number, number];
   /** The script whose sub-script task runs this one (`if`, `each`, `use`, `call`, §3.8); null for a command. */
   parent: Script | null = null;
   /** Names bound here: roles, spawned and detached refs, and pick/use/each names. Looked up through the parent

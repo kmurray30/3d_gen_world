@@ -31,7 +31,7 @@ import { DriveButton, DriveController, drawDistance, driveInput, townSprites } f
 import { queryOffers, warmOffers } from '../shared/engine/offers';
 import { getOffAction, planActions, runAction, type ActionSlot } from '../shared/engine/player-actions';
 import { anchorSetOf } from '../shared/program/rel';
-import { ActionBar } from './ui/actions';
+import { ActionBar, buttonsOf } from './ui/actions';
 import { TalkChips } from './ui/talk';
 import { TalkController } from './app/talk';
 import type { TalkSuggestions } from '../shared/talk';
@@ -451,8 +451,8 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
   let tapped: { id: string; at: number } | null = null;
   let planAt = 0;
   /** Where the player looks on the target: the crosshair's ray when it is on it (the middle of the view), else
-   *  where they clicked or tapped it. Only what the buttons offer depends on it; what a button does is logged as
-   *  steps, so replays never read it. */
+   *  where they clicked or tapped it. What is put down, thrown, poured or put in goes to it (universal rule 19),
+   *  and it is logged with the input it steers, so a replay aims the same without reading the view. */
   const aimPoint = (): Vec3 | undefined => {
     if (!targetId) return undefined;
     const mid = scene.pickPart(0, 0);
@@ -737,7 +737,7 @@ export async function startApp(canvas: HTMLCanvasElement, hudRoot: HTMLElement):
     }
     if (now - planAt > 120) {
       planAt = now;
-      actionBar.set(driving ? {} : planActions(engine, targetId, aimPoint()));
+      actionBar.set(driving ? {} : buttonsOf(planActions(engine, targetId, aimPoint())));
       // (not to what they ride: that one is under them)
       talk.update(driving || targetId === engine.mount?.id ? undefined : targetId);
     }

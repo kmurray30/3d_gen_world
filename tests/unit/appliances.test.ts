@@ -179,11 +179,11 @@ describe('appliances act on their contents by what they are made of (rule 15)', 
     });
     e.hold('ph');
     run(e, 0.3);
-    expect(planActions(e, null).use?.label).toBe('Call someone');
-    runAction(e, planActions(e, 'mw').use!.run!);
+    expect(planActions(e, 'm').use.label).toBe('Call man');
+    runAction(e, planActions(e, 'mw').use.run!);
     settle(e, 10);
-    expect(planActions(e, 'mw').use?.label).toBe('Start microwave');
-    runAction(e, planActions(e, 'mw').use!.run!);
+    expect(planActions(e, 'mw').interact.label).toBe('Start microwave');
+    runAction(e, planActions(e, 'mw').interact.run!);
     settle(e, 10);
     expect(seen.fx.has('sparks')).toBe(true);
     expect(seen.fx.has('smoke')).toBe(true);
@@ -191,14 +191,15 @@ describe('appliances act on their contents by what they are made of (rule 15)', 
     expect(ph.state).toMatchObject({ broken: true, charred: true });
     expect(ph.sim?.char ?? 0).toBeGreaterThan(0.3);
     // taken out first, then every gadget button is only a try, and it fails with a bonk
-    expect(planActions(e, 'mw').use?.label).toBe('Take smart phone out of microwave');
-    runAction(e, planActions(e, 'mw').use!.run!);
+    expect(planActions(e, 'mw').hold.label).toBe('Take smart phone out of microwave');
+    runAction(e, planActions(e, 'mw').hold.run!);
     run(e, 0.5);
-    const labels = Object.values(planActions(e, null)).map((a) => a!.label);
-    expect(labels).toContain('Try to call someone');
-    expect(labels).not.toContain('Call someone');
+    const labels = [...Object.values(planActions(e, null)), ...Object.values(planActions(e, 'm'))].map((a) => a.label);
+    expect(labels).toContain('Try to call man');
+    expect(labels).toContain('Try to play music');
+    expect(labels).not.toContain('Call man');
     said.length = 0;
-    runAction(e, planActions(e, null).use!.run!);
+    runAction(e, planActions(e, 'm').use.run!);
     settle(e, 10);
     expect(said.some((t) => /dead/.test(t))).toBe(true);
     // nobody came over: the call never went through
@@ -213,7 +214,7 @@ describe('appliances act on their contents by what they are made of (rule 15)', 
     again.fixedStep = true;
     again.idle.enabled = false;
     expect(again.world.get('ph')!.state).toMatchObject({ broken: true, charred: true });
-    expect(Object.values(planActions(again, null)).map((a) => a!.label)).toContain('Try to call someone');
+    expect(Object.values(planActions(again, 'm')).map((a) => a.label)).toContain('Try to call man');
   });
 
   it('a microwaved phone replays to the same digest', () => {
@@ -224,9 +225,9 @@ describe('appliances act on their contents by what they are made of (rule 15)', 
     e.startLog(new CommandLog());
     e.hold('ph');
     run(e, 0.3);
-    runAction(e, planActions(e, 'mw').use!.run!);
+    runAction(e, planActions(e, 'mw').use.run!);
     settle(e, 10);
-    runAction(e, planActions(e, 'mw').use!.run!);
+    runAction(e, planActions(e, 'mw').interact.run!);
     settle(e, 10);
     e.hold('f');
     run(e, 0.3);

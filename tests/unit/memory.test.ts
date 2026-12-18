@@ -357,8 +357,8 @@ describe('memory sweep: every prank, reaction-setting verb and sim effect leaves
     e.release('drop');
     expect(e.hold('ball')).toBe(true);
     const plan = planActions(e, 'v');
-    const throwAt = Object.values(plan).find((a) => a?.run?.kind === 'release');
-    expect(throwAt).toBeDefined();
+    const throwAt = plan.extra;
+    expect(throwAt.run).toMatchObject({ kind: 'release', how: 'throw' });
     play(e, (throwAt!.run as { then: Step2[] }).then, 'throw');
     settle(e, 5);
     expect(e.memory.memoryOf('v').some((x) => x.kind === 'thrown_at' && x.who === 'player')).toBe(true);

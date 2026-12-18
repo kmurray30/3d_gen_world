@@ -26,7 +26,7 @@ function hold(e: Engine, id: string): void {
   run(e, 0.1);
   expect(e.world.player.held).toBe(id);
 }
-function press(e: Engine, target: string | null, slot: 'use' | 'extra' | 'interact', label: string): void {
+function press(e: Engine, target: string | null, slot: 'use' | 'extra' | 'interact' | 'hold', label: string): void {
   const a = planActions(e, target)[slot];
   expect(a?.label).toBe(label);
   runAction(e, a!.run!);
@@ -44,16 +44,17 @@ describe('item interactions on the action buttons', () => {
     run(e, 1);
     hold(e, 'c');
     const p = planActions(e, 'mw');
-    expect(labels(p)).toMatchObject({ use: 'Put cheese in microwave', extra: 'Eat cheese' });
+    expect(labels(p)).toMatchObject({ use: 'Put cheese in microwave', hold: 'Put down cheese' });
+    expect(planActions(e, null).use.label).toBe('Eat cheese');
     press(e, 'mw', 'use', 'Put cheese in microwave');
     expect(e.world.get('c')!.parent).toBe('mw');
     expect(e.world.player.held).toBeUndefined();
     // empty-handed: start it; the cheese melts
-    press(e, 'mw', 'use', 'Start microwave');
+    press(e, 'mw', 'interact', 'Start microwave');
     const c = e.world.get('c')!;
     expect(c.state.melted === true || (c.sim?.melt ?? 0) > 0 || (c.sim?.temp ?? 0) > 50).toBe(true);
-    // done: taking it out comes first
-    press(e, 'mw', 'use', 'Take cheese out of microwave');
+    // done: the hands take it out
+    press(e, 'mw', 'hold', 'Take cheese out of microwave');
     expect(e.world.player.held).toBe('c');
   });
 
@@ -63,15 +64,15 @@ describe('item interactions on the action buttons', () => {
     hold(e, 'b');
     press(e, 't', 'use', 'Put slice of bread in toaster');
     expect(e.world.get('b')!.parent).toBe('t');
-    // just put in: toast it first, take it out second
-    expect(labels(planActions(e, 't'))).toMatchObject({ use: 'Make toast', extra: 'Take slice of bread out of toaster' });
-    press(e, 't', 'use', 'Make toast');
+    // just put in: the toaster's own act toasts it, the hands take it out
+    expect(labels(planActions(e, 't'))).toMatchObject({ interact: 'Make toast', hold: 'Take slice of bread out of toaster' });
+    press(e, 't', 'interact', 'Make toast');
     const toast = e.world.list().find((x) => x.parent === 't')!;
     expect(toast.word).toBe('toast');
-    expect(planActions(e, 't').use?.label).toBe('Take toast out of toaster');
+    expect(planActions(e, 't').hold.label).toBe('Take toast out of toaster');
     // looking at the toast itself says the same
     expect(planActions(e, toast.id).hold?.label).toBe('Take toast out of toaster');
-    press(e, 't', 'use', 'Take toast out of toaster');
+    press(e, 't', 'hold', 'Take toast out of toaster');
     expect(e.world.player.held).toBe(toast.id);
     expect(e.world.get(toast.id)!.parent).toBeUndefined();
   });
@@ -85,8 +86,8 @@ describe('item interactions on the action buttons', () => {
     hold(e, 'ball');
     press(e, 'k', 'use', 'Put tennis ball in bucket');
     expect(e.world.get('ball')!.parent).toBe('k');
-    expect(planActions(e, 'p').use?.label).toBe('Take apple out of package');
-    press(e, 'k', 'use', 'Take tennis ball out of bucket');
+    expect(planActions(e, 'p').hold.label).toBe('Take apple out of package');
+    press(e, 'k', 'hold', 'Take tennis ball out of bucket');
     expect(e.world.player.held).toBe('ball');
   });
 
@@ -129,7 +130,7 @@ describe('item interactions on the action buttons', () => {
       expect(e.world.get('m')!.state.dead).toBe(true);
       expect(e.world.list().some((x) => x.state.piece_of === 'm')).toBe(true);
     } else {
-      press(e, 'm', 'use', 'Wake man up');
+      press(e, 'm', 'interact', 'Wake man up');
       expect(e.world.get('m')!.state.knocked_out).toBe(false);
     }
     // a man knocked out comes round
@@ -137,26 +138,31 @@ describe('item interactions on the action buttons', () => {
     k.world.player.pos = [0, 0, 5];
     k.run([{ op: 'set', id: 'k', state: { knocked_out: true } }]);
     run(k, 1);
-    press(k, 'k', 'use', 'Wake man up');
+    press(k, 'k', 'interact', 'Wake man up');
     expect(k.world.get('k')!.state.knocked_out).toBe(false);
   });
 
   it('calls someone on the phone: their phone rings, they answer and come over', () => {
-    const e = world(thing('ph', 'smart phone', [0.3, 0, 5]), thing('w', 'woman', [6, 0, -2]));
+    const e = world(thing('ph', 'smart phone', [0.3, 0, 5]), thing('w', 'woman', [6, 0, -2]), thing('ch', 'chair', [-1.5, 0, 4]));
     const lines = said(e);
     e.world.player.pos = [0, 0, 5];
+    // lying there it is only a phone: nothing of what it does in the hand (universal rule 18)
+    expect(all(planActions(e, 'ph')).some((l) => /Call|photo|music/i.test(l))).toBe(false);
     hold(e, 'ph');
-    const p = planActions(e, null);
-    expect(labels(p)).toMatchObject({ use: 'Call someone', extra: 'Take a photo', interact: 'Play music' });
-    press(e, null, 'use', 'Call someone');
+    // the use button uses the phone on what is looked at: someone is called (from any distance), a thing is
+    // photographed, and with nothing looked at it plays music
+    expect(labels(planActions(e, 'w'))).toMatchObject({ use: 'Call woman' });
+    expect(labels(planActions(e, 'ch'))).toMatchObject({ use: 'Take a photo of chair' });
+    expect(labels(planActions(e, null))).toMatchObject({ use: 'Play music', interact: '(Interact)' });
+    press(e, 'w', 'use', 'Call woman');
     expect(lines.some((l) => l.id === 'w' && /Hello/.test(l.text))).toBe(true);
     expect(lines.some((l) => l.id === 'player' || l.id === undefined)).toBe(true);
     const w = e.world.get('w')!.pos;
     expect(Math.hypot(w[0], w[2] - 5)).toBeLessThan(3);
     // a photo: flash and click; music: notes
-    press(e, null, 'extra', 'Take a photo');
+    press(e, 'ch', 'use', 'Take a photo of chair');
     expect(lines.some((l) => /Click/.test(l.text))).toBe(true);
-    press(e, null, 'interact', 'Play music');
+    press(e, null, 'use', 'Play music');
     expect(lines.some((l) => /La la/.test(l.text))).toBe(true);
   });
 });
