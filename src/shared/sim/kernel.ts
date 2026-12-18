@@ -406,7 +406,7 @@ export class Kernel {
           else if (!fl && e.state.on_fire === true) this.setState(e, 'on_fire', false);
         }
       }
-      if (m && (m.temp !== undefined || m.wet !== undefined || m.dose !== undefined)) active.add(e.id);
+      if (m && (m.temp !== undefined || m.wet !== undefined || m.dose !== undefined || m.chill !== undefined)) active.add(e.id);
       if (e.state.on_fire === true) {
         active.add(e.id);
         burning++;

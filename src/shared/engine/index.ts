@@ -35,6 +35,7 @@ import { isDead } from './death';
 import { Agenda } from './agenda';
 import { MindSystem } from '../mind/system';
 import { Memory } from '../mind/memory';
+import { Containment } from './contain';
 import { yawFacing } from './facing';
 import { YawTask } from './tasks';
 import { CallTask } from './subscript';
@@ -127,6 +128,8 @@ export class Engine {
   readonly minds: MindSystem;
   /** What living things remember of what happens to them and around them, and how they feel about who did it. */
   readonly memory: Memory;
+  /** Living things shut in boxes (contain.ts: universal rule 24). */
+  readonly contain: Containment;
   /** Actors' lasting goals, and the world's clock (agenda.ts). */
   readonly agenda: Agenda;
   time = 0;
@@ -221,6 +224,7 @@ export class Engine {
     this.agenda = new Agenda(this);
     this.minds = new MindSystem(this);
     this.memory = new Memory(this);
+    this.contain = new Containment(this);
   }
 
   /** Turn an entity's paper to a yaw (degrees) over a moment, optionally hopping while it turns. */
@@ -984,6 +988,8 @@ export class Engine {
     const ev = (e.cause ? e : { ...e, cause: this.cause() }) as EngineEvent;
     // what the living remember: their state changes, what they own, talk turns (mind/memory.ts)
     if (ev.type === 'stateChange' || ev.type === 'say') this.memory?.observe(ev);
+    // who shut a living thing in, and what its box did to it (contain.ts)
+    if (ev.type === 'stateChange' || ev.type === 'attach') this.contain?.observe(ev);
     for (const l of this.listeners) l(ev);
   }
 
@@ -1077,6 +1083,7 @@ export class Engine {
     // this tick's reservations, granted together in sorted holder id order (§1.8)
     this.occupancy.flush();
     this.kernel.update(dt);
+    this.contain.tick();
     this.budgets();
     this.minds.tick();
     for (const e of this.world.list()) {

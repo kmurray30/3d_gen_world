@@ -105,6 +105,8 @@ function trial(proc: Process, word: string): Row {
     if (!inside) return { proc, appliance, word, cls, went: false, states: [], fx: [], ok: true };
     xid = inside.id;
     seen.ids.push(xid);
+    // (a living thing is not shut in for you: the player shuts the fridge on it; engine/contain.ts)
+    if (proc === 'cold' && cls === 'alive') command(e, [{ op: 'call', verb: 'close', roles: { self: 'player', target: 'a' } }]);
     if (proc === 'radiate') command(e, [{ op: 'call', verb: 'cook', roles: { self: 'a' } }]);
     if (proc === 'heat') command(e, [{ op: 'call', verb: 'toast', roles: { self: 'a' } }]);
     run(e, proc === 'cold' ? 20 : 1);

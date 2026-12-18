@@ -72,6 +72,9 @@ export interface Beat {
   line?: string;
   anim?: Anim;
   face?: Expression;
+  /** Lasting states it sets (a living thing left too long in the microwave: `dead`, set as a step, so death is
+   *  death.ts's: it falls, bystanders react, it stays dead). */
+  state?: Record<string, boolean>;
 }
 
 export interface Treatment {
@@ -96,10 +99,17 @@ export interface Treatment {
     ignite?: true;
     /** Its lights go out (a screen goes black). */
     lightsOff?: true;
-    /** It hops out of the appliance (a living thing will not stay in a microwave). */
+    /** It hops out of the appliance (what nothing happens to pops back out of a slot). */
     hopOut?: true;
     beat: Beat;
   };
+  /** Left in it this long more (`dose`, seconds), it dies (a living thing: dead stays dead, universal rule 10). */
+  fatal?: { dose: number; beat: Beat };
+  /** How fast the dose wears off out of it, per second (default 2: a phone's sparking stops at once; a living
+   *  thing's frazzle stays with it, so a second go in finishes it). */
+  decay?: number;
+  /** What the living thing remembers of whoever shut it in (mind/memory.ts ACTS), once the result has happened. */
+  remember?: string;
   /** The kernel row that does it, for processes the kernel's own rows run (reactions.ts). */
   row?: string;
   /** The lasting state it is left in (one of them), what the sweep test checks; none for "nothing happens". */
@@ -115,12 +125,18 @@ const ARCS: Beat = { fx: 'arcs', fxDur: 0.7 };
 export const PROCESS_TABLE: Record<Process, Partial<Record<ContentClass, Treatment>>> = {
   // a microwave's waves, while its turntable turns: what holds water heats, metal arcs, circuits fry, dry things burn
   radiate: {
+    // a living thing shut in (engine/contain.ts keeps it in while the door is shut): it panics, sparks fly off it,
+    // it comes out frazzled, singed and furious; cooked again before it has recovered, it does not come out
     alive: {
-      onset: { line: 'Nope! Not in there!', face: 'scared', anim: 'hop' },
-      result: { after: { dose: 0 }, hopOut: true, beat: { anim: 'shake' } },
-      expect: [],
-      shows: 'move',
-      note: 'never cooked: it climbs straight back out (cartoon, never cruel)',
+      onset: { ...SPARKS, line: 'AAAH! Bzzt! Let me OUT!', face: 'scared', anim: 'shake' },
+      during: { fx: 'sparks', fxDur: 0.6 },
+      result: { after: { dose: 1.5 }, states: { frazzled: true, charred: true }, char: 0.3, beat: { fx: 'smoke', fxDur: 4, line: 'Ow! OW! *cough* You MONSTER!', anim: 'shake', face: 'angry' } },
+      fatal: { dose: 7, beat: { fx: 'smoke', fxDur: 8, line: '*fzzt*... x_x', state: { dead: true } } },
+      decay: 0.02,
+      remember: 'microwaved',
+      expect: ['frazzled', 'charred'],
+      shows: 'sparks',
+      note: 'kept in by the shut door, it panics and zaps: out it comes frazzled, singed and furious; twice running and it is dead',
     },
     electronic: {
       onset: { ...SPARKS, line: 'Bzzt! Krrk-krrk!', anim: 'shake' },
@@ -190,6 +206,15 @@ export const PROCESS_TABLE: Record<Process, Partial<Record<ContentClass, Treatme
   },
   // a fridge: cools; a freezer (≤ 0 °C) freezes water
   cold: {
+    // a living thing shut in the fridge: it shivers, frosted, and comes out cold and cross
+    alive: {
+      row: 'shiver',
+      result: { after: { dose: 3 }, states: { cold: true, shivering: true }, beat: { fx: 'snow', fxDur: 2, line: 'B-b-b-brrr! S-so c-cold!', anim: 'shake', face: 'sad' } },
+      remember: 'chilled',
+      expect: ['shivering'],
+      shows: 'snow',
+      note: 'shut in the cold, it shivers under frost; it warms up again once it is out',
+    },
     watery: { row: 'chill / freeze', expect: ['cold'], shows: 'none', note: 'chills; below 0 °C a drink freezes solid, and thaws again outside' },
     metal: { row: 'chill', expect: ['cold'], shows: 'none', note: 'chills' },
     electronic: { row: 'chill', expect: ['cold'], shows: 'none', note: 'chills' },
@@ -223,7 +248,7 @@ export function beatSteps(id: string, b: Beat | undefined): Step2[] {
   if (b.anim) par.push({ op: 'anim', id, name: b.anim, times: 1 });
   if (b.fx) par.push({ op: 'effect', name: b.fx, id, dur: b.fxDur ?? 1 });
   if (b.line) par.push({ op: 'say', id, text: b.line, dur: 1.6 });
-  if (b.face) par.push({ op: 'set', id, expression: b.face });
+  if (b.face || b.state) par.push({ op: 'set', id, ...(b.face ? { expression: b.face } : {}), ...(b.state ? { state: b.state } : {}) });
   return par.length ? [par.length === 1 ? par[0] : { op: 'par', do: par }] : [];
 }
 

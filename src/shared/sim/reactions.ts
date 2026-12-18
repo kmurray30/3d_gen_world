@@ -144,7 +144,7 @@ export const RADIATE_ROWS: readonly Row[] = [
     requires: (c) => c.rad > 0 || (c.m.dose ?? 0) > 0,
     accrue: (c) => {
       if (c.rad > 0) c.m.dose = (c.m.dose ?? 0) + c.dt;
-      else c.m.dose = Math.max(0, (c.m.dose ?? 0) - DOSE_DECAY * c.dt);
+      else c.m.dose = Math.max(0, (c.m.dose ?? 0) - (radiating(c)?.decay ?? DOSE_DECAY) * c.dt);
     },
     // the moment the waves start on it: its first tick
     crossed: (c) => c.rad > 0 && (c.m.dose ?? 0) <= c.dt + 1e-6 && !!radiating(c)?.onset,
@@ -187,6 +187,13 @@ export const RADIATE_ROWS: readonly Row[] = [
       if (steps.length) o.run(c.e, steps);
       if (r.hopOut) o.hopOut(c.e);
     },
+  },
+  {
+    // left in too long (a living thing cooked twice running): dead, and dead stays dead
+    id: 'radiate_fatal',
+    requires: (c) => c.rad > 0 && !!radiating(c)?.fatal && !isOn(c.e, 'dead'),
+    crossed: (c) => (c.m.dose ?? 0) >= radiating(c)!.fatal!.dose,
+    fire: (c, o) => o.run(c.e, beatSteps(c.e.id, radiating(c)!.fatal!.beat)),
   },
 ];
 
@@ -399,6 +406,23 @@ export const ROWS: readonly Row[] = [
       o.state(c.e, 'frozen', true);
       const to = c.p?.becomes?.freeze;
       if (to) o.become(c.e, to);
+    },
+  },
+  {
+    // a living thing shut in the cold (a fridge) shivers under frost, by the process table (appliances.ts
+    // PROCESS_TABLE.cold.alive); out of the cold it warms up and stops
+    id: 'shiver',
+    requires: (c) => has(c.p, 'alive') && !isOn(c.e, 'dead') && (isOn(c.e, 'shivering') || (c.m.chill ?? 0) > 0 || (c.contact !== null && c.contact <= COLD_C)),
+    accrue: (c) => {
+      if (c.contact !== null && c.contact <= COLD_C) c.m.chill = Math.min(1, (c.m.chill ?? 0) + c.dt / (PROCESS_TABLE.cold.alive!.result!.after as { dose: number }).dose);
+      else c.m.chill = Math.max(0, (c.m.chill ?? 0) - 0.1 * c.dt);
+    },
+    crossed: (c) => (!isOn(c.e, 'shivering') && (c.m.chill ?? 0) >= 0.999) || (isOn(c.e, 'shivering') && (c.m.chill ?? 0) <= 0),
+    fire: (c, o) => {
+      const r = PROCESS_TABLE.cold.alive!.result!;
+      const on = !isOn(c.e, 'shivering');
+      for (const k of Object.keys(r.states ?? {})) o.state(c.e, k, on);
+      if (on) o.run(c.e, beatSteps(c.e.id, r.beat));
     },
   },
   {

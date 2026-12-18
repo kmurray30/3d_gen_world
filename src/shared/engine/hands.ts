@@ -11,7 +11,8 @@
 import type { Entity } from '../types';
 import type { Engine } from './index';
 import { anchorSetOf, extentsOf } from '../program/rel';
-import { moverOf, moverOn, openerRank } from './offers';
+import { anchorRest } from '../figure/anchors';
+import { moverOf, moverOn, openerRank, type MoverRef } from './offers';
 
 /** What a body holds: by its right hand, its left, in both arms at its chest, and in its mouth. */
 export interface Hands {
@@ -95,18 +96,42 @@ export function standing(engine: Engine, id: string): boolean {
   return !a || !NOT_ON_FEET.has(a.type);
 }
 
-/** Whether an openable thing is open: its primary door or lid (by `pick … primary`'s ranking) is on. A thing with
- *  nothing to open is open. */
-export function isOpen(engine: Engine, id: string): boolean {
+/** The mover of an openable thing's door or lid (by `pick … primary`'s ranking), or null for a thing with nothing
+ *  to open. Given one of its inside anchors, the one that opens that compartment: the drawer it rides in, else the
+ *  best-ranked door or lid nearest it (a locker's own door, not its neighbour's). */
+export function primaryOpener(engine: Engine, id: string, inside?: string): MoverRef | null {
+  const e = engine.world.get(id);
+  if (!e) return null;
+  const got = anchorSetOf(e);
+  if (!got || !engine.props(e)?.flags?.includes('openable')) return null;
+  const grips = got.set.list.filter((a) => a.type === 'grip').map((a) => ({ a, rank: openerRank(e, got.fig, a), m: moverOf(e, got.fig, a), d: 0 }));
+  const movable = grips.filter((g) => g.m.key || got.fig?.parts.some((p) => p.name === g.m.part && p.mover));
+  if (!movable.length) return null;
+  const at = inside && got.fig ? got.set.list.find((a) => a.name === inside) : undefined;
+  if (at && got.fig) {
+    // a drawer: the anchor rides the part that slides
+    const byName = new Map(got.fig.parts.map((p) => [p.name, p]));
+    for (let p = byName.get(at.on); p; p = p.parent ? byName.get(p.parent) : undefined) {
+      const m = movable.find((g) => g.m.part === p!.name);
+      if (m) return m.m;
+    }
+    const q = anchorRest(got.fig, at);
+    for (const g of movable) {
+      const r = anchorRest(got.fig, g.a);
+      g.d = Math.hypot(r[0] - q[0], r[1] - q[1], r[2] - q[2]);
+    }
+  }
+  movable.sort((x, y) => x.rank - y.rank || x.d - y.d || (x.a.name < y.a.name ? -1 : 1));
+  return movable[0].m;
+}
+
+/** Whether an openable thing is open: its primary door or lid is on (given an inside anchor, the one that opens
+ *  that compartment). A thing with nothing to open is open. */
+export function isOpen(engine: Engine, id: string, inside?: string): boolean {
   const e = engine.world.get(id);
   if (!e) return false;
-  const got = anchorSetOf(e);
-  if (!got || !engine.props(e)?.flags?.includes('openable')) return true;
-  const grips = got.set.list.filter((a) => a.type === 'grip').map((a) => ({ a, rank: openerRank(e, got.fig, a), m: moverOf(e, got.fig, a) }));
-  const movable = grips.filter((g) => g.m.key || got.fig?.parts.some((p) => p.name === g.m.part && p.mover));
-  if (!movable.length) return true;
-  movable.sort((x, y) => x.rank - y.rank || (x.a.name < y.a.name ? -1 : 1));
-  return moverOn(e, movable[0].m);
+  const m = primaryOpener(engine, id, inside);
+  return !m || moverOn(e, m);
 }
 
 /** What a thing is shut in: the openable thing it is inside (attached at an `inside` anchor) while that is closed. */
@@ -116,5 +141,5 @@ export function shutIn(engine: Engine, id: string): Entity | undefined {
   if (!e || !p || !e.anchor?.startsWith('@')) return undefined;
   const a = anchorSetOf(p)?.set.list.find((x) => x.name === e.anchor!.slice(1));
   if (!a || a.type !== 'inside') return undefined;
-  return isOpen(engine, p.id) ? undefined : p;
+  return isOpen(engine, p.id, a.name) ? undefined : p;
 }
