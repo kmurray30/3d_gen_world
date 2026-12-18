@@ -20,7 +20,7 @@ import { entitiesOf, evalCond, fitsAt, freeFor, itemExtents, pointOf, resolveRef
 import { parseAnchorRef, partsOfKind, type FigAnchor } from '../figure/anchors';
 import { figureOfEntity, isSolidFigure } from './transform';
 import { footprintRadius } from './sizing';
-import { moverBody } from './collide';
+import { moverBody, type MoverBody } from './collide';
 import { DETOUR, DETOUR_S, Steer } from './steer';
 import { endTravel, gaitSpeed, travel } from './gait';
 import { COMES_OVER, EYE_CLEAR_M, SOCIAL_GAP, SOCIAL_GAP_ELSE, clearWay, socialSpot, standSpot } from './approach';
@@ -314,6 +314,9 @@ class ApproachTask implements Task {
   private t = 0;
   private cap = 0;
   private tried: Array<[number, number]> = [];
+  /** Where what it walks to stood, and its yaw, when last aimed at; and the actor's reach. */
+  private hostAt: [number, number, number] = [0, 0, 0];
+  private reach = 0.5;
   constructor(
     private readonly engine: Engine,
     private readonly actor: string,
@@ -333,25 +336,8 @@ class ApproachTask implements Task {
     if (!host) return false;
     const at = w.worldPos(e);
     const reach = extentsOf(this.engine, { k: 'ent', id: e.id })?.reach ?? 0.5;
-    const n = p.n;
-    let x: number, z: number;
-    if (n && Math.abs(n[1]) < Math.SQRT1_2 && Math.hypot(n[0], n[2]) > 1e-6) {
-      const l = Math.hypot(n[0], n[2]);
-      const from = this.standOff !== undefined ? w.worldPos(host) : p.at;
-      const out = this.standOff ?? 0.75 * reach;
-      x = from[0] + (n[0] / l) * out;
-      z = from[2] + (n[2] / l) * out;
-    } else {
-      const c = w.worldPos(host);
-      let dx = at[0] - c[0], dz = at[2] - c[2];
-      const l = Math.hypot(dx, dz);
-      if (l < 1e-6) [dx, dz] = [0, 1];
-      else [dx, dz] = [dx / l, dz / l];
-      const r = footprintRadius(host) + footprintRadius(e) * 0.5;
-      x = c[0] + dx * r;
-      z = c[2] + dz * r;
-    }
-    this.at = [...p.at];
+    this.reach = reach;
+    const [x, z] = this.want(e, host, reach)!;
     this.dest = [x, w.ground(x, z), z];
     this.speed = e.kind === 'animal' ? 2.2 : 1.4;
     if (!e.parent && w.onGround(e, 0.1)) {
@@ -378,6 +364,50 @@ class ApproachTask implements Task {
     } else if (Math.hypot(at[0] - x, at[2] - z) >= 0.05) w.detach(e.id);
     if (!this.steer && Math.hypot(at[0] - this.dest[0], at[2] - this.dest[2]) < 0.05) this.beginTurn(e);
     return true;
+  }
+  /** Where it would stand for the place as it is now (x, z), keeping the place itself in `at`; null when it is gone. */
+  private want(e: Entity, host: Entity, reach: number): [number, number] | null {
+    const w = this.engine.world;
+    const p = pointOf(this.engine, this.target);
+    if (!p) return null;
+    const at = w.worldPos(e);
+    const n = p.n;
+    let x: number, z: number;
+    if (n && Math.abs(n[1]) < Math.SQRT1_2 && Math.hypot(n[0], n[2]) > 1e-6) {
+      const l = Math.hypot(n[0], n[2]);
+      const from = this.standOff !== undefined ? w.worldPos(host) : p.at;
+      const out = this.standOff ?? 0.75 * reach;
+      x = from[0] + (n[0] / l) * out;
+      z = from[2] + (n[2] / l) * out;
+    } else {
+      const c = w.worldPos(host);
+      let dx = at[0] - c[0], dz = at[2] - c[2];
+      const l = Math.hypot(dx, dz);
+      if (l < 1e-6) [dx, dz] = [0, 1];
+      else [dx, dz] = [dx / l, dz / l];
+      const r = footprintRadius(host) + footprintRadius(e) * 0.5;
+      x = c[0] + dx * r;
+      z = c[2] + dz * r;
+    }
+    this.at = [...p.at];
+    const h = w.worldPos(host);
+    this.hostAt = [h[0], h[2], host.yaw ?? 0];
+    return [x, z];
+  }
+  /** What it walks to moved (someone walking off, turning round): it aims at where it is now (universal rule 22). */
+  private follow(e: Entity, body: MoverBody): void {
+    const w = this.engine.world;
+    const host = this.target.k === 'player' ? undefined : w.get(this.target.id);
+    if (!host) return;
+    const h = w.worldPos(host);
+    const [x0, z0, y0] = this.hostAt;
+    if (Math.hypot(h[0] - x0, h[2] - z0) < REAIM_M && Math.abs(((((host.yaw ?? 0) - y0) % 360) + 540) % 360 - 180) < REAIM_DEG) return;
+    const xz = this.want(e, host, this.reach);
+    if (!xz) return;
+    const want: Vec3 = [xz[0], w.ground(xz[0], xz[1]), xz[1]];
+    this.dest = standSpot(w, e, body, want, this.at) ?? want;
+    const me = w.worldPos(e);
+    this.cap = Math.max(this.cap, Math.min(CHASE_S, this.t + (DETOUR * Math.hypot(me[0] - this.dest[0], me[2] - this.dest[2])) / this.speed + DETOUR_S));
   }
   /** Turn to face the place from wherever it stands. */
   private beginTurn(e: Entity): void {
@@ -406,6 +436,7 @@ class ApproachTask implements Task {
       // round what is in the way; it stops right by the place when the way there is shut, or where it got stuck
       const steer = this.steer;
       this.t += dt;
+      this.follow(e, steer.body);
       const [mx, mz] = steer.advance(this.dest[0], this.dest[2], step, dt);
       e.pos[1] = w.ground(e.pos[0], e.pos[2]);
       const left = Math.hypot(this.dest[0] - e.pos[0], this.dest[2] - e.pos[2]);
@@ -470,7 +501,9 @@ function walksOver(engine: Engine, e: Entity): boolean {
  * acts with the player)"): to a comfortable spot in their view (approach.ts `socialSpot`), the act's gap apart
  * (`SOCIAL_GAP`, a share of the two bodies' reach; never so near that the face is within EYE_CLEAR_M of the eye),
  * walking round what is in the way; then it turns to face them. One already standing in front of them at about
- * that gap only turns. The rooted body never moves or turns for it.
+ * that gap only turns. The rooted body never moves or turns for it, but the player may walk while it comes: it aims
+ * at where they are now, not where they were (universal rule 22), and when the player comes to meet it, it stops
+ * as soon as it stands in front of them about the gap off.
  */
 class ComeBeforeTask implements Task {
   entity: string;
@@ -486,6 +519,11 @@ class ComeBeforeTask implements Task {
   private turn = -1;
   private yaw0 = 0;
   private yaw1 = 0;
+  private gapM = 0;
+  /** Where the partner stood and the way it faced when last aimed at (x, z, degrees). */
+  private aimedAt: [number, number, number] = [0, 0, 0];
+  /** The partner has moved since the walk began. */
+  private followed = false;
   constructor(
     private readonly engine: Engine,
     private readonly mover: string,
@@ -507,28 +545,60 @@ class ComeBeforeTask implements Task {
     const e = w.get(this.mover);
     const p = w.get(this.partner);
     if (!e || !p) return false;
-    const at = w.worldPos(p);
-    const pfig = figureOfEntity(p);
-    const facing = pfig ? restFacing(p, pfig) : (p.yaw ?? 0);
-    const dist = ComeBeforeTask.gap(this.engine, e, p, this.verb);
-    const me = w.worldPos(e);
-    const now = Math.hypot(me[0] - at[0], me[2] - at[2]);
-    const bearing = (Math.atan2(me[0] - at[0], me[2] - at[2]) * 180) / Math.PI;
-    const off = Math.abs(((((bearing - facing) % 360) + 540) % 360) - 180);
+    this.gapM = ComeBeforeTask.gap(this.engine, e, p, this.verb);
     // already in front of them, about that far off: it only turns to them
-    if (off <= 36 && now >= dist - 0.05 && now <= dist + 0.35) {
+    if (this.before(e, p, 0.05)) {
       this.beginTurn(e);
       return true;
     }
     const body = moverBody(e, { skip: [p.id], turns: true });
-    this.dest = socialSpot(w, e, body, at, facing, dist);
-    if (!this.dest || e.parent || !w.onGround(e, 0.1)) {
+    if (!this.aim(e, p, body) || e.parent || !w.onGround(e, 0.1)) {
       this.beginTurn(e);
       return true;
     }
     this.steer = new Steer(w, e, body);
-    this.cap = (DETOUR * Math.hypot(me[0] - this.dest[0], me[2] - this.dest[2])) / gaitSpeedOf(e) + DETOUR_S;
+    const me = w.worldPos(e);
+    this.cap = (DETOUR * Math.hypot(me[0] - this.dest![0], me[2] - this.dest![2])) / gaitSpeedOf(e) + DETOUR_S;
     return true;
+  }
+  /** The way the partner faces now, degrees (the player's rooted body, the way the player looks). */
+  private facingOf(p: Entity): number {
+    if (p.id === PLAYER_BODY && this.engine.bodyRooted(p.id)) return (this.engine.world.player.yaw * 180) / Math.PI + 180;
+    const fig = figureOfEntity(p);
+    return fig ? restFacing(p, fig) : (p.yaw ?? 0);
+  }
+  /** Whether the mover stands in front of the partner as they are now, about the gap off (`under` metres nearer or
+   *  `over` further is near enough: they met). */
+  private before(e: Entity, p: Entity, under: number, over = 0.35): boolean {
+    const w = this.engine.world;
+    const at = w.worldPos(p);
+    const me = w.worldPos(e);
+    const now = Math.hypot(me[0] - at[0], me[2] - at[2]);
+    const bearing = (Math.atan2(me[0] - at[0], me[2] - at[2]) * 180) / Math.PI;
+    const off = Math.abs(((((bearing - this.facingOf(p)) % 360) + 540) % 360) - 180);
+    return off <= 36 && now >= this.gapM - under && now <= this.gapM + over;
+  }
+  /** Aim at the spot in front of the partner where they stand now (universal rule 22): false when none is free. */
+  private aim(e: Entity, p: Entity, body: MoverBody): boolean {
+    const w = this.engine.world;
+    const at = w.worldPos(p);
+    const facing = this.facingOf(p);
+    this.aimedAt = [at[0], at[2], facing];
+    const d = socialSpot(w, e, body, at, facing, this.gapM);
+    if (d) this.dest = d;
+    return !!d;
+  }
+  /** The partner moved or turned since it was aimed at: aim again, giving it the time to get there. */
+  private reaim(e: Entity, p: Entity): void {
+    const w = this.engine.world;
+    const at = w.worldPos(p);
+    const [x, z, f] = this.aimedAt;
+    const turned = Math.abs(((((this.facingOf(p) - f) % 360) + 540) % 360) - 180);
+    if (Math.hypot(at[0] - x, at[2] - z) < REAIM_M && turned < REAIM_DEG) return;
+    if (!this.aim(e, p, this.steer!.body)) return;
+    this.followed = true;
+    const me = w.worldPos(e);
+    this.cap = Math.max(this.cap, Math.min(CHASE_S, this.t + (DETOUR * Math.hypot(me[0] - this.dest![0], me[2] - this.dest![2])) / gaitSpeedOf(e) + DETOUR_S));
   }
   private beginTurn(e: Entity): void {
     const w = this.engine.world;
@@ -552,6 +622,14 @@ class ComeBeforeTask implements Task {
       e.flip = false;
       return k >= 1;
     }
+    const p = w.get(this.partner)!;
+    // they moved, and came to meet it: it is in front of them, near enough, and stops there (never walking past)
+    if (this.followed && this.before(e, p, 0.15, 0.08)) {
+      endTravel(this.engine, e.id);
+      this.beginTurn(e);
+      return false;
+    }
+    this.reaim(e, p);
     const dest = this.dest!;
     const steer = this.steer!;
     this.t += dt;
@@ -601,6 +679,12 @@ function upperFront(e: Entity): number {
   }
   return front * (e.scale || 1);
 }
+
+/** How far the one walked to moves (metres), or turns (degrees), before the walker aims afresh (universal rule 22),
+ *  and the longest it keeps after one who keeps moving off (seconds). */
+const REAIM_M = 0.05;
+const REAIM_DEG = 5;
+const CHASE_S = 12;
 
 /** A walker's pace, as the reach's walk takes it (the gait's speed for its legs, §7.5). */
 const gaitSpeedOf = (e: Entity): number => gaitSpeed(e, e.kind === 'animal' ? 2.2 : 1.4, 'walk');

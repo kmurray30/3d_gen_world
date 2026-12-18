@@ -18,7 +18,11 @@
  * Direct entries (`DIRECT_MISCHIEF`, `DirectMischiefDef`) need no item: they key on who is looked at (`on`: an adult
  * person, an animal), say where the player's arm swings to (`zone`), and may have the victim get the player back
  * (`retaliate`). Anything done to a person by one needs an adult (`isAdult`): children only ever get the mild item
- * ones.
+ * ones, and the mild acts themed to what they are (`kinds`: a baby is tickled, its nose booped).
+ *
+ * Every entry is something the player does with their own body or what they hold (universal rule 23): a creature
+ * is never a button's performer ("make the baby wail", "set the dog on them"); what it does is the reaction to what
+ * the player did to it (spanked, the baby wails). A creature used as an item is done with it held.
  *
  * `MISCHIEF` is the hand-written seed set for the Phase 1 demo things. Nothing is ever actually shown: a shocking
  * screen is a censor glow, and the joke is the reactions.
@@ -43,7 +47,7 @@ import type { Props } from '../props/schema';
 /* ----- the data format ----- */
 
 /** What a mischief sets off in its victim. */
-export const REACTION_TAGS = ['disgust', 'fear', 'pain', 'annoyed', 'embarrassed', 'gross_wet', 'robbed', 'startled', 'sad', 'bored', 'offended'] as const;
+export const REACTION_TAGS = ['disgust', 'fear', 'pain', 'annoyed', 'embarrassed', 'gross_wet', 'robbed', 'startled', 'sad', 'bored', 'offended', 'delight'] as const;
 export type ReactionTag = (typeof REACTION_TAGS)[number];
 /** Who a mischief is done to: a person, an animal, either, a thing, or anyone or anything. */
 export const VICTIMS = ['person', 'creature', 'living', 'thing', 'any'] as const;
@@ -130,7 +134,7 @@ export const MischiefDefSchema = z
 export type MischiefDef = z.infer<typeof MischiefDefSchema>;
 
 /** Where on the victim the player's arm goes in a direct mischief (no chest: nothing there is ever a target). */
-export const ZONES = ['head', 'face', 'hip', 'temple'] as const;
+export const ZONES = ['head', 'face', 'hip', 'temple', 'tail'] as const;
 /** How a victim gets the player back after: marches up and slaps them, or shoves them. */
 export const RETALIATE = ['slap', 'shove'] as const;
 
@@ -148,6 +152,9 @@ export const DirectMischiefSchema = z
     /** Who it is done to: an adult person, an animal, or either. */
     on: z.enum(['person', 'creature', 'living']),
     needs: z.object({ adult: z.literal(true).optional() }).strict().optional(),
+    /** Themed to what the victim is (universal rule 23): only for these words (a baby, a dog, a fairy), matched
+     *  against its word and label. A person's themed act is mild and is for that kind of person whatever its age. */
+    kinds: z.array(Word).min(1).max(8).optional(),
     /** Offered on the button only while the player looks at that part of them (`butt`: their behind, from the
      *  back, below the waist and above the thighs: `lookZone`), and never anywhere else on them. */
     look: z.literal('butt').optional(),
@@ -168,6 +175,8 @@ export const DirectMischiefSchema = z
       .strict(),
     /** A thing of this word flies from the player at the victim's head and pops there. */
     launch: Word.optional(),
+    /** A thing of this word is taken from the victim's mouth into the player's hand (a baby's dummy), and is gone. */
+    takes: Word.optional(),
     /** Small bits that fly at the victim (default: from the hit, when nothing is in contact). */
     shot: ShotSchema.optional(),
     /** An effect on the victim as it lands. */
@@ -182,7 +191,7 @@ export const DirectMischiefSchema = z
     bystanders: ReactSchema.optional(),
   })
   .strict()
-  .refine((d) => d.on === 'creature' || d.needs?.adult === true, { message: 'anything done to a person needs an adult', path: ['needs'] });
+  .refine((d) => d.on === 'creature' || d.needs?.adult === true || !!d.kinds?.length, { message: 'anything done to a person needs an adult (or is themed to a kind)', path: ['needs'] });
 export type DirectMischiefDef = z.infer<typeof DirectMischiefSchema>;
 
 /** Every problem with a set of entries (item entries, and direct ones: those with `on`): schema errors by entry,
@@ -315,6 +324,14 @@ export const PERSON_REACT: Record<ReactionTag, PersonReaction> = {
     ],
     beats: [{ face: 'angry', anim: 'gasp' }, { face: 'angry', anim: 'hands_on_hips' }, { face: 'angry', anim: 'stomp', flee: true }],
   },
+  delight: {
+    lines: [
+      ['Hee hee!', 'Heh!', '*giggle*'],
+      ['Hee hee hee! Stop it!', 'Ahaha! Again!', '*giggle giggle*'],
+      ["AHAHAHA! I can't breathe!", '*shrieks of laughter*', 'HAHAHA! STOP! No, more!'],
+    ],
+    beats: [{ face: 'happy', anim: 'laugh' }, { face: 'laughing', anim: 'laugh', fx: 'hearts' }, { face: 'laughing', anim: 'laugh', fx: 'hearts' }],
+  },
 };
 
 /** An animal's noise and face per tag; from level 2 it jumps back, at 3 it runs off (pain 3 knocks it out). */
@@ -330,6 +347,7 @@ export const CREATURE_REACT: Record<ReactionTag, { sound: string; face: Expressi
   sad: { sound: '*whimper*', face: 'sad' },
   bored: { sound: '*yawn*', face: 'sleepy' },
   offended: { sound: 'Hmph!', face: 'angry' },
+  delight: { sound: '*happy wriggle*', face: 'happy' },
 };
 
 /* ----- the seed set: the Phase 1 demo things ----- */
@@ -532,30 +550,10 @@ export const MISCHIEF: readonly MischiefDef[] = [
     react: { tag: 'pain', level: 1, line: 'OW! Was that a NAIL?!' },
   },
   {
-    id: 'dog_sic',
-    words: ['dog', 'puppy', 'wolf'],
-    label: 'Set the {item} on {target}',
-    from: 'near',
-    victim: 'person',
-    player: { gesture: 'point', say: "Sic 'em!" },
-    item: { anim: 'hop', say: 'GRRRR... WOOF WOOF!' },
-    react: { tag: 'fear', level: 3, line: 'Call it off! CALL IT OFF!' },
-  },
-  {
-    id: 'cat_judge',
-    words: ['cat', 'tabby', 'kitten'],
-    label: 'Have the {item} judge {target}',
-    from: 'near',
-    victim: 'person',
-    player: { gesture: 'point', say: 'Look at them, {item}. Look at them.' },
-    item: { say: '...' },
-    react: { tag: 'embarrassed', level: 2, line: 'Why is it staring at me like that?!' },
-  },
-  {
     id: 'snake_dangle',
     words: ['snake', 'python', 'cobra'],
     label: 'Dangle the {item} at {target}',
-    from: 'either',
+    from: 'held',
     victim: 'person',
     player: { say: 'He just wants a hug!' },
     item: { anim: 'wobble', say: 'Hssssss!' },
@@ -565,7 +563,7 @@ export const MISCHIEF: readonly MischiefDef[] = [
     id: 'spider_flick',
     words: ['spider', 'tarantula', 'cockroach'],
     label: 'Flick a {item} at {target}',
-    from: 'either',
+    from: 'held',
     victim: 'person',
     player: { gesture: 'wave', say: 'Catch!' },
     launch: 'spider',
@@ -585,24 +583,12 @@ export const MISCHIEF: readonly MischiefDef[] = [
   {
     id: 'duck_honk',
     words: ['duck', 'goose'],
-    label: 'Have the {item} honk at {target}',
-    from: 'near',
+    label: 'Honk the {item} at {target}',
+    from: 'held',
     victim: 'person',
-    player: { gesture: 'point', say: 'Get them!' },
+    player: { say: '*honk honk*' },
     item: { anim: 'flap', say: 'HONK! HONK! HOOONK!' },
     react: { tag: 'startled', level: 2, line: 'Not the duck! Anything but the duck!' },
-  },
-  {
-    id: 'dragon_sneeze',
-    words: ['dragon'],
-    label: 'Make the {item} sneeze on {target}',
-    from: 'near',
-    victim: 'living',
-    player: { gesture: 'point', say: 'Bless you!' },
-    item: { anim: 'roar', effect: 'fire', say: 'AH... AH... ACHOO!' },
-    shot: { word: 'fireball', from: 'item', scale: 0.6 },
-    hit: 'smoke',
-    react: { tag: 'pain', level: 2, line: 'My EYEBROWS! Where are my eyebrows?!' },
   },
   {
     id: 'bucket_dump',
@@ -778,23 +764,13 @@ export const MISCHIEF: readonly MischiefDef[] = [
     outcome: 'trip',
   },
   {
-    id: 'baby_wail',
-    words: ['baby'],
-    label: 'Make the baby wail at {target}',
-    from: 'near',
-    victim: 'person',
-    player: { gesture: 'point', say: 'That one, baby. Get them.' },
-    item: { anim: 'cry', say: 'WAAAAAAAAAH!' },
-    react: { tag: 'annoyed', level: 2, line: 'Make it STOP!' },
-  },
-  {
     id: 'dolly_stare',
     words: ['dolly', 'doll', 'puppet'],
-    label: 'Have the {item} stare at {target}',
-    from: 'near',
+    label: 'Waggle the {item} at {target}',
+    from: 'held',
     victim: 'person',
-    player: { gesture: 'point', say: 'She likes you.' },
-    item: { anim: 'wave', say: '...play with me...' },
+    player: { say: '(creepy voice) ...play with me...' },
+    item: { anim: 'wave' },
     react: { tag: 'fear', level: 2, line: 'Why is it LOOKING at me?!' },
   },
   {
@@ -987,6 +963,122 @@ export const DIRECT_MISCHIEF: readonly DirectMischiefDef[] = [
     react: { tag: 'annoyed', level: 1, line: 'Real mature.' },
     creature: { sound: '?!' },
   },
+  /* themed to what they are (universal rule 23): the player does it, and what the creature does is the result */
+  {
+    id: 'baby_spank',
+    verb: 'spank',
+    on: 'person',
+    kinds: ['baby', 'infant', 'newborn'],
+    label: 'Spank {target}',
+    zone: 'hip',
+    player: { say: '*pat pat* Naughty!' },
+    react: { tag: 'sad', level: 2, line: 'WAAAAAAAAH!' },
+  },
+  {
+    id: 'tickle',
+    verb: 'tickle',
+    on: 'person',
+    kinds: ['baby', 'infant', 'newborn', 'fairy'],
+    label: 'Tickle {target}',
+    zone: 'hip',
+    player: { say: 'Tickle tickle tickle!' },
+    react: { tag: 'delight', level: 2 },
+  },
+  {
+    id: 'baby_raspberry',
+    verb: 'raspberry_tummy',
+    on: 'person',
+    kinds: ['baby', 'infant', 'newborn'],
+    label: 'Blow a raspberry on {target}\u2019s tummy',
+    zone: 'hip',
+    player: { say: 'PBBBBTHHHH!' },
+    react: { tag: 'delight', level: 3, line: 'Ah-hahaha! Agaaa!' },
+  },
+  {
+    id: 'baby_dummy',
+    verb: 'steal_dummy',
+    on: 'person',
+    kinds: ['baby', 'infant', 'newborn'],
+    label: 'Steal {target}\u2019s dummy',
+    zone: 'face',
+    takes: 'pacifier',
+    player: { say: 'Got your dummy!' },
+    react: { tag: 'sad', level: 2, line: 'WAAAAH! Mama!' },
+  },
+  {
+    id: 'boop',
+    verb: 'boop',
+    on: 'living',
+    kinds: ['baby', 'infant', 'newborn', 'dog', 'puppy', 'cat', 'kitten', 'tabby'],
+    label: 'Boop {target}\u2019s nose',
+    zone: 'face',
+    player: { say: 'Boop!' },
+    react: { tag: 'startled', level: 1, line: 'Ba?!' },
+    creature: { sound: 'Snrk?!', level: 1 },
+  },
+  {
+    id: 'pull_tail',
+    verb: 'pull_tail',
+    on: 'creature',
+    kinds: ['dog', 'puppy', 'cat', 'kitten', 'tabby', 'duck', 'goose'],
+    label: 'Pull {target}\u2019s tail',
+    zone: 'tail',
+    player: { say: '*tug*' },
+    react: { tag: 'pain', level: 1 },
+    creature: { sound: 'YELP!', level: 2 },
+  },
+  {
+    id: 'belly_rub',
+    verb: 'belly_rub',
+    on: 'creature',
+    kinds: ['dog', 'puppy'],
+    label: 'Rub {target}\u2019s belly',
+    zone: 'hip',
+    player: { say: 'Who\u2019s a good boy?' },
+    react: { tag: 'delight', level: 2 },
+    creature: { sound: '*happy panting* Arf!' },
+  },
+  {
+    id: 'fake_throw',
+    verb: 'fake_throw',
+    on: 'creature',
+    kinds: ['dog', 'puppy'],
+    label: 'Pretend to throw a ball for {target}',
+    player: { gesture: 'arms_up', say: 'Fetch! ...Psych!' },
+    react: { tag: 'sad', level: 1 },
+    creature: { sound: 'Woof?! ...*whine*', level: 2 },
+  },
+  {
+    id: 'cat_wrong_way',
+    verb: 'stroke_backwards',
+    on: 'creature',
+    kinds: ['cat', 'kitten', 'tabby'],
+    label: 'Stroke {target} the wrong way',
+    zone: 'hip',
+    player: { say: '*fluff fluff*' },
+    react: { tag: 'annoyed', level: 2 },
+    creature: { sound: 'HSSSSS!', level: 2 },
+  },
+  {
+    id: 'fairy_flick',
+    verb: 'flick',
+    on: 'person',
+    kinds: ['fairy'],
+    label: 'Flick {target}',
+    zone: 'head',
+    player: { say: '*flick*' },
+    react: { tag: 'pain', level: 1, line: 'Ow! Rude!' },
+  },
+  {
+    id: 'fairy_blow',
+    verb: 'blow_away',
+    on: 'person',
+    kinds: ['fairy'],
+    label: 'Blow {target} away',
+    player: { gesture: 'gasp', say: '*FWOOOOOSH*' },
+    shot: { word: 'dust', from: 'mouth', n: 2, scale: 1.2 },
+    react: { tag: 'startled', level: 3, line: 'Wheeeee-AAAAH!' },
+  },
 ];
 
 /* ----- building the steps ----- */
@@ -1116,8 +1208,10 @@ export function reactionSteps(engine: Engine, v: Entity, tag: ReactionTag, level
   // what it remembers of who did it (mind/memory.ts): a repeat escalates (the second time "AGAIN?!" and harder, the
   // third they get them back hard and storm off), and a pal's mild prank is laughed off
   const act = opts.act;
-  const prior = act ? engine.memory.times(v.id, who, act) : 0;
-  const pal = !!act && prior === 0 && level <= 2 && !opts.retaliate && engine.memory.feelingAbout(v.id, who).fond;
+  // (what they enjoy is never held against anyone: it does not escalate)
+  const glad = tag === 'delight';
+  const prior = act && !glad ? engine.memory.times(v.id, who, act) : 0;
+  const pal = !!act && !glad && prior === 0 && level <= 2 && !opts.retaliate && engine.memory.feelingAbout(v.id, who).fond;
   if (prior >= 1) level = Math.min(3, level + 1) as Level;
   const retaliate = opts.retaliate ?? (prior >= 2 && cls === 'person' ? 'shove' : undefined);
   const felt = act ? { state: feltState(act, who, tag, level, opts.item, pal ? { felt_fond: true } : {}) } : {};
@@ -1159,8 +1253,13 @@ export function reactionSteps(engine: Engine, v: Entity, tag: ReactionTag, level
   if (cls === 'creature') {
     const r = CREATURE_REACT[tag];
     const lv = Math.min(3, (opts.creature?.level ?? level) + (prior >= 1 && opts.creature?.level ? 1 : 0));
-    const out: Step2[] = [{ op: 'par', do: [{ op: 'set', id: v.id, expression: r.face, ...felt }, { op: 'say', id: v.id, text: prior >= 1 ? `${opts.creature?.sound ?? r.sound} ${opts.creature?.sound ?? r.sound}` : opts.creature?.sound ?? r.sound, dur: 1.8 }, { op: 'anim', id: v.id, name: 'shake' }] }];
+    const sound = opts.creature?.sound ?? r.sound;
+    const now: Step2[] = [{ op: 'set', id: v.id, expression: r.face, ...felt }, { op: 'say', id: v.id, text: prior >= 1 ? `${sound} ${sound}` : sound, dur: 1.8 }, { op: 'anim', id: v.id, name: glad ? 'bounce' : 'shake' }];
+    if (glad) now.push({ op: 'effect', name: 'hearts', id: v.id, dur: 1.6 });
+    const out: Step2[] = [{ op: 'par', do: now }];
     if (delay) out.unshift({ op: 'wait', dur: delay });
+    // a happy one stays for more
+    if (glad) return out;
     if (tag === 'pain' && lv === 3) out.push({ op: 'set', id: v.id, state: { knocked_out: true }, dur: 0.6 });
     else if (lv >= 2) out.push(...away(engine, v, lv === 3 ? 'far' : 'near', who));
     return out;
@@ -1410,10 +1509,19 @@ export function pronounOf(e: Entity): 'her' | 'his' | 'their' {
   return she === he ? 'their' : she ? 'her' : 'his';
 }
 
-/** Whether a direct entry can be done to `v`: its class fits, and a person is an adult. */
+/** Whether `v` is one of the kinds a themed entry is for (its word or label says so: "baby", "tabby"). */
+export function isKindOf(v: Entity, kinds: readonly string[]): boolean {
+  const words = `${v.word} ${v.label}`.toLowerCase();
+  const tokens = tokensOf(v);
+  return kinds.some((k) => (k.includes(' ') ? words.includes(k) : tokens.includes(k)));
+}
+
+/** Whether a direct entry can be done to `v`: its class fits, a themed one is for its kind, and anything else done
+ *  to a person needs an adult. */
 function directFits(engine: Engine, d: DirectMischiefDef, v: Entity): boolean {
   const c = classOf(engine, v);
   if (!c || c === 'thing' || !fits(d.on, c)) return false;
+  if (d.kinds) return isKindOf(v, d.kinds);
   return c !== 'person' || isAdult(engine, v);
 }
 
@@ -1432,9 +1540,13 @@ export function directSteps(engine: Engine, d: DirectMischiefDef, v: Entity, who
   if (p.lick) out.push({ op: 'reach', id: who, limb: 'handR', to: `${who}@mouth`, alt: [`${who}@head`], dur: 0.3, hold: 0.3 });
   const go: Step2[] = [];
   if (d.zone) {
-    const at = d.zone === 'temple' ? `${v.id}.templeL` : `${v.id}@${d.zone}`;
-    go.push({ op: 'reach', id: who, limb: 'handR', to: at, alt: [`${v.id}@head`, v.id], dur: 0.22, hold: 0.25 });
+    const at = d.zone === 'temple' ? `${v.id}.templeL` : d.zone === 'tail' ? `${v.id}%tail` : `${v.id}@${d.zone}`;
+    // (someone else who walked up bends down to a small one: a baby, a dog; the player does it from where they stand)
+    const lean = who !== 'player' && who !== PLAYER_BODY ? { lean: true } : {};
+    go.push({ op: 'reach', id: who, limb: 'handR', to: at, alt: d.zone === 'tail' ? [`${v.id}@hip`, v.id] : [`${v.id}@head`, v.id], dur: 0.22, hold: 0.25, ...lean });
   }
+  // what is taken comes out of their mouth into the hand as it comes back (a baby's dummy)
+  if (d.takes) go.push({ op: 'spawn', ref: 'mischief_take', word: d.takes, at: { anchor: `${v.id}@mouth`, alt: [`${v.id}@head`, v.id] }, delay: 0.2 });
   if (p.gesture) go.push({ op: 'anim', id: who, name: p.gesture });
   if (p.say) go.push({ op: 'say', id: who, text: t(p.say), dur: 2.2 });
   if (p.censor) go.push({ op: 'effect', name: 'sparkle', id: who, dur: 1.8 });
@@ -1445,6 +1557,7 @@ export function directSteps(engine: Engine, d: DirectMischiefDef, v: Entity, who
   const yelps = !!d.yelp && person;
   // (a yelp comes the moment the hand lands, the hand coming back as they jump)
   if (back && !yelps) out.push(back);
+  if (d.takes) out.push({ op: 'move', id: 'mischief_take', to: { anchor: `${who}@hand:r`, alt: [`${who}@head`, who] }, speed: 'run' }, { op: 'remove', id: 'mischief_take', how: 'fade' });
   if (d.launch) {
     out.push(
       { op: 'spawn', ref: 'mischief_shot', word: d.launch, at: { anchor: `${who}@hand:r`, alt: [`${who}@head`] } },
@@ -1474,6 +1587,12 @@ export function directSteps(engine: Engine, d: DirectMischiefDef, v: Entity, who
   return out;
 }
 
+/** Who a sweep tries a direct entry on: the kinds it is themed to, else an adult or a dog as its `on` says. */
+export function victimWords(d: DirectMischiefDef): string[] {
+  if (d.kinds) return [...d.kinds];
+  return d.on === 'creature' ? ['dog'] : d.on === 'living' ? ['woman', 'dog'] : ['woman', 'man'];
+}
+
 const fillDirect = (s: string, v: Entity) => s.replace(/\{target\}/g, nameOf(v)).replace(/\{their\}/g, pronounOf(v));
 
 /* ----- the pranks as verbs: a typed command calls them (verbs-react.ts) ----- */
@@ -1498,6 +1617,14 @@ export function prankSteps(engine: Engine, verb: string, roles: Readonly<Record<
     return [{ op: 'par', do: [{ op: 'anim', id: who, name: 'shake_head' }, { op: 'say', id: who, text: kid ? 'Nah. Not to a kid.' : 'Nah, not that one.', dur: 1.8 }] }];
   }
   return directSteps(engine, d, v, who);
+}
+
+/* ----- who does it: always the player (universal rule 23) ----- */
+
+/** Whether an item entry is the player's own doing with this item: anything alive (a dog, a baby, a goose) is never
+ *  told to do it, only used held, the player moving it (a goose squeezed, a snake dangled). */
+export function playerDoes(engine: Engine, d: MischiefDef, item: Entity): boolean {
+  return !flags(engine, item).includes('alive') || d.from === 'held';
 }
 
 /* ----- which mischief fits now ----- */
@@ -1627,11 +1754,11 @@ export function buttPoint(engine: Engine, v: Entity): Vec3 | null {
  *  - holding an item with an entry: done to what they look at, when it is the entry's kind of victim (a thing set
  *    alight only when it burns); looking at nothing, to the nearest such within 4 m;
  *  - else, looking at an adult's behind (`lookZone`): the entries for it (the smack), always, and nowhere else;
- *  - else, looking at someone alive (a person, an animal): one of what fits them, in turn: their own item entry
- *    (a dog set on the nearest person) and the direct entries (DIRECT_MISCHIEF; a person only when an adult). The
- *    first press is their item entry when they have one; after that the pick is a hash of their id plus the count
- *    of mischief done to them (`state.pranked`, which the steps raise), so each press gives the next one, the
- *    same in a replay;
+ *  - else, looking at someone alive (a person, an animal): one of the direct entries that fit them, in turn
+ *    (DIRECT_MISCHIEF: themed to what they are, else a person only when an adult). The first press is the first
+ *    themed one when there is one; after that the pick is a hash of their id plus the count of mischief done to
+ *    them (`state.pranked`, which the steps raise), so each press gives the next one, the same in a replay. Never
+ *    what they would do as an item (universal rule 23): a creature does nothing on the player's say-so;
  *  - else, looking at a thing that works where it stands and has an entry (a car, a fountain, a toaster with its
  *    lever: engine/tool.ts `worksInPlace`): done to the nearest victim within 8 m of it. A hand tool looked at (a
  *    laptop, ash or a candle on the table) has none until it is held.
@@ -1648,7 +1775,7 @@ export function mischiefFor(engine: Engine, held: Entity | undefined, target: En
   if (held) {
     // a hand tool's own are all done with it in the hand (engine/tool.ts); a thing that works where it stands and
     // is carried all the same (a toaster, a dog) keeps to the ones that fit it held
-    const defs = own(held).filter((d) => d.from !== 'near' || isHandTool(engine, held));
+    const defs = own(held).filter((d) => (d.from !== 'near' || isHandTool(engine, held)) && playerDoes(engine, d, held));
     tries.push({
       item: held,
       defs,
@@ -1663,7 +1790,8 @@ export function mischiefFor(engine: Engine, held: Entity | undefined, target: En
   if (looked) {
     // only what works where it stands: a hand tool looked at (ash, a watermelon, a candle on the table) does
     // nothing until it is picked up (universal rule 18, engine/tool.ts)
-    const defs = isHandTool(engine, looked) ? [] : own(looked).filter((d) => d.from !== 'held');
+    // and nothing alive is a button's performer (universal rule 23): a creature is used only held (`playerDoes`)
+    const defs = isHandTool(engine, looked) || flags(engine, looked).includes('alive') ? [] : own(looked).filter((d) => d.from !== 'held');
     tries.push({
       item: looked,
       defs,
@@ -1706,17 +1834,16 @@ export function mischiefFor(engine: Engine, held: Entity | undefined, target: En
   }
   const asItem = looked ? tries.find((t) => t.item.id === looked.id) : undefined;
   const itemPick = asItem ? firstOf(asItem) : null;
-  // looking at someone alive: what they are good for as an item (the dog set on someone) and the direct ones, in
-  // turn, one more each time (the counter on them)
+  // looking at someone alive: the direct ones that fit them, in turn, one more each time (the counter on them);
+  // those themed to what they are (a baby, a dog) come first
   if (looked && (alive === 'person' || alive === 'creature')) {
-    const pool: Array<() => Mischief> = [];
-    if (itemPick) pool.push(() => itemPick);
-    for (const d of DIRECT_MISCHIEF) if (!d.look && directFits(engine, d, looked)) pool.push(() => directMischief(engine, d, looked));
+    const fit = DIRECT_MISCHIEF.filter((d) => !d.look && directFits(engine, d, looked));
+    const pool = [...fit.filter((d) => d.kinds), ...fit.filter((d) => !d.kinds)];
     if (pool.length) {
       const n = pranksOn(looked);
-      // their own item entry first (the dog set on someone), then round from the hash
-      const m = pool[itemPick && n === 0 ? 0 : (hashOf(looked.id) + n) % pool.length]();
-      return counted(looked, m, n);
+      const themed = pool[0].kinds ? 1 : 0;
+      const d = pool[themed && n === 0 ? 0 : (hashOf(looked.id) + n) % pool.length];
+      return counted(looked, directMischief(engine, d, looked), n);
     }
   }
   if (itemPick) return itemPick;

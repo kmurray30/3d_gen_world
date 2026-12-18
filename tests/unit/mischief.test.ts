@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { getFigure } from '../../src/shared/figure/items';
 import { isHandTool } from '../../src/shared/engine/tool';
-import { DIRECT_MISCHIEF, MISCHIEF, PRANKED, buttPoint, checkMischief, directSteps, isAdult, lookZone, mischiefFor, mischiefSteps, pronounOf, type DirectMischiefDef, type MischiefDef, type Mischief } from '../../src/shared/program/mischief';
+import { DIRECT_MISCHIEF, MISCHIEF, PRANKED, buttPoint, checkMischief, directSteps, isAdult, isKindOf, lookZone, mischiefFor, mischiefSteps, pronounOf, victimWords, type DirectMischiefDef, type MischiefDef, type Mischief } from '../../src/shared/program/mischief';
 import { digest } from '../../src/shared/engine/digest';
 import type { Engine, EngineEvent } from '../../src/shared/engine/index';
 import type { Vec3 } from '../../src/shared/types';
@@ -138,7 +138,7 @@ describe('mischief', () => {
   });
 
   it('is deterministic: the same world gives the same steps and the same end', () => {
-    for (const id of ['laptop_shock', 'toaster_fire', 'dog_sic']) {
+    for (const id of ['laptop_shock', 'toaster_fire', 'snake_dangle']) {
       const d = MISCHIEF.find((x) => x.id === id)!;
       const ends = [0, 1].map(() => {
         const e = scene(d);
@@ -182,12 +182,12 @@ function pressUntil(e: Engine, id: string) {
 const YOUNG_WORDS = ['girl', 'boy', 'baby', 'child', 'school girl', 'school boy', 'teenager', 'teen', 'student', 'flower girl', 'altar boy', 'paperboy', 'snow suit kid', 'orphan', 'young bruce wayne'].filter((w) => getFigure(w));
 
 describe('direct mischief', () => {
-  it('has a valid set of 10 to 20 entries, every one aimed at a person needing an adult', () => {
+  it('has a valid set of 10 to 40 entries, every one aimed at a person needing an adult unless themed to a kind', () => {
     expect(checkMischief(DIRECT_MISCHIEF)).toEqual([]);
     expect(checkMischief([...MISCHIEF, ...DIRECT_MISCHIEF])).toEqual([]);
     expect(DIRECT_MISCHIEF.length).toBeGreaterThanOrEqual(10);
-    expect(DIRECT_MISCHIEF.length).toBeLessThanOrEqual(20);
-    for (const d of DIRECT_MISCHIEF) if (d.on !== 'creature') expect(d.needs?.adult, d.id).toBe(true);
+    expect(DIRECT_MISCHIEF.length).toBeLessThanOrEqual(40);
+    for (const d of DIRECT_MISCHIEF) if (d.on !== 'creature' && !d.kinds) expect(d.needs?.adult, d.id).toBe(true);
     // the schema refuses one that is not
     expect(checkMischief([{ ...DIRECT_MISCHIEF[0], needs: undefined }]).length).toBe(1);
     expect(checkMischief([{ ...DIRECT_MISCHIEF[0], zone: 'chest' }]).length).toBe(1);
@@ -223,7 +223,9 @@ describe('direct mischief', () => {
 
   it('never offers a child anything edgy, however many times the button is pressed', () => {
     expect(YOUNG_WORDS.length).toBeGreaterThanOrEqual(8);
-    const direct = new Set(DIRECT_MISCHIEF.map((d) => d.id));
+    // (only the mild acts themed to what they are: a baby is tickled)
+    const direct = new Set(DIRECT_MISCHIEF.filter((d) => !d.kinds).map((d) => d.id));
+    for (const d of DIRECT_MISCHIEF.filter((x) => x.kinds && x.on !== 'creature')) expect(d.needs?.adult, d.id).toBeUndefined();
     for (const w of YOUNG_WORDS) {
       const e = directScene(w);
       // holding something with no entry falls through to the direct ones for an adult: never for a child
@@ -249,7 +251,7 @@ describe('direct mischief', () => {
   });
 
   for (const d of DIRECT_MISCHIEF) {
-    for (const victim of d.on === 'creature' ? ['dog'] : d.on === 'living' ? ['woman', 'dog'] : ['woman', 'man']) {
+    for (const victim of victimWords(d).filter((w) => getFigure(w)).slice(0, 2)) {
       it(`${d.id} on a ${victim}: runs, the victim reacts, the player stays put`, () => {
         const e = directScene(victim);
         const m = pressUntil(e, d.id);
@@ -342,10 +344,11 @@ describe('direct mischief', () => {
     expect(e.world.get('v')!.state[PRANKED]).toBe(1);
   });
 
-  it('a dog is set on someone first, then mooned, farted at and so on', () => {
+  it('a dog gets what is themed to dogs first (never set on anyone: universal rule 23), then mooned, farted at and so on', () => {
     const e = world(thing('v', 'dog', [0, 0, 3]), thing('w', 'woman', [2, 0, 3]));
     e.world.player.pos = [0, 0, 6];
-    expect(mischiefFor(e, undefined, e.world.get('v'))!.id).toBe('dog_sic');
+    const first = DIRECT_MISCHIEF.find((d) => d.id === mischiefFor(e, undefined, e.world.get('v'))!.id)!;
+    expect(first.kinds && isKindOf(e.world.get('v')!, first.kinds)).toBe(true);
     const seen = new Set<string>();
     for (let n = 1; n < 12; n++) {
       e.world.get('v')!.state[PRANKED] = n;

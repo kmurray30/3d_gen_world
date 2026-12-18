@@ -37,6 +37,8 @@ import { isFeltKey } from '../mind/memory';
 
 const SPEED_M: Record<NonNullable<MoveAction['speed']>, number> = { slow: 0.7, walk: 1.4, run: 4, fly: 3, instant: Infinity };
 const CHASE_CAP_S = 12;
+/** Places by something that are kept by it as it moves (universal rule 22): all but on, in, under and over it. */
+const TRACKED: ReadonlySet<string> = new Set(['near', 'at', 'front', 'behind', 'left', 'right', 'away', 'touch']);
 export const GRAVITY = 14;
 /** What a thing in flight keeps of its speed into what it hits (bouncing back), and of the rest (rubbing along). */
 const BOUNCE = 0.35;
@@ -174,6 +176,9 @@ class MoveTask extends BaseTask {
   private elapsed = 0;
   private phase = 0;
   private chase?: Entity;
+  /** A place kept by someone or something that moves: what it is by, where that stood and the place then. */
+  private track?: { of: string; at: Vec3; dest: Vec3; edge: boolean };
+  private followed = false;
   private attachOnArrive = false;
   private readonly rSelf: number = 0;
   /** Follows the ground (and bridges, patios) while moving instead of sliding in a straight line through hills. */
@@ -212,6 +217,7 @@ class MoveTask extends BaseTask {
     const chaseRels = new Set(['near', 'at', 'front', 'on', 'touch']);
     if (this.action.dest) {
       this.dest = [...this.action.dest];
+      this.trackFrom(to);
     } else if (target && target.id === e.id) {
       // relative to itself (a dog dashing ahead, a car backing up): its own front, back and sides, worked out
       // once at the start, not a target that runs away as it moves
@@ -232,6 +238,7 @@ class MoveTask extends BaseTask {
         this.dest = stopAtEdge(e.pos, [this.engine.world.player.pos[0], 0, this.engine.world.player.pos[2]], 0.35, footprintRadius(e), 0.3);
         this.dest[1] = this.engine.world.ground(this.dest[0], this.dest[2]);
       }
+      this.trackFrom(to);
     }
     const w = this.engine.world;
     this.groundWalk = this.style !== 'fly' && to.height === 'ground' && Math.abs(e.pos[1] - walkSurfaceAt(w, e.pos[0], e.pos[2], e.pos[1] + 0.6)) < 0.3;
@@ -248,6 +255,43 @@ class MoveTask extends BaseTask {
       return false;
     }
     return true;
+  }
+  /** Where what it goes by stands now (the player's place for the player), or undefined when it is gone. */
+  private whereIs(of: string): Vec3 | undefined {
+    const w = this.engine.world;
+    if (of === 'player') return w.player.pos;
+    const t = w.get(of);
+    return t ? w.worldPos(t) : undefined;
+  }
+  /** A place by someone or something that can move (near the player, away from a dog): it is kept by it as it moves
+   *  (universal rule 22), the same way off it as it was worked out at the start. */
+  private trackFrom(to: MoveAction['to']): void {
+    if (!TRACKED.has(to.rel) || to.of === this.e.id) return;
+    const t = to.of === 'player' ? undefined : this.engine.world.get(to.of);
+    if (to.of !== 'player' && (!t || t.structure || this.engine.descendants(this.e.id).includes(t.id))) return;
+    const at = this.whereIs(to.of);
+    if (!at) return;
+    this.track = { of: to.of, at: [...at], dest: [...this.dest], edge: to.of === 'player' && to.rel === 'at' };
+  }
+  /** The tracked place where what it goes by stands now: unchanged while that has not moved. */
+  private trackedDest(): Vec3 | null {
+    const k = this.track!;
+    const now = this.whereIs(k.of);
+    if (!now) return null;
+    if (now[0] === k.at[0] && now[1] === k.at[1] && now[2] === k.at[2]) return null;
+    const w = this.engine.world;
+    const e = this.e;
+    const d: Vec3 = k.edge
+      ? stopAtEdge(e.pos, [now[0], 0, now[2]], 0.35, footprintRadius(e), 0.3)
+      : [k.dest[0] + now[0] - k.at[0], k.dest[1] + now[1] - k.at[1], k.dest[2] + now[2] - k.at[2]];
+    if (this.groundWalk) d[1] = walkSurfaceAt(w, d[0], d[2], d[1] + 0.6);
+    else if (k.edge) d[1] = w.ground(d[0], d[2]);
+    if (!this.followed) {
+      // it keeps after them a while longer, but not for ever
+      this.followed = true;
+      this.cap = Math.max(this.cap, CHASE_CAP_S);
+    }
+    return d;
   }
   private chaseDest(): Vec3 {
     const t = this.chase!;
@@ -268,6 +312,9 @@ class MoveTask extends BaseTask {
         return true;
       }
       this.dest = this.chaseDest();
+    } else if (this.track) {
+      const d = this.trackedDest();
+      if (d) this.dest = d;
     }
     this.elapsed += dt;
     const dx = this.dest[0] - e.pos[0];

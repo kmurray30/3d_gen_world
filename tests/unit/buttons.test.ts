@@ -264,12 +264,14 @@ describe('rule 18: a thing is used as a tool only while it is held', () => {
     expect(uses('ash')[2]).toBe('Blow ash in man\u2019s face');
     expect(uses('smart phone').slice(0, 2)).toEqual(['Play music', 'Call man']);
     expect(uses('paper')[0]).toBe('Read paper');
-    // what works where it stands still does, only looked at: a lamp switches, a door opens, a dog is set on someone
+    // what works where it stands still does, only looked at: a lamp switches, a door opens; a dog is never set on
+    // anyone (universal rule 23): the player does something to it themselves
     const at = (word: string) => planActions(before(idOf(word)), idOf(word));
     expect(at('lamp').interact.label).toMatch(/^Turn (on|off) lamp$/);
     expect(at('door').interact.label).toBe('Open door');
     expect(at('toaster').interact.label).toBe('Make toast');
-    expect(at('dog').evil.label).toMatch(/^Set the dog on /);
+    expect(at('dog').evil.label).not.toMatch(/^Set the dog on /);
+    expect(at('dog').evil.label).toMatch(/dog/);
     expect(at('car').evil.label).toMatch(/^Honk at /);
   });
 });
