@@ -306,7 +306,8 @@ function gather(engine: Engine, holder: Entity, only?: string): Cand[] {
     const ext = itemExtents(e);
     const r = Math.hypot(ext[0], ext[1], ext[2]) / 2;
     const p = w.worldPos(e);
-    if (Math.hypot(p[0] - at[0], p[2] - at[2]) > GATHER_M + r) continue;
+    // (a scripted blow's one target, however far its striker has yet to walk)
+    if (only === undefined && Math.hypot(p[0] - at[0], p[2] - at[2]) > GATHER_M + r) continue;
     out.push({ e, r });
   }
   return out.sort((x, y) => (x.e.id < y.e.id ? -1 : x.e.id > y.e.id ? 1 : 0));
